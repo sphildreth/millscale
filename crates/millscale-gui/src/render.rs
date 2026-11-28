@@ -1043,72 +1043,9 @@ fn draw_detailed(app: &App, p: &mut Pen, id: PaneId, lr: Rect) {
     let cols = app.detail_columns(tab, lr);
     let hdr_h = th::COLHDR_H;
     let hdr = Rect::new(lr.x, lr.y, lr.w, hdr_h);
-    p.rect(hdr, th::PANE_ALT);
-    p.hline(hdr.x, hdr.bottom() - 1, hdr.w, th::BORDER);
-    let sort = tab.sort;
-    let arrow = if tab.desc { "↓" } else { "↑" };
-    let base = p.base(hdr, p.m.type_.small);
-    let label = |name: &str, key: SortKey| -> String {
-        if sort == key {
-            format!("{name} {arrow}")
-        } else {
-            name.to_string()
-        }
-    };
-    let dim = th::TEXT_FAINT;
-    p.text(
-        p.m.type_.small,
-        sort == SortKey::Name,
-        cols[0].x + 38,
-        base,
-        &label("Name", SortKey::Name),
-        if sort == SortKey::Name {
-            th::TEXT
-        } else {
-            th::TEXT_DIM
-        },
-    );
-    p.text_right(
-        p.m.type_.small,
-        sort == SortKey::Size,
-        cols[1].right() - 14,
-        base,
-        &label("Size", SortKey::Size),
-        if sort == SortKey::Size {
-            th::TEXT
-        } else {
-            th::TEXT_DIM
-        },
-    );
-    p.text(
-        p.m.type_.small,
-        sort == SortKey::Type,
-        cols[2].x + 12,
-        base,
-        &label("Type", SortKey::Type),
-        if sort == SortKey::Type {
-            th::TEXT
-        } else {
-            th::TEXT_DIM
-        },
-    );
-    p.text_right(
-        p.m.type_.small,
-        sort == SortKey::Mtime,
-        cols[3].right() - 14,
-        base,
-        &label("Modified", SortKey::Mtime),
-        if sort == SortKey::Mtime {
-            th::TEXT
-        } else {
-            th::TEXT_DIM
-        },
-    );
-    for c in cols.iter().take(3) {
-        p.vline(c.right() - 1, hdr.y + 6, hdr.h - 12, th::BORDER);
-    }
 
     let body = Rect::new(lr.x, lr.y + hdr_h, lr.w, lr.h - hdr_h);
+    let dim = th::TEXT_FAINT;
     let pane_active = id == app.active;
     let row_h = p.m.row_h;
     let first = (tab.scroll / row_h.max(1) as i64).max(0) as i32;
@@ -1225,7 +1162,76 @@ fn draw_detailed(app: &App, p: &mut Pen, id: PaneId, lr: Rect) {
             dim,
         );
     }
+    // Draw the column header last so a partially visible first row can never
+    // paint over it. The header is a fixed overlay onto the scrolling body.
+    draw_detailed_header(p, tab, &cols, hdr);
     let _ = dim;
+}
+
+fn draw_detailed_header(p: &mut Pen, tab: &Tab, cols: &[Rect; 4], hdr: Rect) {
+    p.rect(hdr, th::PANE_ALT);
+    p.hline(hdr.x, hdr.bottom() - 1, hdr.w, th::BORDER);
+    let sort = tab.sort;
+    let arrow = if tab.desc { "↓" } else { "↑" };
+    let base = p.base(hdr, p.m.type_.small);
+    let label = |name: &str, key: SortKey| -> String {
+        if sort == key {
+            format!("{name} {arrow}")
+        } else {
+            name.to_string()
+        }
+    };
+    p.text(
+        p.m.type_.small,
+        sort == SortKey::Name,
+        cols[0].x + 38,
+        base,
+        &label("Name", SortKey::Name),
+        if sort == SortKey::Name {
+            th::TEXT
+        } else {
+            th::TEXT_DIM
+        },
+    );
+    p.text_right(
+        p.m.type_.small,
+        sort == SortKey::Size,
+        cols[1].right() - 14,
+        base,
+        &label("Size", SortKey::Size),
+        if sort == SortKey::Size {
+            th::TEXT
+        } else {
+            th::TEXT_DIM
+        },
+    );
+    p.text(
+        p.m.type_.small,
+        sort == SortKey::Type,
+        cols[2].x + 12,
+        base,
+        &label("Type", SortKey::Type),
+        if sort == SortKey::Type {
+            th::TEXT
+        } else {
+            th::TEXT_DIM
+        },
+    );
+    p.text_right(
+        p.m.type_.small,
+        sort == SortKey::Mtime,
+        cols[3].right() - 14,
+        base,
+        &label("Modified", SortKey::Mtime),
+        if sort == SortKey::Mtime {
+            th::TEXT
+        } else {
+            th::TEXT_DIM
+        },
+    );
+    for c in cols.iter().take(3) {
+        p.vline(c.right() - 1, hdr.y + 6, hdr.h - 12, th::BORDER);
+    }
 }
 
 fn draw_grid(app: &App, p: &mut Pen, id: PaneId, lr: Rect) {

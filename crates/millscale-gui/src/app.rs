@@ -1622,6 +1622,7 @@ impl App {
             return;
         }
         let (cols, _, row_h) = self.cell_metrics(tab, lr);
+        let view_h = self.content_view_h(tab, lr) as i64;
         let item = tab.sel.min(tab.len() - 1);
         let (row, _) = (item / cols.max(1), item % cols.max(1));
         let top = (row as i32 * row_h) as i64;
@@ -1630,8 +1631,8 @@ impl App {
         let mut target = cur;
         if top < cur {
             target = top;
-        } else if bottom > cur + lr.h as i64 {
-            target = bottom - lr.h as i64;
+        } else if bottom > cur + view_h {
+            target = bottom - view_h;
         }
         if target != cur {
             let d = target - cur;
@@ -1646,7 +1647,13 @@ impl App {
         let (cols, _, row_h) = self.cell_metrics(tab, lr);
         let rows = tab.len().div_ceil(cols.max(1));
         let content = rows as i64 * row_h as i64;
-        let maxs = (content - lr.h as i64).max(0);
+        let header = if tab.mode == Mode::Detailed {
+            theme::COLHDR_H
+        } else {
+            0
+        };
+        let view_h = (lr.h - header).max(1);
+        let maxs = (content - view_h as i64).max(0);
         let old = tab.scroll;
         let new = (old + d).clamp(0, maxs);
         if new == old {
@@ -1666,21 +1673,44 @@ impl App {
                 }
             }
         }
-        let shift = delta.abs().min(lr.h);
-        if shift < lr.h && lr.h > 0 {
+        // Shift only the scrolling body. The column header must never move;
+        // shifting the whole list rect was what made wheel scrolling appear to
+        // jump and painted header labels over directory rows. The scrollbar is
+        // repainted explicitly because it must not be copied with the content.
+        let body_y = lr.y + header;
+        let body_h = (lr.h - header).max(0);
+        let shift = delta.abs().min(body_h);
+        if shift < body_h && body_h > 0 {
             if delta > 0 {
-                self.x
-                    .copy_area(lr.y + delta, lr.y, lr.x, lr.w as u32, (lr.h - delta) as u32);
+                self.x.copy_area(
+                    body_y + delta,
+                    body_y,
+                    lr.x,
+                    lr.w as u32,
+                    (body_h - delta) as u32,
+                );
                 self.dirty
-                    .push(Rect::new(lr.x, lr.y + lr.h - delta, lr.w, delta));
+                    .push(Rect::new(lr.x, body_y + body_h - delta, lr.w, delta));
             } else {
-                self.x
-                    .copy_area(lr.y, lr.y - delta, lr.x, lr.w as u32, (lr.h + delta) as u32);
-                self.dirty.push(Rect::new(lr.x, lr.y, lr.w, -delta));
+                self.x.copy_area(
+                    body_y,
+                    body_y - delta,
+                    lr.x,
+                    lr.w as u32,
+                    (body_h + delta) as u32,
+                );
+                self.dirty.push(Rect::new(lr.x, body_y, lr.w, -delta));
             }
         } else {
             self.dirty.push(lr);
         }
+        // The scrollbar overlays the body and would otherwise be shifted too.
+        self.dirty.push(Rect::new(
+            lr.right() - theme::SCROLLBAR_W - 4,
+            body_y,
+            theme::SCROLLBAR_W + 4,
+            body_h,
+        ));
     }
 
     pub fn move_cursor(&mut self, id: PaneId, delta: i32, extend: bool) {
@@ -1737,13 +1767,20 @@ impl App {
         }
         let (cols, _, row_h) = self.cell_metrics(tab, lr);
         let cols = cols.max(1);
+        let header = if tab.mode == Mode::Detailed {
+            theme::COLHDR_H
+        } else {
+            0
+        };
+        let body_y = lr.y + header;
+        let view_h = (lr.h - header).max(1);
         let row = item / cols;
-        let y = lr.y + row as i32 * row_h - tab.scroll as i32;
-        if y + row_h <= lr.y || y >= lr.y + lr.h {
+        let y = body_y + row as i32 * row_h - tab.scroll as i32;
+        if y + row_h <= body_y || y >= body_y + view_h {
             return;
         }
-        let y0 = y.max(lr.y);
-        let y1 = (y + row_h).min(lr.y + lr.h);
+        let y0 = y.max(body_y);
+        let y1 = (y + row_h).min(body_y + view_h);
         self.dirty.push(Rect::new(lr.x, y0, lr.w, y1 - y0));
     }
 
@@ -1860,14 +1897,20 @@ impl App {
         let content_rows = self.total_rows(tab, lr);
         let (_, _, row_h) = self.cell_metrics(tab, lr);
         let content = content_rows as i64 * row_h as i64;
-        if content <= lr.h as i64 {
+        let header = if tab.mode == Mode::Detailed {
+            theme::COLHDR_H
+        } else {
+            0
+        };
+        let view_h = self.content_view_h(tab, lr);
+        if content <= view_h as i64 {
             return None;
         }
         let track = Rect::new(
             lr.right() - theme::SCROLLBAR_W - 2,
-            lr.y + 2,
+            lr.y + header + 2,
             theme::SCROLLBAR_W,
-            (lr.h - 4).max(8),
+            (view_h - 4).max(8),
         );
         let thumb_h =
             ((track.h as i64 * track.h as i64) / content).clamp(28, track.h as i64) as i32;
@@ -1891,6 +1934,18 @@ impl App {
             return Rect::ZERO;
         };
         Rect::new(pr.x, pr.bottom() - self.footer_h(), pr.w, self.footer_h())
+    }
+
+    /// Visible content height below the detailed-list column header. Keeping
+    /// this separate from `lr.h` prevents scroll limits from hiding the last
+    /// row behind the header and keeps `ensure_visible` aligned with painting.
+    pub fn content_view_h(&self, tab: &Tab, lr: Rect) -> i32 {
+        let header = if tab.mode == Mode::Detailed {
+            theme::COLHDR_H
+        } else {
+            0
+        };
+        (lr.h - header).max(1)
     }
 
     /// Columns, cell width and row height for the pane's current mode.
@@ -1944,7 +1999,8 @@ impl App {
     pub fn max_scroll(&self, tab: &Tab, lr: Rect) -> i64 {
         let (_, _, row_h) = self.cell_metrics(tab, lr);
         let rows = self.total_rows(tab, lr) as i64;
-        (rows * row_h as i64 - lr.h as i64).max(0)
+        let view_h = self.content_view_h(tab, lr) as i64;
+        (rows * row_h as i64 - view_h).max(0)
     }
 
     // ------------------------------------------------------------ events
@@ -3808,7 +3864,7 @@ impl App {
             return 0;
         };
         let (cols, _, row_h) = self.cell_metrics(tab, lr);
-        let rows = (lr.h / row_h.max(1)).max(1) as usize;
+        let rows = (self.content_view_h(tab, lr) / row_h.max(1)).max(1) as usize;
         rows * cols.max(1)
     }
 
@@ -3822,8 +3878,9 @@ impl App {
             return;
         }
         let (cols, _, row_h) = self.cell_metrics(tab, lr);
+        let view_h = self.content_view_h(tab, lr);
         let first = (tab.scroll / row_h.max(1) as i64).max(0) as usize;
-        let rows = (lr.h / row_h.max(1)).max(1) as usize + 1;
+        let rows = (view_h / row_h.max(1)).max(1) as usize + 1;
         let start = first * cols;
         let end = ((first + rows) * cols).min(tab.len());
         out.extend(start..end);
@@ -3839,9 +3896,10 @@ impl App {
             return;
         }
         let (cols, _, row_h) = self.cell_metrics(tab, lr);
+        let view_h = self.content_view_h(tab, lr);
         let prefetch = self.cfg.prefetch_rows as usize;
         let first = (tab.scroll / row_h.max(1) as i64).max(0) as usize;
-        let rows = (lr.h / row_h.max(1)).max(1) as usize + prefetch + 1;
+        let rows = (view_h / row_h.max(1)).max(1) as usize + prefetch + 1;
         let start = first.saturating_sub(prefetch) * cols;
         let end = ((first + rows) * cols).min(tab.len());
         out.extend(start..end);

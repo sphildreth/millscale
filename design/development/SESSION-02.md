@@ -59,6 +59,20 @@ cargo test --locked --workspace --release          pass (media 16, GUI 11, cache
 Remaining visual limits: DejaVu Sans is still the host approximation; X11 scaling
 is not exercised; the preference rows do not use a native toolkit.
 
+### Scrolling defect found in review
+
+Wheel scrolling copied the entire pane content rectangle with X11 `CopyArea`, including
+the detailed-list column header and the scrollbar. The header then moved with the
+rows, so labels such as Name/Size/Type/Modified appeared over directory entries and
+the view looked like it jumped. Scroll limits also used the full pane height instead
+of the body height below the header, so the final row could stay clipped.
+
+Fixed in `scroll_by`/`ensure_visible`/`max_scroll`/`dirty_rows`/scrollbar geometry:
+only the body below the header is copied, the header is painted after the rows as a
+fixed overlay, the scrollbar is repainted, dirty rectangles use the body offset, and
+limits use the actual content viewport. The CopyArea optimization is retained for
+wheel scrolling.
+
 ## Priority 2 — dialogs, settings and persistence
 
 - All-column resizing, per-tab thumbnail size and column widths are persisted.
