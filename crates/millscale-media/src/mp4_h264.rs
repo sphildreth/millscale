@@ -52,6 +52,17 @@ fn parse_avcc(d: &[u8]) -> Option<AvcC> {
 }
 
 pub fn decode_keyframe(path: &std::path::Path, pct: u32) -> Result<(DecodedYuv, String, Phases)> {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        decode_keyframe_inner(path, pct)
+    })) {
+        Ok(r) => r,
+        Err(_) => Err(MediaError::Decode(
+            "contained decoder panic on malformed MP4 input".into(),
+        )),
+    }
+}
+
+fn decode_keyframe_inner(path: &std::path::Path, pct: u32) -> Result<(DecodedYuv, String, Phases)> {
     let mut ph = Phases::default();
     let io0 = crate::metrics::physical_read_bytes();
 
@@ -255,20 +266,20 @@ fn vui_policy(sps: &Sps, height: u32) -> (crate::color::Matrix, crate::color::Ra
         Matrix::Bt601
     };
     let mut r = Range::Limited;
-    if let Some(v) = sps.vui.as_ref() {
-        if let Some(sig) = v.video_signal_type.as_ref() {
-            r = if sig.video_full_range_flag {
-                Range::Full
-            } else {
-                Range::Limited
+    if let Some(v) = sps.vui.as_ref()
+        && let Some(sig) = v.video_signal_type.as_ref()
+    {
+        r = if sig.video_full_range_flag {
+            Range::Full
+        } else {
+            Range::Limited
+        };
+        if let Some(cd) = sig.colour_description.as_ref() {
+            m = match cd.matrix_coefficients {
+                1 => Matrix::Bt709,
+                5 | 6 => Matrix::Bt601,
+                _ => m, // 0 = unspecified, 2 = unspecified, others unimplemented
             };
-            if let Some(cd) = sig.colour_description.as_ref() {
-                m = match cd.matrix_coefficients {
-                    1 => Matrix::Bt709,
-                    5 | 6 => Matrix::Bt601,
-                    _ => m, // 0 = unspecified, 2 = unspecified, others unimplemented
-                };
-            }
         }
     }
     (m, r)

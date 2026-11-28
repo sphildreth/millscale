@@ -49,8 +49,6 @@ pub enum Icon {
     Check,
     Sort,
     Terminal,
-    Moon,
-    Play,
 }
 
 struct G {
@@ -403,12 +401,6 @@ pub fn draw(cv: &mut Canvas, icon: Icon, x: i32, y: i32, size: i32, c: Px) {
             g.line(cv, 4.5, 6.0, 6.5, 8.0);
             g.line(cv, 6.5, 8.0, 4.5, 10.0);
             g.line(cv, 8.0, 10.5, 11.0, 10.5);
-        }
-        Moon => {
-            g.arc(cv, 8.0, 8.0, 5.6, 0.7, 5.2);
-        }
-        Play => {
-            g.tri(cv, 5.4, 3.6, 6.4, 8.8, 2);
         }
     }
 }

@@ -670,8 +670,6 @@ dependencies = [
 [[package]]
 name = "wmv-decoder"
 version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "62bf47b28fdf90100c1a3e9d116aa15645ed46611e75ae21f321336060fd1356"
 dependencies = [
  "byteorder",
  "log",

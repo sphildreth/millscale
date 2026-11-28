@@ -24,7 +24,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::cache::{DiskCache, Key};
-use crate::decode::{self, DecodeError, DecodePath, Quality};
+use crate::decode::{self, DecodePath, Quality};
 use crate::probe::{self, Probe};
 
 #[derive(Clone, Copy)]
@@ -342,6 +342,15 @@ impl Drop for Engine {
     }
 }
 
+/// Run an untrusted decoder entry point and turn a panic into a bounded error.
+/// The release profile deliberately uses unwind for exactly this boundary.
+fn contained<T>(f: impl FnOnce() -> T) -> std::result::Result<T, String> {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
+        Ok(v) => Ok(v),
+        Err(_) => Err("contained decoder panic on malformed input".into()),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn worker(
     rx: Arc<Mutex<Receiver<Request>>>,
@@ -426,14 +435,18 @@ fn worker(
             let est = (req.src_size / 8).clamp(24 << 20, 300 << 20);
             let _permit = mem.reserve(est);
             let td = Instant::now();
-            let res = crate::video::decode(&req.path, req.tw, req.th, 15);
+            let res =
+                contained(|| crate::video::decode(&req.path, req.tw, req.th, 15)).and_then(|r| r);
             let decode_ms = td.elapsed().as_secs_f64() * 1e3;
             stats
                 .decode_us
                 .fetch_add((decode_ms * 1000.0) as u64, Ordering::Relaxed);
             match res {
                 Ok(v) => {
-                    let dur = crate::video::duration_hint(&req.path).unwrap_or(0);
+                    let dur = contained(|| crate::video::duration_hint(&req.path))
+                        .ok()
+                        .flatten()
+                        .unwrap_or(0);
                     stats.decoded.fetch_add(1, Ordering::Relaxed);
                     stats.full.fetch_add(1, Ordering::Relaxed);
                     if let Some(c) = &cache {
@@ -478,7 +491,9 @@ fn worker(
         }
 
         // Probe (bounded head read) then reserve memory against the estimate.
-        let probe = match probe::probe_path(&req.path) {
+        let probe_result = contained(|| probe::probe_path(&req.path))
+            .and_then(|r| r.map_err(|e| format!("probe: {e}")));
+        let probe = match probe_result {
             Ok(p) => p,
             Err(e) => {
                 stats.failed.fetch_add(1, Ordering::Relaxed);
@@ -486,7 +501,7 @@ fn worker(
                     id: req.id,
                     generation: req.generation,
                     outcome: Outcome::Retry {
-                        reason: format!("probe: {e}"),
+                        reason: e,
                         after: Duration::from_millis(1500),
                         attempts_hint: 1,
                     },
@@ -530,7 +545,8 @@ fn worker(
         let _permit = mem.reserve(est);
 
         let td = Instant::now();
-        let res = decode::decode(&req.path, &probe, req.tw, req.th, req.quality);
+        let res = contained(|| decode::decode(&req.path, &probe, req.tw, req.th, req.quality))
+            .and_then(|r| r.map_err(|e| e.to_string()));
         let decode_ms = td.elapsed().as_secs_f64() * 1e3;
         stats
             .decode_us
@@ -572,16 +588,18 @@ fn worker(
             }
             Err(e) => {
                 stats.failed.fetch_add(1, Ordering::Relaxed);
-                let after = match &e {
-                    DecodeError::Unsupported => Duration::from_secs(60),
-                    DecodeError::TooLarge(_) => Duration::from_secs(30),
-                    _ => Duration::from_millis(2000),
+                let after = if e.contains("unsupported") {
+                    Duration::from_secs(60)
+                } else if e.contains("too large") {
+                    Duration::from_secs(30)
+                } else {
+                    Duration::from_millis(2000)
                 };
                 let _ = out.send(Msg {
                     id: req.id,
                     generation: req.generation,
                     outcome: Outcome::Retry {
-                        reason: e.to_string(),
+                        reason: e,
                         after,
                         attempts_hint: 1,
                     },

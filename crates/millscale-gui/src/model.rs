@@ -64,12 +64,6 @@ pub enum Mode {
 }
 
 impl Mode {
-    pub fn label(self) -> &'static str {
-        match self {
-            Mode::Detailed => "Detailed",
-            Mode::Thumbs => "Thumbnails",
-        }
-    }
     pub fn from_u8(v: u8) -> Self {
         if v == 1 { Mode::Thumbs } else { Mode::Detailed }
     }
@@ -96,8 +90,6 @@ pub enum ThumbState {
     None,
     Queued,
     Ready,
-    Failed,
-    Unsupported,
 }
 
 pub type ThumbPx = (Arc<Vec<Px>>, u32, u32);
@@ -191,7 +183,6 @@ pub struct Tab {
     pub anchor: Option<u32>,
 
     pub generation: u64,
-    pub enum_ms: f64,
     pub err: Option<String>,
     pub scanning: bool,
     pub full_meta: bool,
@@ -236,7 +227,6 @@ impl Tab {
             selected: BTreeSet::new(),
             anchor: None,
             generation: 0,
-            enum_ms: 0.0,
             err: None,
             scanning: false,
             full_meta: false,
@@ -477,14 +467,6 @@ impl Tab {
         if self.anchor.is_none() {
             self.anchor = Some(e);
         }
-    }
-
-    pub fn selected_entries(&self) -> Vec<usize> {
-        self.selected
-            .iter()
-            .filter(|&&e| (e as usize) < self.table.ents.len())
-            .map(|&e| e as usize)
-            .collect()
     }
 
     pub fn selected_bytes(&self) -> u64 {

@@ -53,12 +53,9 @@ pub struct X11 {
     pub conn: RustConnection,
     pub win: Window,
     pub gc: Gcontext,
-    pub root: Window,
     pub depth: u8,
     pub w: u16,
     pub h: u16,
-    pub screen_w: u16,
-    pub screen_h: u16,
     pub atoms: WmAtoms,
     pub keys: KeyMap,
     max_request_bytes: usize,
@@ -194,12 +191,9 @@ impl X11 {
             conn,
             win,
             gc,
-            root: screen.root,
             depth,
             w: width,
             h: height,
-            screen_w: sw,
-            screen_h: sh,
             atoms: WmAtoms {
                 wm_delete,
                 wm_protocols,
@@ -334,9 +328,6 @@ pub const KEY_DOWN: u32 = 0xff54;
 pub const KEY_PRIOR: u32 = 0xff55;
 pub const KEY_NEXT: u32 = 0xff56;
 pub const KEY_END: u32 = 0xff57;
-pub const KEY_F1: u32 = 0xffbe;
 pub const KEY_F10: u32 = 0xffc7;
 pub const KEY_SPACE: u32 = 0x20;
 pub const KEY_DELETE: u32 = 0xffff;
-pub const KEY_F5: u32 = 0xffc2;
-pub const KEY_F6: u32 = 0xffc3;

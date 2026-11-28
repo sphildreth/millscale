@@ -391,3 +391,40 @@ fn asf_corrupt_index_does_not_panic_or_run_away() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Sanitized fuzz regression: a mutated ASF packet declared a ~2.3 GiB media
+/// object. Upstream wmv-decoder 0.2.0 called `Vec::resize` before any size check
+/// and aborted on allocation failure. The vendored safety patch bounds media
+/// objects, so this must return a clean error, not allocate or panic.
+#[test]
+fn asf_oversized_media_object_is_rejected() {
+    let f = fixtures().join("asf_oversized_object.wmv");
+    let r = asf_wmv::decode_keyframe(&f, 50);
+    match r {
+        Ok(_) => panic!("oversized object unexpectedly decoded"),
+        Err(e) => {
+            let s = e.to_string();
+            assert!(
+                s.contains("safety limit") || s.contains("malformed") || s.contains("contained"),
+                "unexpected error: {s}"
+            );
+        }
+    }
+}
+
+/// Sanitized fuzz regression: the WMV2 IDCT can overflow on a malformed block.
+/// That is a third-party decoder defect contained by the decode boundary; the
+/// file manager must report a decode error instead of aborting the process.
+#[test]
+fn asf_decoder_panic_is_contained() {
+    let f = fixtures().join("asf_wmv2_idct_panic.wmv");
+    let r = asf_wmv::decode_keyframe(&f, 50);
+    match r {
+        Ok(_) => eprintln!("decoder accepted the malformed frame (also acceptable)"),
+        Err(e) => {
+            eprintln!("contained: {e}");
+            assert!(e.to_string().contains("contained"), "unexpected error: {e}");
+        }
+    }
+    // Reaching this point proves the panic did not abort the process.
+}

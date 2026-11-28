@@ -299,6 +299,17 @@ impl Assembler {
 
 /// Extract one independently decodable picture at `pct` of the presentation.
 pub fn decode_keyframe(path: &std::path::Path, pct: u32) -> Result<(DecodedYuv, String, Phases)> {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        decode_keyframe_inner(path, pct)
+    })) {
+        Ok(r) => r,
+        Err(_) => Err(MediaError::Decode(
+            "contained decoder panic on malformed ASF input".into(),
+        )),
+    }
+}
+
+fn decode_keyframe_inner(path: &std::path::Path, pct: u32) -> Result<(DecodedYuv, String, Phases)> {
     let mut ph = Phases::default();
     let io0 = crate::metrics::physical_read_bytes();
     let t0 = Instant::now();
@@ -321,9 +332,25 @@ pub fn decode_keyframe(path: &std::path::Path, pct: u32) -> Result<(DecodedYuv, 
     let fourcc = String::from_utf8_lossy(&info.codec_four_cc)
         .trim_end_matches('\0')
         .to_string();
+    // Bound decoder geometry and packet size before constructing a decoder or
+    // allocating an output surface. A malformed File Properties object must not
+    // be able to request a huge allocation.
+    if info.width == 0
+        || info.height == 0
+        || info.width > 16_384
+        || info.height > 16_384
+        || (info.width as u64) * (info.height as u64) > 64_000_000
+    {
+        return Err(MediaError::Unsupported(format!(
+            "ASF video dimensions {}x{} are out of bounds",
+            info.width, info.height
+        )));
+    }
     let packet_size = asf.packet_size as u64;
-    if packet_size == 0 || asf.packet_count == 0 {
-        return Err(MediaError::Malformed("ASF file has no packets".into()));
+    if packet_size == 0 || packet_size > 16 << 20 || asf.packet_count == 0 {
+        return Err(MediaError::Malformed(
+            "ASF packet geometry is invalid".into(),
+        ));
     }
 
     let index = parse_simple_index(path);
@@ -337,8 +364,7 @@ pub fn decode_keyframe(path: &std::path::Path, pct: u32) -> Result<(DecodedYuv, 
             (idx.packets[slot] as u64, true)
         }
         _ => {
-            let estimate =
-                (target as u64).saturating_mul(asf.packet_count) / duration.max(1) as u64;
+            let estimate = (target as u64).saturating_mul(asf.packet_count) / duration.max(1);
             (estimate.saturating_sub(UNINDEXED_BACKOFF as u64), false)
         }
     };

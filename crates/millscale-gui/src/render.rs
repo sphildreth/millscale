@@ -6,7 +6,6 @@
 
 use crate::app::*;
 use crate::commands;
-use crate::config::SidebarMode;
 use crate::geom::Rect;
 use crate::gfx::{Canvas, Fonts, Px, fmt_duration, fmt_size, fmt_time, type_label};
 use crate::icons::{self as ic, Icon};
@@ -63,6 +62,7 @@ impl<'a> Pen<'a> {
             .draw(self.cv, size, bold, x - self.ox, base - self.oy, s, c)
     }
     #[inline]
+    #[allow(clippy::too_many_arguments)]
     pub fn text_fit(
         &mut self,
         size: f32,
@@ -217,7 +217,7 @@ fn draw_toolbar(app: &App, p: &mut Pen) {
     );
 
     // Breadcrumb / path editor.
-    if let Some(t) = tab {
+    if tab.is_some() {
         let edited = app
             .edit
             .as_ref()
@@ -691,15 +691,7 @@ fn draw_pane(app: &App, p: &mut Pen, id: PaneId, pr: Rect) {
     let lr = app.list_rect(id);
     p.rect(lr, th::PANE);
     if let Some(err) = &tab.err {
-        draw_state_message(
-            p,
-            lr,
-            Icon::Info,
-            "Cannot open this location",
-            err,
-            th::ERR,
-            app,
-        );
+        draw_state_message(p, lr, Icon::Info, "Cannot open this location", err, th::ERR);
     } else if tab.scanning && tab.len() == 0 {
         p.text_center(
             p.m.type_.body,
@@ -729,7 +721,7 @@ fn draw_pane(app: &App, p: &mut Pen, id: PaneId, pr: Rect) {
                 "There is nothing here",
             )
         };
-        draw_state_message(p, lr, icon, title, sub, th::TEXT_DIM, app);
+        draw_state_message(p, lr, icon, title, sub, th::TEXT_DIM);
     } else {
         match tab.mode {
             Mode::Detailed => draw_detailed(app, p, id, lr),
@@ -741,15 +733,7 @@ fn draw_pane(app: &App, p: &mut Pen, id: PaneId, pr: Rect) {
     draw_pane_footer(app, p, id, pr);
 }
 
-fn draw_state_message(
-    p: &mut Pen,
-    lr: Rect,
-    icon: Icon,
-    title: &str,
-    sub: &str,
-    col: Px,
-    app: &App,
-) {
+fn draw_state_message(p: &mut Pen, lr: Rect, icon: Icon, title: &str, sub: &str, col: Px) {
     let cy = lr.y + lr.h / 2 - 16;
     p.icon(icon, lr.x + lr.w / 2 - 16, cy - 44, 32, col);
     p.text_center(p.m.type_.title, true, lr.x + lr.w / 2, cy, title, col);
@@ -1014,9 +998,6 @@ fn draw_grid(app: &App, p: &mut Pen, id: PaneId, lr: Rect) {
                         match tab.thumbs.get(e) {
                             Some(ThumbState::Queued) | Some(ThumbState::Ready) => {
                                 ("Decoding…", th::TEXT_FAINT)
-                            }
-                            Some(ThumbState::Failed) | Some(ThumbState::Unsupported) => {
-                                ("Unsupported", th::WARN)
                             }
                             _ => {
                                 let r = tab.reason.get(e).copied().unwrap_or(0);
@@ -1794,7 +1775,7 @@ fn draw_quick(app: &App, p: &mut Pen) {
                     false,
                     img_area.x + 24,
                     img_area.y + img_area.h / 2 + 24,
-                    &e,
+                    e,
                     img_area.w - 48,
                     th::TEXT_FAINT,
                 );
@@ -1952,7 +1933,6 @@ fn draw_quick(app: &App, p: &mut Pen) {
                     meta.w - 120,
                     th::TEXT,
                 );
-                y += 24;
             }
         }
         // Path.
@@ -2058,7 +2038,7 @@ fn draw_props(app: &App, p: &mut Pen) {
         let name = tab.table.ents[e].name(&tab.table);
         use std::os::unix::ffi::OsStrExt;
         let path = tab.cwd.join(std::ffi::OsStr::from_bytes(name));
-        draw_props_generic(app, p, r, &path, None);
+        draw_props_generic(p, r, &path, None);
         return;
     };
     let name = tab.display_name(pos).to_string();
@@ -2210,16 +2190,9 @@ fn draw_props(app: &App, p: &mut Pen) {
         path_r.w - 16,
         th::TEXT_DIM,
     );
-    let _ = &mut y;
 }
 
-fn draw_props_generic(
-    app: &App,
-    p: &mut Pen,
-    r: Rect,
-    path: &std::path::Path,
-    meta: Option<&Meta>,
-) {
+fn draw_props_generic(p: &mut Pen, r: Rect, path: &std::path::Path, meta: Option<&Meta>) {
     let mut y = r.y + 66;
     p.text_fit(
         p.m.type_.title,
@@ -2302,7 +2275,7 @@ fn draw_help(app: &App, p: &mut Pen) {
     dialog_head(app, p, r, Icon::Help, "Keyboard & mouse");
     let mut y = r.y + 74;
     let col_w = (r.w - 48) / 2;
-    let half = (commands::COMMANDS.len() + 1) / 2;
+    let half = commands::COMMANDS.len().div_ceil(2);
     for (i, c) in commands::COMMANDS.iter().enumerate() {
         let col = i / half;
         let row = i % half;

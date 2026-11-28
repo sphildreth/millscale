@@ -54,9 +54,23 @@ millscale-index = { path = "crates/millscale-index" }
 [profile.release]
 lto = "fat"
 codegen-units = 1
-panic = "abort"
+# Unwind so a third-party decoder panic can be contained by catch_unwind;
+# a panic must never abort the whole file manager.
+panic = "unwind"
 opt-level = 3
 
 [profile.bench]
 inherits = "release"
 debug = 1
+
+# Safety patch for wmv-decoder 0.2.0: the published crate trusted container
+# allocation sizes. The vendored copy is MPL-2.0, unmodified except for bounded
+# checks in src/asf.rs documented in THIRD_PARTY.md.
+[patch.crates-io]
+wmv-decoder = { path = "vendor/wmv-decoder" }
+
+# Malformed bitstreams in the third-party WMV2 IDCT can overflow arithmetic.
+# Turn overflow into a contained panic (reported as a decode error) instead of
+# silently wrapping into undefined-looking pixels.
+[profile.release.package.wmv-decoder]
+overflow-checks = true

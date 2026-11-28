@@ -19,6 +19,15 @@ mod work;
 mod x11;
 
 fn main() {
+    // Containment boundary: decoder panics are caught and reported as decode
+    // errors. Keep a short, rate-limited diagnostic instead of a panic dump per
+    // malformed file, and never abort the process.
+    let seen = std::sync::atomic::AtomicUsize::new(0);
+    std::panic::set_hook(Box::new(move |info| {
+        if seen.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 3 {
+            eprintln!("millscale: internal panic: {info}");
+        }
+    }));
     let args = app::parse_args();
     match app::App::new(args) {
         Ok(app) => app.run(),

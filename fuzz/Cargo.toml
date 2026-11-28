@@ -1,0 +1,48 @@
+[package]
+name = "millscale-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+millscale-media = { path = "../crates/millscale-media" }
+millscale = { path = ".." }
+
+[[bin]]
+name = "asf"
+path = "fuzz_targets/asf.rs"
+test = false
+doc = false
+bench = false
+
+
+
+[[bin]]
+name = "mp4"
+path = "fuzz_targets/mp4.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "content"
+path = "fuzz_targets/content.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "cache"
+path = "fuzz_targets/cache.rs"
+test = false
+doc = false
+bench = false
+
+[workspace]
+
+[patch.crates-io]
+wmv-decoder = { path = "../vendor/wmv-decoder" }

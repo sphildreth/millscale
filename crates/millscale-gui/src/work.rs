@@ -92,7 +92,6 @@ impl Generations {
 }
 
 pub struct Work {
-    pub tx: mpsc::Sender<Msg>,
     scan_tx: mpsc::Sender<ScanReq>,
     meta_tx: mpsc::Sender<MetaReq>,
     text_tx: mpsc::Sender<TextReq>,
@@ -239,7 +238,6 @@ impl Work {
 
         (
             Work {
-                tx,
                 scan_tx,
                 meta_tx,
                 text_tx,
@@ -303,10 +301,6 @@ impl Work {
         self.pending_scan.load(Ordering::Relaxed)
             + self.pending_meta.load(Ordering::Relaxed)
             + self.pending_text.load(Ordering::Relaxed)
-    }
-
-    pub fn pending_meta(&self) -> usize {
-        self.pending_meta.load(Ordering::Relaxed)
     }
 }
 
@@ -372,7 +366,6 @@ fn stat_batch(
 /// lossy UTF-8. Rejects binary content rather than spraying control bytes into
 /// the UI. The read is bounded and happens on a worker thread.
 fn read_text_preview(path: &Path, max_bytes: usize) -> Result<(String, bool), String> {
-    use std::os::unix::fs::FileTypeExt;
     let md = std::fs::symlink_metadata(path).map_err(|e| e.to_string())?;
     if !md.file_type().is_file() {
         return Err("not a regular file".into());

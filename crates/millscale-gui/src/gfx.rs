@@ -16,26 +16,11 @@ pub const fn rgb(r: u8, g: u8, b: u8) -> Px {
 }
 
 pub const BG: Px = rgb(0x18, 0x18, 0x1b);
-pub const PANE_BG: Px = rgb(0x21, 0x21, 0x25);
-pub const PANE_BG_ALT: Px = rgb(0x1e, 0x1e, 0x22);
-pub const HEADER_BG: Px = rgb(0x2c, 0x2c, 0x33);
-pub const HEADER_BG_ACTIVE: Px = rgb(0x35, 0x3f, 0x55);
-pub const COL_HEAD_BG: Px = rgb(0x26, 0x26, 0x2c);
-pub const SEL_BG: Px = rgb(0x2f, 0x3d, 0x58);
-pub const CUR_BG: Px = rgb(0x3d, 0x57, 0x84);
-pub const FG: Px = rgb(0xd6, 0xd6, 0xdc);
-pub const FG_DIM: Px = rgb(0x8b, 0x8b, 0x96);
-pub const FG_DIR: Px = rgb(0x8e, 0xb8, 0xff);
-pub const FG_LINK: Px = rgb(0x8f, 0xd6, 0xc8);
-pub const ACCENT: Px = rgb(0x62, 0xa0, 0xea);
-pub const WARN: Px = rgb(0xe5, 0xa5, 0x0a);
-pub const ERR: Px = rgb(0xe0, 0x3e, 0x3e);
 
 /// How to turn a `0x00RRGGBB` canvas into server pixels.
 pub struct PixelFormat {
     /// True when the visual is exactly 0x00RRGGBB and needs no conversion.
     pub identity: bool,
-    pub depth: u8,
     lut: [u32; 768],
 }
 
@@ -60,17 +45,13 @@ pub fn set_pixel_format(depth: u8, red: u32, green: u32, blue: u32) {
         lut[256 + i as usize] = ((i * gm / 255) << gs) & green;
         lut[512 + i as usize] = ((i * bm / 255) << bs) & blue;
     }
-    let _ = FMT.set(PixelFormat {
-        identity,
-        depth,
-        lut,
-    });
+    let _ = depth;
+    let _ = FMT.set(PixelFormat { identity, lut });
 }
 
 pub fn pixel_format() -> &'static PixelFormat {
     FMT.get_or_init(|| PixelFormat {
         identity: true,
-        depth: 24,
         lut: [0; 768],
     })
 }
@@ -345,6 +326,7 @@ impl Canvas {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn stroke_round_rect(&mut self, x: i32, y: i32, w: i32, h: i32, r: i32, t: i32, c: Px) {
         if w <= 0 || h <= 0 {
             return;
@@ -430,7 +412,6 @@ pub struct Fonts {
     pub regular: fontdue::Font,
     pub bold: fontdue::Font,
     cache: HashMap<(u16, u16, u32), Glyph>,
-    pub loaded_from: String,
 }
 
 /// Well-known font locations, checked before any directory walking.
@@ -543,12 +524,10 @@ impl Fonts {
         .unwrap_or_else(|| regular.0.clone());
 
         let settings = fontdue::FontSettings::default();
-        let loaded_from = regular.1.clone();
         Self {
             regular: fontdue::Font::from_bytes(regular.0, settings).expect("parse regular font"),
             bold: fontdue::Font::from_bytes(bold, settings).expect("parse bold font"),
             cache: HashMap::with_capacity(1024),
-            loaded_from,
         }
     }
 

@@ -82,7 +82,6 @@ pub struct Telemetry {
     pub rss_peak_kb: u64,
     pub cpu_pct: f64,
     /// Mean CPU utilisation over the whole run, in percent of one core.
-    pub cpu_avg_pct: f64,
     start_cpu: (u64, u64),
     last_cpu: (u64, u64),
     last_cpu_wall: Instant,
@@ -91,7 +90,6 @@ pub struct Telemetry {
     pub thumb_hit_rate: f64,
     pub pending: usize,
     pub started: Instant,
-    pub last_frame: Instant,
     pub scroll_frames: u64,
     pub scroll_frame_ms_sum: f64,
 
@@ -164,7 +162,6 @@ impl Telemetry {
             rss_kb: proc_rss_kb(),
             rss_peak_kb: proc_rss_kb(),
             cpu_pct: 0.0,
-            cpu_avg_pct: 0.0,
             start_cpu: (u, s),
             last_cpu: (u, s),
             last_cpu_wall: Instant::now(),
@@ -173,7 +170,6 @@ impl Telemetry {
             thumb_hit_rate: 0.0,
             pending: 0,
             started: Instant::now(),
-            last_frame: Instant::now(),
             scroll_frames: 0,
             scroll_frame_ms_sum: 0.0,
             first_thumb_ms: None,

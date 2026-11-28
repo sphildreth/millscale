@@ -7,11 +7,10 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
-use crate::gfx::{Canvas, Fonts, Px, fmt_size, fmt_time};
+use crate::gfx::{Canvas, Fonts};
 use crate::model::*;
 use crate::telemetry::Telemetry;
 use crate::x11::*;
@@ -208,7 +207,6 @@ pub struct QuickState {
     pub viewer: bool,
     pub text: Option<Result<(String, bool), String>>,
     pub text_nonce: u64,
-    pub open_requested: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -269,7 +267,6 @@ pub struct SidebarItem {
     pub path: PathBuf,
     pub icon: Icon,
     pub header: bool,
-    pub bookmark: Option<usize>,
     pub exists: bool,
 }
 
@@ -335,7 +332,6 @@ pub struct App {
     pub scroll_tick: Instant,
     pub scroll_dir: bool,
     pub last_rescan: Instant,
-    pub bench_start: Option<Instant>,
     pub args: Args,
 }
 
@@ -350,7 +346,7 @@ impl App {
         if let Some(mb) = args.cache_mb {
             cfg.cache_mb = mb as u32;
         }
-        let mut x = X11::open(args.w, args.h, "Millscale")?;
+        let x = X11::open(args.w, args.h, "Millscale")?;
         x.set_title("Millscale — Adaptive Commander");
         let fonts = Fonts::load();
         let brand = BrandMark::load(28);
@@ -442,7 +438,6 @@ impl App {
             scroll_tick: Instant::now(),
             scroll_dir: true,
             last_rescan: Instant::now(),
-            bench_start: None,
             args,
         };
 
@@ -493,9 +488,9 @@ impl App {
             right.to_path_buf(),
         ];
         self.panes.clear();
-        for i in 0..n {
+        for dir in dirs.iter().take(n) {
             let id = self.alloc_pane_id();
-            let tab = self.new_tab(id, dirs[i].clone());
+            let tab = self.new_tab(id, dir.clone());
             self.panes.push(Pane::new(id, tab));
         }
         let ids: Vec<PaneId> = self.panes.iter().map(|p| p.id).collect();
@@ -524,7 +519,7 @@ impl App {
         for sp in valid.iter().take(4) {
             let id = self.alloc_pane_id();
             let mut tabs = Vec::new();
-            for (i, st) in sp.tabs.iter().enumerate() {
+            for st in sp.tabs.iter() {
                 if !st.path.is_dir() {
                     continue;
                 }
@@ -543,9 +538,6 @@ impl App {
                 if !st.history.is_empty() {
                     tab.history.entries = st.history.clone();
                     tab.history.pos = st.hist_pos.min(st.history.len() - 1);
-                }
-                if i == sp.active_tab {
-                    // keep as the active tab; tabs are appended below
                 }
                 tabs.push(tab);
             }
@@ -658,19 +650,15 @@ impl App {
         self.layout.leaves()
     }
 
-    pub fn metrics(&self) -> &Metrics {
-        &self.metrics
-    }
-
     pub fn set_msg(&mut self, text: &str, error: bool) {
         self.msg = Some((text.to_string(), Instant::now(), error));
     }
 
     pub fn status_text(&self) -> Option<(String, bool)> {
-        if let Some((t, at, e)) = &self.msg {
-            if at.elapsed() < Duration::from_secs(8) {
-                return Some((t.clone(), *e));
-            }
+        if let Some((t, at, e)) = &self.msg
+            && at.elapsed() < Duration::from_secs(8)
+        {
+            return Some((t.clone(), *e));
         }
         None
     }
@@ -805,11 +793,11 @@ impl App {
     fn dismiss(&mut self) {
         if self.edit.is_some() {
             let t = self.edit.take().unwrap();
-            if t.target == EditTarget::Filter {
-                if let Some(tab) = self.active_tab_mut() {
-                    tab.filter.clear();
-                    tab.rebuild_view();
-                }
+            if t.target == EditTarget::Filter
+                && let Some(tab) = self.active_tab_mut()
+            {
+                tab.filter.clear();
+                tab.rebuild_view();
             }
             self.invalidate_all();
             return;
@@ -827,7 +815,6 @@ impl App {
             t.filter.clear();
             t.rebuild_view();
             self.invalidate_all();
-            return;
         }
         self.dirty_all = true;
     }
@@ -859,7 +846,6 @@ impl App {
             viewer,
             text: None,
             text_nonce: nonce,
-            open_requested: false,
         });
         self.overlay = Overlay::Quick;
         // Text previews are bounded and off-thread; only for non-media files.
@@ -1373,7 +1359,7 @@ impl App {
         }
         let (cols, _, row_h) = self.cell_metrics(tab, lr);
         let item = tab.sel.min(tab.len() - 1);
-        let (row, _) = (item / cols.max(1) as usize, item % cols.max(1) as usize);
+        let (row, _) = (item / cols.max(1), item % cols.max(1));
         let top = (row as i32 * row_h) as i64;
         let bottom = top + row_h as i64;
         let cur = tab.scroll;
@@ -1394,7 +1380,7 @@ impl App {
         let lr = self.list_rect(id);
         let tab = &self.panes[idx].tab();
         let (cols, _, row_h) = self.cell_metrics(tab, lr);
-        let rows = (tab.len() + cols.max(1) as usize - 1) / cols.max(1) as usize;
+        let rows = tab.len().div_ceil(cols.max(1));
         let content = rows as i64 * row_h as i64;
         let maxs = (content - lr.h as i64).max(0);
         let old = tab.scroll;
@@ -1434,13 +1420,10 @@ impl App {
 
     pub fn move_cursor(&mut self, id: PaneId, delta: i32, extend: bool) {
         let Some(idx) = self.pane_idx(id) else { return };
-        let lr = self.list_rect(id);
         let tab = &self.panes[idx].tab();
         if tab.len() == 0 {
             return;
         }
-        let (cols, _, _) = self.cell_metrics(tab, lr);
-        let cols = cols.max(1) as i32;
         let old = tab.sel.min(tab.len() - 1);
         let new = (old as i32 + delta).clamp(0, tab.len() as i32 - 1) as usize;
         if new == old {
@@ -1488,7 +1471,7 @@ impl App {
             return;
         }
         let (cols, _, row_h) = self.cell_metrics(tab, lr);
-        let cols = cols.max(1) as usize;
+        let cols = cols.max(1);
         let row = item / cols;
         let y = lr.y + row as i32 * row_h - tab.scroll as i32;
         if y + row_h <= lr.y || y >= lr.y + lr.h {
@@ -1540,7 +1523,7 @@ impl App {
         }
     }
 
-    pub fn pane_rects(&self) -> (Vec<(PaneId, Rect)>, Vec<(Rect, Vec<u8>)>) {
+    pub fn pane_rects(&self) -> PaneRects {
         let c = self.chrome();
         let mut panes = Vec::new();
         let mut divs = Vec::new();
@@ -2053,9 +2036,7 @@ impl App {
         if !lr.contains(x, y) {
             return None;
         }
-        let Some(idx) = self.pane_idx(id) else {
-            return None;
-        };
+        let idx = self.pane_idx(id)?;
         let tab = &self.panes[idx].tab();
         if tab.len() == 0 {
             return None;
@@ -2089,15 +2070,6 @@ impl App {
         }
     }
 
-    pub fn activate_tab_at(&mut self, id: PaneId, index: usize) {
-        if let Some(p) = self.pane_mut(id) {
-            if index < p.tabs.len() {
-                p.active = index;
-            }
-        }
-        self.invalidate_all();
-    }
-
     // ------------------------------------------------------------ keyboard
 
     pub fn key(&mut self, sym: u32, shift: bool, ctrl: bool, alt: bool) {
@@ -2120,7 +2092,7 @@ impl App {
             (KEY_TAB, false, false) => self.cycle_pane(!shift),
             (KEY_UP, false, false) => {
                 let id = self.active;
-                self.move_cursor(id, if shift { -1 } else { -1 }, shift);
+                self.move_cursor(id, -1, shift);
             }
             (KEY_DOWN, false, false) => {
                 let id = self.active;
@@ -2278,18 +2250,18 @@ impl App {
                 }
             }
             _ => {
-                if (0x20..0x7f).contains(&sym) || (0xa0..0x100).contains(&sym) {
-                    if let Some(ch) = char::from_u32(sym) {
-                        if edit.select_all {
-                            edit.text.clear();
-                            edit.cursor = 0;
-                            edit.select_all = false;
-                        }
-                        let byte = char_to_byte(&edit.text, edit.cursor);
-                        edit.text.insert(byte, ch);
-                        edit.cursor += 1;
-                        changed = true;
+                if ((0x20..0x7f).contains(&sym) || (0xa0..0x100).contains(&sym))
+                    && let Some(ch) = char::from_u32(sym)
+                {
+                    if edit.select_all {
+                        edit.text.clear();
+                        edit.cursor = 0;
+                        edit.select_all = false;
                     }
+                    let byte = char_to_byte(&edit.text, edit.cursor);
+                    edit.text.insert(byte, ch);
+                    edit.cursor += 1;
+                    changed = true;
                 }
             }
         }
@@ -2311,12 +2283,11 @@ impl App {
 
     fn overlay_key(&mut self, sym: u32, shift: bool, ctrl: bool) {
         match self.overlay {
-            Overlay::Palette => match sym {
-                KEY_ESCAPE => {
+            Overlay::Palette => {
+                if sym == KEY_ESCAPE {
                     self.overlay = Overlay::None;
                 }
-                _ => {}
-            },
+            }
             Overlay::Settings => match sym {
                 KEY_ESCAPE => self.overlay = Overlay::None,
                 KEY_TAB => {
@@ -2577,6 +2548,7 @@ impl App {
 
     // ------------------------------------------------------------ toolbar geometry
 
+    #[allow(clippy::field_reassign_with_default)]
     pub fn toolbar_rects(&self) -> ToolbarRects {
         let w = self.x.w as i32;
         let y = 8;
@@ -2704,14 +2676,13 @@ impl App {
                 used += w;
                 start -= 1;
             }
-            for i in start..segs.len() {
-                let w = sizes[i];
+            for (off, &w) in sizes[start..].iter().enumerate() {
+                let i = start + off;
                 items.push((i, Rect::new(x, crumb.y + 6, w, crumb.h - 12)));
                 x += w + 14;
             }
         } else {
-            for i in 0..segs.len() {
-                let w = sizes[i];
+            for (i, &w) in sizes.iter().enumerate() {
                 items.push((i, Rect::new(x, crumb.y + 6, w, crumb.h - 12)));
                 x += w + 14;
             }
@@ -2761,7 +2732,6 @@ impl App {
 
     pub fn sidebar_layout(&self) -> Vec<(Rect, SidebarItem)> {
         let c = self.chrome();
-        let mut items: Vec<SidebarItem> = Vec::new();
         let mut out = Vec::new();
         if c.sidebar.w == 0 {
             return out;
@@ -2781,7 +2751,6 @@ impl App {
                     path: item.path.clone(),
                     icon: item.icon,
                     header: false,
-                    bookmark: None,
                     exists: item.exists,
                 };
                 it.label = String::new();
@@ -2798,7 +2767,6 @@ impl App {
                         path: PathBuf::new(),
                         icon: Icon::Folder,
                         header: true,
-                        bookmark: None,
                         exists: true,
                     },
                     &mut y,
@@ -2814,7 +2782,6 @@ impl App {
                     path: PathBuf::new(),
                     icon: Icon::Bookmark,
                     header: true,
-                    bookmark: None,
                     exists: true,
                 },
                 &mut y,
@@ -2826,7 +2793,7 @@ impl App {
                 .enumerate()
                 .map(|(i, p)| (i, p.clone()))
                 .collect();
-            for (i, p) in bookmarks {
+            for (_i, p) in bookmarks {
                 let label = p
                     .file_name()
                     .map(|s| s.to_string_lossy().to_string())
@@ -2837,7 +2804,6 @@ impl App {
                         path: p.clone(),
                         icon: Icon::Bookmark,
                         header: false,
-                        bookmark: Some(i),
                         exists: p.is_dir(),
                     },
                     &mut y,
@@ -2851,7 +2817,6 @@ impl App {
                     path: PathBuf::new(),
                     icon: Icon::Drive,
                     header: true,
-                    bookmark: None,
                     exists: true,
                 },
                 &mut y,
@@ -2873,10 +2838,6 @@ impl App {
         self.content.queue_len() > 0
             || self.work.pending() > 0
             || self.panes.iter().any(|p| p.tabs.iter().any(|t| t.scanning))
-    }
-
-    fn tab_rects(&self) -> Vec<(PaneId, Rect)> {
-        self.pane_rects().0
     }
 
     pub fn schedule_work(&mut self) -> bool {
@@ -2947,15 +2908,15 @@ impl App {
                     }
                 }
             };
-            if let Some((key, generation, dir, items)) = request {
-                if self.work.meta(MetaReq {
+            if let Some((key, generation, dir, items)) = request
+                && self.work.meta(MetaReq {
                     key,
                     generation,
                     dir,
                     items,
-                }) {
-                    did = true;
-                }
+                })
+            {
+                did = true;
             }
         }
 
@@ -2963,7 +2924,6 @@ impl App {
         let mut wanted: Vec<u64> = Vec::with_capacity(1024);
         let mut windows: HashMap<TabId, Vec<usize>> = HashMap::new();
         for id in &leaves {
-            let lr = self.list_rect(*id);
             let Some(idx) = self.pane_idx(*id) else {
                 continue;
             };
@@ -2989,7 +2949,7 @@ impl App {
         }
         if let Some(q) = &self.quick
             && let Some(tab) = self.tab_by_key(q.tab_key)
-            && let Some(pos) = tab.view.iter().position(|&e| e == q.entry as u32)
+            && let Some(pos) = tab.view.iter().position(|&e| e == q.entry)
             && media_kind(&tab.ext(pos).to_ascii_lowercase()).is_some()
         {
             wanted.push(content_id(q.tab_key, q.entry as u64, true));
@@ -3012,8 +2972,7 @@ impl App {
             let Some(items) = windows.get(&t.key) else {
                 continue;
             };
-            let (mut cols, cell_w, _) = self.cell_metrics(t, lr);
-            cols = cols.max(1);
+            let (_, cell_w, _) = self.cell_metrics(t, lr);
             let tw = (cell_w - 16).max(32) as u32;
             let th = (self.metrics.thumb.image_h() - 8).max(24) as u32;
             let visible = self.visible_items_len(*id);
@@ -3059,10 +3018,10 @@ impl App {
             }
         }
         for (key, e, req) in requests {
-            if let Some(t) = self.tab_by_key_mut(key) {
-                if t.thumbs.get(e) == Some(&ThumbState::None) {
-                    t.thumbs[e] = ThumbState::Queued;
-                }
+            if let Some(t) = self.tab_by_key_mut(key)
+                && t.thumbs.get(e) == Some(&ThumbState::None)
+            {
+                t.thumbs[e] = ThumbState::Queued;
             }
             if self.content.submit(req) {
                 did = true;
@@ -3083,14 +3042,14 @@ impl App {
                 let is_media = tab
                     .view
                     .iter()
-                    .position(|&e| e == entry as u32)
+                    .position(|&e| e == entry)
                     .map(|pos| media_kind(&tab.ext(pos).to_ascii_lowercase()).is_some())
                     .unwrap_or(false);
                 if fresh && debounce && is_media {
                     let size = self.quick_image_size();
                     let id = content_id(key, entry as u64, true);
                     if tab.last_preview != id || tab.preview_entry != Some(entry as usize) {
-                        let pos = tab.view.iter().position(|&e| e == entry as u32);
+                        let pos = tab.view.iter().position(|&e| e == entry);
                         if let Some(pos) = pos {
                             let path = tab.path(pos);
                             let src_size =
@@ -3129,13 +3088,6 @@ impl App {
             }
         }
         did
-    }
-
-    fn active_tabs_present(&self) -> Vec<TabId> {
-        self.visible_panes()
-            .into_iter()
-            .filter_map(|id| self.pane(id).map(|p| p.tab().key))
-            .collect()
     }
 
     fn visible_items_len(&self, id: PaneId) -> usize {
@@ -3356,8 +3308,10 @@ impl App {
                 } else {
                     None
                 };
-                if let Some(tab) = self.tab_by_key_mut(key) {
-                    if entry < tab.thumbs.len() {
+                if let Some(tab) = self.tab_by_key_mut(key)
+                    && entry < tab.thumbs.len()
+                {
+                    {
                         if is_preview {
                             tab.preview_img = Some((px.clone(), w, h));
                             tab.preview_entry = Some(entry);
@@ -3866,6 +3820,8 @@ impl Default for ToolbarRects {
     }
 }
 
+pub type PaneRects = (Vec<(PaneId, Rect)>, Vec<(Rect, Vec<u8>)>);
+
 pub struct CrumbPlan {
     pub segs: Vec<(String, PathBuf)>,
     pub items: Vec<(usize, Rect)>,
@@ -3890,7 +3846,6 @@ fn build_places(home: &Path) -> Vec<SidebarItem> {
             path,
             icon,
             header: false,
-            bookmark: None,
             exists,
         });
     };
@@ -3947,7 +3902,6 @@ fn build_devices() -> Vec<SidebarItem> {
             path,
             icon: Icon::Drive,
             header: false,
-            bookmark: None,
         });
         if out.len() >= 8 {
             break;
@@ -4313,13 +4267,3 @@ impl App {
 fn on_off(v: bool) -> String {
     if v { "On".into() } else { "Off".into() }
 }
-
-pub fn fmt_size_short(b: u64) -> String {
-    fmt_size(b)
-}
-
-pub fn fmt_mtime(secs: i64) -> String {
-    fmt_time(secs)
-}
-
-pub const _UNUSED_PX: Px = 0;

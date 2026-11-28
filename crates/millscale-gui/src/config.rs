@@ -84,15 +84,6 @@ impl LayoutPreset {
             LayoutPreset::Quad => 4,
         }
     }
-    pub fn label(self) -> &'static str {
-        match self {
-            LayoutPreset::Single => "Single pane",
-            LayoutPreset::DualH => "Two panes, side by side",
-            LayoutPreset::DualV => "Two panes, stacked",
-            LayoutPreset::Triple => "Three panes",
-            LayoutPreset::Quad => "Four-pane grid",
-        }
-    }
     pub fn short(self) -> &'static str {
         match self {
             LayoutPreset::Single => "Single",
@@ -371,10 +362,6 @@ pub fn session_path() -> PathBuf {
     config_dir().join("session")
 }
 
-pub fn cache_dir() -> PathBuf {
-    millscale_content::default_cache_dir()
-}
-
 /// Write `bytes` to `path` through a unique temporary file in the same
 /// directory, then rename. A partial file is never observable under the final
 /// name, and a failure leaves the previous configuration intact.
@@ -634,10 +621,12 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("ms-cfg-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let path = dir.join("config");
-        let mut c = Config::default();
-        c.density = Density::Compact;
-        c.thumb_size = ThumbSize::Large;
-        c.cache_mb = 512;
+        let mut c = Config {
+            density: Density::Compact,
+            thumb_size: ThumbSize::Large,
+            cache_mb: 512,
+            ..Config::default()
+        };
         c.bookmarks.push(PathBuf::from("/tmp"));
         c.save_to(&path).unwrap();
         let (got, warns) = Config::load_from(&path);

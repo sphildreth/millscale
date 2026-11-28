@@ -29,8 +29,6 @@ pub const SEL_MUTED: Px = rgb(0x46, 0x38, 0x2c);
 pub const SEL_MUTED_TEXT: Px = rgb(0xdc, 0xdc, 0xe1);
 pub const ERR: Px = rgb(0xe0, 0x6a, 0x5a);
 pub const WARN: Px = rgb(0xd9, 0xa4, 0x41);
-pub const OK: Px = rgb(0x6f, 0xbf, 0x8f);
-pub const SHADOW: Px = rgb(0x00, 0x00, 0x00);
 
 // File-kind colours. Decoration only: shape and the type column carry meaning.
 pub const C_DIR: Px = rgb(0xe0, 0xa0, 0x4a);

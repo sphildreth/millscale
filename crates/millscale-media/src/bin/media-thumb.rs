@@ -32,17 +32,17 @@ fn main() {
                     }
                     _ => Err(millscale_media::MediaError::Unsupported("container".into())),
                 };
-                if let Ok(y) = yuv {
-                    if let Ok(rgb) = millscale_media::color::yuv420_to_rgb(
+                if let Ok(y) = yuv
+                    && let Ok(rgb) = millscale_media::color::yuv420_to_rgb(
                         &y,
                         millscale_media::color::Matrix::Bt601,
-                    ) {
-                        let mut v = format!("P6\n{} {}\n255\n", y.width, y.height).into_bytes();
-                        v.extend_from_slice(&rgb);
-                        let _ = std::fs::write(&out, v);
-                        println!("{}  {}x{} full-res", path, y.width, y.height);
-                        return;
-                    }
+                    )
+                {
+                    let mut v = format!("P6\n{} {}\n255\n", y.width, y.height).into_bytes();
+                    v.extend_from_slice(&rgb);
+                    let _ = std::fs::write(&out, v);
+                    println!("{}  {}x{} full-res", path, y.width, y.height);
+                    return;
                 }
             }
             let mut v = format!("P6\n{} {}\n255\n", t.width, t.height).into_bytes();
@@ -53,7 +53,7 @@ fn main() {
                 path, t.src_width, t.src_height, t.codec, t.pts_ms, t.width, t.height
             );
             println!(
-                "  open {:>7.2}  seek {:>6.2}  packet {:>6.2}  decode {:>8.2} ({})  resize+conv {:>7.2}  total {:>8.2} ms  packets {:>5} indexed {}  read {:>7} KiB  payload {:>8} B",
+                "  open {:>7.2}  seek {:>6.2}  packet {:>6.2}  decode {:>8.2} ({})  packets {:>4} indexed {}  resize+conv {:>7.2}  total {:>8.2} ms  read {:>7} KiB  payload {:>8} B",
                 t.path.open_ms,
                 t.path.seek_ms,
                 t.path.packet_ms,

@@ -49,12 +49,13 @@ impl BrandMark {
                     }
                 }
                 let o = ((dy * dw + dx) * 4) as usize;
-                if a > 0 {
-                    out[o] = (r / a) as u8;
-                    out[o + 1] = (g / a) as u8;
-                    out[o + 2] = (b / a) as u8;
-                    out[o + 3] = (a / n.max(1)) as u8;
+                if a == 0 {
+                    continue;
                 }
+                out[o] = (r / a) as u8;
+                out[o + 1] = (g / a) as u8;
+                out[o + 2] = (b / a) as u8;
+                out[o + 3] = (a / n) as u8;
             }
         }
         Some(Self {

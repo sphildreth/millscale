@@ -5,6 +5,7 @@
 /fixtures-local/
 /benchmark-runs/
 /fuzz/artifacts/
+/fuzz/target/
 /fuzz/corpus/
 **/*.mst
 **/*.tmp
