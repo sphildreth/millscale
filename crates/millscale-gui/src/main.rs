@@ -19,6 +19,9 @@ mod work;
 mod x11;
 
 fn main() {
+    if std::env::args().any(|a| a == "--decoder-worker") {
+        millscale_content::worker::run_worker_stdio();
+    }
     // Containment boundary: decoder panics are caught and reported as decode
     // errors. Keep a short, rate-limited diagnostic instead of a panic dump per
     // malformed file, and never abort the process.

@@ -8,8 +8,15 @@ license.workspace = true
 [dependencies]
 millscale-sys = { workspace = true }
 oxideav-h264 = "0.1"
+oxideav-core = "0.1"
+oxideav-mkv = "0.0.12"
+oxideav-mp4 = "0.0.11"
+oxideav-avi = "0.0.11"
+oxideav-h265 = "0.0.18"
+oxideav-mpeg4video = "0.1.11"
 wmv-decoder = { version = "0.2.0", default-features = false, features = ["video-only"] }
 fast_image_resize = "5"
+jpeg-decoder = { version = "0.3", default-features = false }
 
 [dev-dependencies]
 # deliberately none: tests must run without ffmpeg or any native library

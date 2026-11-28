@@ -19,6 +19,7 @@ pub mod decode;
 pub mod engine;
 pub mod probe;
 pub mod video;
+pub mod worker;
 
 pub use cache::{CacheStats, CachedImage, DiskCache, Key, hash_path};
 pub use decode::{DecodePath, Quality};

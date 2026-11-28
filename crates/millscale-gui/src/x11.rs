@@ -22,6 +22,13 @@ pub struct WmAtoms {
     pub wm_protocols: Atom,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct ClipboardAtoms {
+    pub clipboard: Atom,
+    pub targets: Atom,
+    pub utf8: Atom,
+}
+
 pub struct KeyMap {
     /// keysyms indexed by keycode - min_keycode, then by column.
     syms: Vec<Keysym>,
@@ -57,6 +64,7 @@ pub struct X11 {
     pub w: u16,
     pub h: u16,
     pub atoms: WmAtoms,
+    pub clipboard_atoms: ClipboardAtoms,
     pub keys: KeyMap,
     max_request_bytes: usize,
     wire: Vec<u8>,
@@ -136,6 +144,8 @@ impl X11 {
         let net_wm_type = atom("_NET_WM_WINDOW_TYPE")?;
         let type_normal = atom("_NET_WM_WINDOW_TYPE_NORMAL")?;
         let class_hint = atom("WM_CLASS")?;
+        let clipboard = atom("CLIPBOARD")?;
+        let clipboard_targets = atom("TARGETS")?;
 
         conn.change_property8(PropMode::REPLACE, win, net_wm_name, utf8, title.as_bytes())?;
         conn.change_property32(
@@ -198,10 +208,86 @@ impl X11 {
                 wm_delete,
                 wm_protocols,
             },
+            clipboard_atoms: ClipboardAtoms {
+                clipboard,
+                targets: clipboard_targets,
+                utf8,
+            },
             keys,
             max_request_bytes,
             wire: Vec::new(),
         })
+    }
+
+    /// Become the CLIPBOARD owner. The text itself is held by the application;
+    /// this only claims the selection so requests are routed to this window.
+    pub fn own_clipboard(&self) {
+        let _ = self.conn.set_selection_owner(
+            self.win,
+            self.clipboard_atoms.clipboard,
+            x11rb::CURRENT_TIME,
+        );
+        self.flush();
+    }
+
+    /// Answer a SelectionRequest with TARGETS or UTF8_STRING. This is a
+    /// non-destructive, explicitly user-initiated action: only the path text is
+    /// shared, never file contents.
+    pub fn respond_selection(&self, ev: &SelectionRequestEvent, text: Option<&str>) {
+        use x11rb::protocol::xproto::SelectionNotifyEvent;
+        if ev.selection != self.clipboard_atoms.clipboard {
+            return;
+        }
+        let none: Atom = AtomEnum::NONE.into();
+        let string: Atom = AtomEnum::STRING.into();
+        let property = if ev.property == none {
+            ev.target
+        } else {
+            ev.property
+        };
+        let mut ok = false;
+        if ev.target == self.clipboard_atoms.targets {
+            let atoms = [
+                self.clipboard_atoms.utf8,
+                string,
+                self.clipboard_atoms.targets,
+            ];
+            ok = self
+                .conn
+                .change_property32(
+                    PropMode::REPLACE,
+                    ev.requestor,
+                    property,
+                    AtomEnum::ATOM,
+                    &atoms,
+                )
+                .is_ok();
+        } else if (ev.target == self.clipboard_atoms.utf8 || ev.target == string)
+            && let Some(t) = text
+        {
+            let ty = if ev.target == self.clipboard_atoms.utf8 {
+                self.clipboard_atoms.utf8
+            } else {
+                string
+            };
+            ok = self
+                .conn
+                .change_property8(PropMode::REPLACE, ev.requestor, property, ty, t.as_bytes())
+                .is_ok();
+        }
+        let notify = SelectionNotifyEvent {
+            response_type: x11rb::protocol::xproto::SELECTION_NOTIFY_EVENT,
+            sequence: 0,
+            time: ev.time,
+            requestor: ev.requestor,
+            selection: ev.selection,
+            target: ev.target,
+            property: if ok { property } else { none },
+        };
+        let _ = self
+            .conn
+            .send_event(false, ev.requestor, EventMask::NO_EVENT, notify);
+        self.flush();
     }
 
     pub fn set_title(&self, title: &str) {

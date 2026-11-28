@@ -16,6 +16,10 @@ use std::time::Instant;
 use millscale_index::SortedIndex;
 use millscale_io::NameTable;
 
+/// One metadata row: index, size, mtime seconds, mode, uid, gid, stat-ok,
+/// device identity and inode identity.
+pub type StatRow = (u32, u64, i64, u32, u32, u32, bool, u64, u64);
+
 pub enum Msg {
     Scanned {
         key: u64,
@@ -28,7 +32,7 @@ pub enum Msg {
     Meta {
         key: u64,
         generation: u64,
-        items: Vec<(u32, u64, i64, u32, u32, u32, bool)>,
+        items: Vec<StatRow>,
         meta_ms: f64,
     },
     Text {
@@ -320,10 +324,7 @@ fn scan_dir(path: &Path) -> Result<NameTable, String> {
     Ok(table)
 }
 
-fn stat_batch(
-    dir: &Arc<PathBuf>,
-    items: &[(u32, Box<[u8]>)],
-) -> Vec<(u32, u64, i64, u32, u32, u32, bool)> {
+fn stat_batch(dir: &Arc<PathBuf>, items: &[(u32, Box<[u8]>)]) -> Vec<StatRow> {
     use millscale_io::{consts::*, fs, stat::Statx};
     let mut c = dir.as_os_str().as_encoded_bytes().to_vec();
     c.push(0);
@@ -335,7 +336,7 @@ fn stat_batch(
             Err(_) => {
                 return items
                     .iter()
-                    .map(|(idx, _)| (*idx, 0, 0, 0, 0, 0, false))
+                    .map(|(idx, _)| (*idx, 0, 0, 0, 0, 0, false, 0, 0))
                     .collect();
             }
         };
@@ -361,9 +362,11 @@ fn stat_batch(
                 stx.stx_uid,
                 stx.stx_gid,
                 true,
+                encode_dev(stx.stx_dev_major, stx.stx_dev_minor),
+                stx.stx_ino,
             ));
         } else {
-            out.push((*idx, 0, 0, 0, 0, 0, false));
+            out.push((*idx, 0, 0, 0, 0, 0, false, 0, 0));
         }
     }
     let _ = fs::close(fd);
@@ -402,6 +405,16 @@ fn read_text_preview(path: &Path, max_bytes: usize) -> Result<(String, bool), St
         return Err("binary file".into());
     }
     Ok((String::from_utf8_lossy(&buf).into_owned(), truncated))
+}
+
+/// Linux `new_encode_dev` representation, matching the `st_dev` returned by
+/// `stat`/`statx`-derived `MetadataExt::dev()`. Encoding the major directly in
+/// the high 32 bits is only correct for device major 0.
+fn encode_dev(major: u32, minor: u32) -> u64 {
+    ((minor & 0xff) as u64)
+        | (((major & 0xfff) as u64) << 8)
+        | (((minor & !0xff) as u64) << 12)
+        | (((major & !0xfff) as u64) << 32)
 }
 
 #[cfg(test)]

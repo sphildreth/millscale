@@ -200,6 +200,7 @@ fn decode_keyframe_inner(path: &std::path::Path, pct: u32) -> Result<(DecodedYuv
     }
     ph.frames_decoded += 1;
     let mut yuv = picture_to_yuv(&pic, dims.0, dims.1);
+    yuv.duration_ms = dur.min(u32::MAX as u64) as u32;
     yuv.matrix = matrix;
     yuv.range = range;
     yuv.keyframe = true;
@@ -250,6 +251,7 @@ fn picture_to_yuv(pic: &Picture, cw: u32, ch: u32) -> DecodedYuv {
         cb: ocb,
         cr: ocr,
         pts_ms: 0,
+        duration_ms: 0,
         keyframe: true,
     }
 }

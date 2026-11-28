@@ -47,6 +47,15 @@ pub struct Args {
     pub sort: SortKey,
     pub no_session: bool,
     pub dump: Option<String>,
+    /// Deterministic overlay for documentation captures and scripted review.
+    pub overlay: Option<String>,
+    pub settings_cat: Option<usize>,
+    /// Scripted endurance run in seconds (test harness; no user input needed).
+    pub endurance: Option<f64>,
+    /// Colon-separated directories cycled by the endurance harness.
+    pub endurance_dirs: Vec<PathBuf>,
+    /// Deterministic one-shot copy-path trigger for clipboard verification.
+    pub copy_path: bool,
 }
 
 impl Default for Args {
@@ -70,6 +79,11 @@ impl Default for Args {
             sort: SortKey::Name,
             no_session: false,
             dump: None,
+            overlay: None,
+            settings_cat: None,
+            endurance: None,
+            endurance_dirs: Vec::new(),
+            copy_path: false,
         }
     }
 }
@@ -120,6 +134,20 @@ pub fn parse_args() -> Args {
                 }
             }
             "--dump" => a.dump = val(),
+            "--overlay" => a.overlay = val(),
+            "--settings-cat" => a.settings_cat = val().and_then(|v| v.parse().ok()),
+            "--endurance" => a.endurance = val().and_then(|v| v.parse().ok()),
+            "--copy-path" => a.copy_path = true,
+            "--endurance-dirs" => {
+                a.endurance_dirs = val()
+                    .map(|v| {
+                        v.split(':')
+                            .filter(|s| !s.is_empty())
+                            .map(PathBuf::from)
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            }
             "--no-session" => a.no_session = true,
             "-h" | "--help" => {
                 print_help();
@@ -147,6 +175,10 @@ usage: millscale [options]
   --no-cache               run without the persistent thumbnail cache
   --clear-cache            wipe a Millscale-owned cache directory at startup
   --exit-after SECS        exit automatically (scripted runs)
+  --overlay NAME           open palette|settings|quick|viewer|props|help|diagnostics
+  --copy-path              copy the selected path once after listing (test harness)
+  --endurance SECS         scripted navigation/scroll/settings soak (test harness)
+  --endurance-dirs LIST    colon-separated directories for the soak
   --dump FILE              write telemetry JSON on exit
   -h, --help               this text
 
@@ -237,8 +269,13 @@ pub enum Hover {
     SortLabel(PaneId),
     Row(TabId, usize),
     Cell(TabId, usize),
+    PaneView(PaneId, bool),
+    ThumbSlider(PaneId),
+    Scrollbar(PaneId),
+    Divider(usize),
     PaletteRow(usize),
     SettingsRow(usize),
+    SettingsCat(usize),
     MenuRow(usize),
     QuickButton(u8),
     CloseDialog,
@@ -258,6 +295,7 @@ pub enum Tool {
     Palette,
     Settings,
     Menu,
+    Path,
 }
 
 pub enum Drag {
@@ -266,8 +304,20 @@ pub enum Drag {
     },
     Column {
         tab_key: TabId,
+        /// 0 name, 1 size, 2 type, 3 modified.
+        col: u8,
         start_x: i32,
         start_w: i32,
+    },
+    ThumbSlider {
+        pane: PaneId,
+        track: Rect,
+    },
+    Scrollbar {
+        pane: PaneId,
+        track: Rect,
+        start_y: i32,
+        start_scroll: i64,
     },
 }
 
@@ -317,6 +367,8 @@ pub struct App {
     pub props: Option<PropsState>,
     pub menu: MenuState,
     pub hover: Hover,
+    pub clipboard: Option<String>,
+    pub mouse: (i32, i32),
     pub drag: Option<Drag>,
     pub msg: Option<(String, Instant, bool)>,
     pub last_click: Option<(Instant, i32, i32, PaneId, usize)>,
@@ -342,7 +394,13 @@ pub struct App {
     pub scroll_tick: Instant,
     pub scroll_dir: bool,
     pub last_rescan: Instant,
+    endurance_phase: usize,
+    endurance_next: Instant,
+    endurance_scroll_tick: Instant,
+    endurance_scroll_up: bool,
     pub args: Args,
+    pending_overlay: Option<String>,
+    copied_once: bool,
 }
 
 impl App {
@@ -360,7 +418,7 @@ impl App {
         x.set_title("Millscale — Adaptive Commander");
         let fonts = Fonts::load();
         let brand = BrandMark::load(28);
-        let metrics = Metrics::new(cfg.density, cfg.text_scale, cfg.thumb_size);
+        let metrics = Metrics::new(cfg.density, cfg.text_scale);
 
         let (work, rx) = Work::spawn(2, cfg.meta_workers as usize, 1);
         let cache = if args.no_cache {
@@ -431,6 +489,8 @@ impl App {
             props: None,
             menu: MenuState::default(),
             hover: Hover::None,
+            clipboard: None,
+            mouse: (0, 0),
             drag: None,
             msg: None,
             last_click: None,
@@ -453,7 +513,13 @@ impl App {
             scroll_tick: Instant::now(),
             scroll_dir: true,
             last_rescan: Instant::now(),
+            endurance_phase: 0,
+            endurance_next: Instant::now() + Duration::from_secs(2),
+            endurance_scroll_tick: Instant::now(),
+            endurance_scroll_up: false,
             args,
+            pending_overlay: None,
+            copied_once: false,
         };
 
         app.places = build_places(&home);
@@ -488,6 +554,31 @@ impl App {
         app.startup = Instant::now();
         app.nav_t0 = Some(Instant::now());
         app.navigate_all();
+        app.pending_overlay = app.args.overlay.clone();
+        if let Some(o) = app.args.overlay.clone()
+            && matches!(o.as_str(), "palette" | "settings" | "help" | "diagnostics")
+        {
+            match o.as_str() {
+                "palette" => app.open_palette(),
+                "settings" => {
+                    app.overlay = Overlay::Settings;
+                    if let Some(n) = app.args.settings_cat {
+                        app.settings_ui.cat = n.min(settings_categories().len() - 1);
+                    }
+                }
+                "quick" => app.open_quick(false),
+                "viewer" => app.open_quick(true),
+                "props" => app.open_props(),
+                "help" => app.overlay = Overlay::Help,
+                "diagnostics" => {
+                    app.show_metrics = true;
+                    app.overlay = Overlay::Diagnostics;
+                }
+                _ => {}
+            }
+            app.invalidate_all();
+            app.pending_overlay = None;
+        }
         Ok(app)
     }
 
@@ -555,6 +646,11 @@ impl App {
                 tab.mode = Mode::from_u8(st.mode);
                 tab.filter = st.filter.clone();
                 tab.scroll = st.scroll.max(0);
+                tab.thumb = crate::theme::ThumbSize::from_u8(st.thumb);
+                tab.name_w = (st.name_w > 0).then_some(st.name_w);
+                for (i, w) in st.col_w.iter().enumerate() {
+                    tab.col_w[i] = (*w > 0).then_some(*w);
+                }
                 if !st.history.is_empty() {
                     tab.history.entries = st.history.clone();
                     tab.history.pos = st.hist_pos.min(st.history.len() - 1);
@@ -690,7 +786,7 @@ impl App {
             }
             Cmd::Edit => Some("External editor launch is not enabled in this build"),
             Cmd::Terminal => Some("External terminal launch is not enabled in this build"),
-            Cmd::CopyPath => Some("Clipboard support is not implemented in this build"),
+
             Cmd::OpenExternal => {
                 let Some(t) = self.active_tab() else {
                     return Some("No active pane");
@@ -748,6 +844,26 @@ impl App {
             Cmd::ToggleHidden => self.toggle_hidden(),
             Cmd::Refresh => self.refresh(),
             Cmd::Properties => self.open_props(),
+            Cmd::CopyPath => {
+                let text = self
+                    .active_tab()
+                    .map(|t| {
+                        if t.len() == 0 {
+                            t.cwd.display().to_string()
+                        } else {
+                            let item = t.sel.min(t.len() - 1);
+                            t.path(item).display().to_string()
+                        }
+                    })
+                    .unwrap_or_default();
+                if text.is_empty() {
+                    self.set_msg("Nothing to copy", false);
+                } else {
+                    self.x.own_clipboard();
+                    self.clipboard = Some(text.clone());
+                    self.set_msg("Path copied to clipboard", false);
+                }
+            }
             Cmd::ToggleSidebar => {
                 self.cfg.sidebar = match self.cfg.sidebar {
                     SidebarMode::Expanded => SidebarMode::Rail,
@@ -793,8 +909,7 @@ impl App {
             | Cmd::Move
             | Cmd::NewFolder
             | Cmd::Trash
-            | Cmd::Terminal
-            | Cmd::CopyPath => {}
+            | Cmd::Terminal => {}
         }
     }
 
@@ -917,12 +1032,76 @@ impl App {
             return;
         }
         let item = t.sel.min(t.len() - 1);
+        let key = t.key;
+        let entry = t.entry(item);
         self.props = Some(PropsState {
-            tab_key: t.key,
-            entry: t.entry(item),
+            tab_key: key,
+            entry,
         });
         self.overlay = Overlay::Props;
+        self.request_props_preview();
         self.invalidate_all();
+    }
+
+    /// Properties asks the shared scheduler for a thumbnail and media metadata
+    /// once metadata is available. It never decodes on the UI thread.
+    fn request_props_preview(&mut self) {
+        let Some(ps) = self.props else { return };
+        let Some(tab) = self.tab_by_key(ps.tab_key) else {
+            return;
+        };
+        let entry = ps.entry as usize;
+        if entry >= tab.meta.len() {
+            return;
+        }
+        let meta = tab.meta[entry];
+        let Some(pos) = tab.view.iter().position(|&e| e as usize == entry) else {
+            return;
+        };
+        let ext = tab.ext(pos).to_ascii_lowercase();
+        let Some(kind) = media_kind(&ext) else {
+            return;
+        };
+        if !meta.loaded
+            || tab.thumbs.get(entry) == Some(&ThumbState::Queued)
+            || tab
+                .thumb_img
+                .get(entry)
+                .map(|t| t.is_some())
+                .unwrap_or(false)
+        {
+            return;
+        }
+        if tab
+            .retry_at
+            .get(entry)
+            .and_then(|r| *r)
+            .map(|at| at > Instant::now())
+            .unwrap_or(false)
+        {
+            return;
+        }
+        let req = ContentRequest {
+            id: content_id(ps.tab_key, ps.entry as u64, false),
+            generation: self.content.generation(),
+            path: tab.path(pos),
+            src_size: meta.size,
+            src_mtime: meta.mtime,
+            src_dev: meta.dev,
+            src_ino: meta.ino,
+            tw: 300,
+            th: 225,
+            quality: Quality::Thumb,
+            priority: 2,
+            frame_pct: if kind == 1 { self.cfg.frame_pct } else { 0 },
+        };
+        if self.content.submit(req)
+            && let Some(tab) = self.tab_by_key_mut(ps.tab_key)
+            && let Some(st) = tab.thumbs.get_mut(entry)
+            && *st == ThumbState::None
+        {
+            *st = ThumbState::Queued;
+        }
     }
 
     fn open_palette(&mut self) {
@@ -1041,7 +1220,7 @@ impl App {
 
     /// Keep the selected palette row inside the visible window.
     fn palette_follow(&mut self) {
-        let r = self.dialog_rect(0.42, 0.62);
+        let r = self.palette_rect();
         let max_rows = ((r.bottom() - 16 - (r.y + 104)) / 52).max(1) as usize;
         if self.palette.sel < self.palette.scroll {
             self.palette.scroll = self.palette.sel;
@@ -1069,6 +1248,13 @@ impl App {
 
     pub fn navigate(&mut self, path: PathBuf) {
         let Some(key) = self.active_tab_key() else {
+            return;
+        };
+        self.load_tab(key, path, true);
+    }
+
+    pub fn navigate_to_pane(&mut self, id: PaneId, path: PathBuf) {
+        let Some(key) = self.pane(id).map(|p| p.tab().key) else {
             return;
         };
         self.load_tab(key, path, true);
@@ -1622,6 +1808,26 @@ impl App {
             .map(|(_, r)| r)
     }
 
+    /// Function-key buttons shared by painting and hit-testing.
+    pub fn fkey_rects(&self) -> Vec<(Rect, u8)> {
+        let c = self.chrome();
+        let r = c.fkeys;
+        if !self.cfg.fkey_strip || r.h <= 0 {
+            return Vec::new();
+        }
+        let n = if r.w >= 1220 { 10 } else { 8 };
+        let gap = 4;
+        let bw = (r.w - 16 - gap * (n - 1)) / n;
+        (0..n)
+            .map(|i| {
+                (
+                    Rect::new(r.x + 8 + i * (bw + gap), r.y + 6, bw, r.h - 12),
+                    i as u8 + 1,
+                )
+            })
+            .collect()
+    }
+
     pub fn tab_strip_rect(&self, pr: Rect) -> Rect {
         Rect::new(pr.x, pr.y, pr.w, theme::TAB_H)
     }
@@ -1629,7 +1835,46 @@ impl App {
         Rect::new(pr.x, pr.y + theme::TAB_H, pr.w, theme::CRUMB_H)
     }
     pub fn footer_h(&self) -> i32 {
-        22
+        theme::FOOTER_H
+    }
+
+    /// Per-pane list/grid selector inside the pane breadcrumb bar.
+    pub fn pane_view_buttons(&self, id: PaneId, crumb: Rect) -> (Rect, Rect) {
+        let (refresh, _) = self.crumb_buttons(id, crumb);
+        let size = 26;
+        let y = crumb.y + (crumb.h - size) / 2;
+        let grid = Rect::new(refresh.x - 8 - size, y, size, size);
+        let list = Rect::new(grid.x - 4 - size, y, size, size);
+        (list, grid)
+    }
+
+    /// Track of the per-pane thumbnail-size slider in the pane footer.
+    pub fn thumb_slider_rect(&self, id: PaneId) -> Rect {
+        let f = self.pane_footer_rect(id);
+        Rect::new(f.right() - 12 - 108, f.y + (f.h - 16) / 2, 108, 16)
+    }
+
+    /// Vertical scrollbar track and thumb for a pane's content rectangle.
+    pub fn scrollbar_parts(&self, id: PaneId, lr: Rect) -> Option<(Rect, Rect)> {
+        let tab = self.pane(id)?.tab();
+        let content_rows = self.total_rows(tab, lr);
+        let (_, _, row_h) = self.cell_metrics(tab, lr);
+        let content = content_rows as i64 * row_h as i64;
+        if content <= lr.h as i64 {
+            return None;
+        }
+        let track = Rect::new(
+            lr.right() - theme::SCROLLBAR_W - 2,
+            lr.y + 2,
+            theme::SCROLLBAR_W,
+            (lr.h - 4).max(8),
+        );
+        let thumb_h =
+            ((track.h as i64 * track.h as i64) / content).clamp(28, track.h as i64) as i32;
+        let maxs = self.max_scroll(tab, lr).max(1);
+        let pos = ((track.h - thumb_h) as i64 * tab.scroll / maxs) as i32;
+        let thumb = Rect::new(track.x + 2, track.y + pos, track.w - 4, thumb_h);
+        Some((track, thumb))
     }
     /// Content area: below tabs and breadcrumbs, above the pane footer.
     pub fn list_rect(&self, id: PaneId) -> Rect {
@@ -1653,10 +1898,10 @@ impl App {
         match tab.mode {
             Mode::Detailed => (1, lr.w.max(1), self.metrics.row_h),
             Mode::Thumbs => {
-                let (base_w, _) = self.metrics.thumb.cell();
+                let (base_w, _) = tab.thumb.cell();
                 let cols = (lr.w / base_w).max(1) as usize;
                 let cell_w = lr.w / cols as i32;
-                let cell_h = self.metrics.thumb.image_h() + 44;
+                let cell_h = tab.thumb.image_h() + 48;
                 (cols, cell_w, cell_h)
             }
         }
@@ -1667,6 +1912,28 @@ impl App {
     pub fn detail_name_w(&self, tab: &Tab, lr: Rect) -> i32 {
         let max = (lr.w - 320).max(160);
         tab.name_w.unwrap_or(max).clamp(160, max)
+    }
+
+    /// Column rectangles for the detailed listing: Name, Size, Type, Modified.
+    /// Widths are user-adjustable per tab and shared by painting and hit-testing.
+    pub fn detail_columns(&self, tab: &Tab, lr: Rect) -> [Rect; 4] {
+        let size_w = tab.col_w[0].unwrap_or(96).clamp(72, 200);
+        let type_w = tab.col_w[1].unwrap_or(132).clamp(90, 260);
+        let date_w = tab.col_w[2].unwrap_or(156).clamp(110, 280);
+        let name_w = self
+            .detail_name_w(tab, lr)
+            .min((lr.w - size_w - type_w - date_w).max(160));
+        let x0 = lr.x;
+        let x1 = x0 + name_w;
+        let x2 = x1 + size_w;
+        let x3 = x2 + type_w;
+        let x4 = lr.right();
+        [
+            Rect::new(x0, lr.y, name_w, lr.h),
+            Rect::new(x1, lr.y, size_w, lr.h),
+            Rect::new(x2, lr.y, type_w, lr.h),
+            Rect::new(x3, lr.y, x4 - x3, lr.h),
+        ]
     }
 
     pub fn total_rows(&self, tab: &Tab, lr: Rect) -> usize {
@@ -1700,6 +1967,13 @@ impl App {
                 {
                     self.running = false;
                 }
+            }
+            Event::SelectionRequest(ev) => {
+                let text = self.clipboard.clone();
+                self.x.respond_selection(&ev, text.as_deref());
+            }
+            Event::SelectionClear(_) => {
+                self.clipboard = None;
             }
             Event::KeyPress(k) => {
                 let st = k.state;
@@ -1740,20 +2014,69 @@ impl App {
     }
 
     fn motion(&mut self, x: i32, y: i32) {
+        self.mouse = (x, y);
         if let Some(Drag::Column {
             tab_key,
+            col,
             start_x,
             start_w,
         }) = self.drag
         {
             if let Some(pane_id) = self.pane_of_tab(tab_key) {
                 let lr = self.list_rect(pane_id);
-                let max = (lr.w - 320).max(160);
-                let w = (start_w + (x - start_x)).clamp(160, max);
+                let delta = x - start_x;
                 if let Some(t) = self.tab_by_key_mut(tab_key) {
-                    t.name_w = Some(w);
+                    match col {
+                        0 => {
+                            let max = (lr.w - 300).max(160);
+                            t.name_w = Some((start_w + delta).clamp(160, max));
+                        }
+                        1 => t.col_w[0] = Some((start_w + delta).clamp(72, 200)),
+                        2 => t.col_w[1] = Some((start_w + delta).clamp(90, 260)),
+                        _ => t.col_w[2] = Some((start_w + delta).clamp(110, 280)),
+                    }
                 }
                 self.invalidate_all();
+            }
+            return;
+        }
+        if let Some(Drag::Scrollbar {
+            pane,
+            track,
+            start_y,
+            start_scroll,
+        }) = self.drag
+        {
+            let lr = self.list_rect(pane);
+            if let Some(tab) = self.pane(pane).map(|p| p.tab()) {
+                let maxs = self.max_scroll(tab, lr);
+                let thumb_h = self
+                    .scrollbar_parts(pane, lr)
+                    .map(|(_, t)| t.h)
+                    .unwrap_or(28);
+                let span = (track.h - thumb_h).max(1);
+                let delta = (y - start_y) as i64 * maxs / span as i64;
+                let target = (start_scroll + delta).clamp(0, maxs);
+                if let Some(t) = self.pane_mut(pane).map(|p| p.tab_mut()) {
+                    t.scroll = target;
+                }
+                self.invalidate_all();
+            }
+            return;
+        }
+        if let Some(Drag::ThumbSlider { pane, track }) = self.drag {
+            if let Some(tab) = self.pane_mut(pane).map(|p| p.tab_mut()) {
+                let f = ((x - track.x) as f32 / track.w.max(1) as f32).clamp(0.0, 1.0);
+                let size = crate::theme::ThumbSize::from_stop(f * 3.0);
+                if tab.thumb != size {
+                    tab.thumb = size;
+                    tab.last_thumb_w = 0;
+                    tab.thumb_img.iter_mut().for_each(|i| *i = None);
+                    tab.thumbs.iter_mut().for_each(|s| *s = ThumbState::None);
+                    tab.retry_at.iter_mut().for_each(|r| *r = None);
+                    tab.attempts.iter_mut().for_each(|a| *a = 0);
+                    self.invalidate_all();
+                }
             }
             return;
         }
@@ -1781,9 +2104,12 @@ impl App {
             return Hover::None;
         }
         if c.fkeys.contains(x, y) && self.cfg.fkey_strip {
-            let n = 10usize;
-            let w = c.fkeys.w / n as i32;
-            return Hover::Fkey(((x - c.fkeys.x) / w.max(1)).clamp(0, 9) as u8);
+            for (r, num) in self.fkey_rects() {
+                if r.contains(x, y) {
+                    return Hover::Fkey(num);
+                }
+            }
+            return Hover::None;
         }
         if c.status.contains(x, y) {
             return Hover::Diagnostics;
@@ -1797,9 +2123,9 @@ impl App {
             return Hover::None;
         }
         let (rects, divs) = self.pane_rects();
-        for (dr, _) in &divs {
-            if dr.contains(x, y) {
-                return Hover::None;
+        for (i, (dr, _)) in divs.iter().enumerate() {
+            if dr.inset(-theme::DIVIDER_HIT / 2).contains(x, y) {
+                return Hover::Divider(i);
             }
         }
         for (id, pr) in rects {
@@ -1831,6 +2157,13 @@ impl App {
             let crumb = self.crumb_rect(pr);
             if crumb.contains(x, y) {
                 let (refresh, sort) = self.crumb_buttons(id, crumb);
+                let (view_list, view_grid) = self.pane_view_buttons(id, crumb);
+                if view_list.contains(x, y) {
+                    return Hover::PaneView(id, false);
+                }
+                if view_grid.contains(x, y) {
+                    return Hover::PaneView(id, true);
+                }
                 if refresh.contains(x, y) {
                     return Hover::Refresh(id);
                 }
@@ -1844,8 +2177,17 @@ impl App {
                 }
                 return Hover::None;
             }
+            let footer = self.pane_footer_rect(id);
+            if footer.contains(x, y) && self.thumb_slider_rect(id).inset(-8).contains(x, y) {
+                return Hover::ThumbSlider(id);
+            }
             let lr = self.list_rect(id);
             if lr.contains(x, y) {
+                if let Some((track, _)) = self.scrollbar_parts(id, lr)
+                    && track.inset(-2).contains(x, y)
+                {
+                    return Hover::Scrollbar(id);
+                }
                 if let Some(item) = self.item_at(id, x, y) {
                     let tab = self.pane(id).map(|p| p.tab());
                     if let Some(t) = tab {
@@ -1871,7 +2213,7 @@ impl App {
     fn overlay_hover(&mut self, x: i32, y: i32) -> Hover {
         match self.overlay {
             Overlay::Palette => {
-                let r = self.dialog_rect(0.42, 0.62);
+                let r = self.palette_rect();
                 for (i, rr) in self.palette_row_rects(r).iter().enumerate() {
                     if rr.contains(x, y) {
                         return Hover::PaletteRow(i);
@@ -1880,8 +2222,13 @@ impl App {
                 Hover::None
             }
             Overlay::Settings => {
-                let r = self.dialog_rect(0.62, 0.72);
-                let (_, rows, _) = self.settings_geometry(r);
+                let r = self.settings_rect();
+                let (cats, rows, _) = self.settings_geometry(r);
+                for (i, rr) in cats.iter().enumerate() {
+                    if rr.contains(x, y) {
+                        return Hover::SettingsCat(i);
+                    }
+                }
                 for (i, rr) in rows.iter().enumerate() {
                     if rr.contains(x, y) {
                         return Hover::SettingsRow(i);
@@ -1958,11 +2305,12 @@ impl App {
             return;
         }
         if c.fkeys.contains(x, y) && self.cfg.fkey_strip {
-            let n = 10usize;
-            let w = c.fkeys.w / n as i32;
-            let i = ((x - c.fkeys.x) / w.max(1)).clamp(0, 9) as u8 + 1;
-            if let Some(cmd) = commands::by_fkey(i) {
-                self.run_command(cmd);
+            for (r, num) in self.fkey_rects() {
+                if r.contains(x, y)
+                    && let Some(cmd) = commands::by_fkey(num)
+                {
+                    self.run_command(cmd);
+                }
             }
             return;
         }
@@ -1997,6 +2345,22 @@ impl App {
                 self.tab_click(id, x, y);
                 return;
             }
+            let footer = self.pane_footer_rect(id);
+            if footer.contains(x, y) {
+                let track = self.thumb_slider_rect(id);
+                if track.inset(-10).contains(x, y) {
+                    self.drag = Some(Drag::ThumbSlider { pane: id, track });
+                    if let Some(tab) = self.pane_mut(id).map(|p| p.tab_mut()) {
+                        let f = ((x - track.x) as f32 / track.w.max(1) as f32).clamp(0.0, 1.0);
+                        tab.thumb = crate::theme::ThumbSize::from_stop(f * 3.0);
+                        tab.last_thumb_w = 0;
+                        tab.thumb_img.iter_mut().for_each(|i| *i = None);
+                        tab.thumbs.iter_mut().for_each(|s| *s = ThumbState::None);
+                    }
+                    self.invalidate_all();
+                    return;
+                }
+            }
             let crumb = self.crumb_rect(pr);
             if crumb.contains(x, y) {
                 self.crumb_click(id, crumb, x, y);
@@ -2006,17 +2370,48 @@ impl App {
             if !lr.contains(x, y) {
                 return;
             }
+            if let Some((track, thumb)) = self.scrollbar_parts(id, lr)
+                && track.inset(-2).contains(x, y)
+            {
+                if thumb.contains(x, y) {
+                    let start_scroll = self.pane(id).map(|p| p.tab().scroll).unwrap_or(0);
+                    self.drag = Some(Drag::Scrollbar {
+                        pane: id,
+                        track,
+                        start_y: y,
+                        start_scroll,
+                    });
+                } else {
+                    let dir = if y < thumb.y { -1 } else { 1 };
+                    let page = (lr.h - theme::COLHDR_H).max(32) as i64;
+                    self.scroll_by(id, dir * page);
+                }
+                self.invalidate_all();
+                return;
+            }
             // Column header: resize the name column, otherwise sort.
             if let Some(tab) = self.pane(id).map(|p| p.tab())
                 && tab.mode == Mode::Detailed
                 && y < lr.y + theme::COLHDR_H
             {
-                let boundary = lr.x + self.detail_name_w(tab, lr);
-                if (x - boundary).abs() <= 5 {
+                let bounds = self.detail_boundaries(tab, lr);
+                let mut hit = None;
+                for (i, bx) in bounds.iter().take(3).enumerate() {
+                    if (x - bx).abs() <= 5 {
+                        hit = Some((i as u8, *bx));
+                        break;
+                    }
+                }
+                if let Some((col, bx)) = hit {
                     let tab_key = tab.key;
-                    let start_w = self.detail_name_w(tab, lr);
+                    let start_w = if col == 0 {
+                        bx - lr.x
+                    } else {
+                        (bounds[col as usize] - bounds[col as usize - 1]).max(1)
+                    };
                     self.drag = Some(Drag::Column {
                         tab_key,
+                        col,
                         start_x: x,
                         start_w,
                     });
@@ -2138,6 +2533,19 @@ impl App {
 
     fn crumb_click(&mut self, id: PaneId, crumb: Rect, x: i32, y: i32) {
         let (refresh, sort) = self.crumb_buttons(id, crumb);
+        let (view_list, view_grid) = self.pane_view_buttons(id, crumb);
+        if view_list.contains(x, y) || view_grid.contains(x, y) {
+            self.focus_pane(id);
+            if let Some(t) = self.pane_mut(id).map(|p| p.tab_mut()) {
+                t.mode = if view_list.contains(x, y) {
+                    Mode::Detailed
+                } else {
+                    Mode::Thumbs
+                };
+            }
+            self.invalidate_all();
+            return;
+        }
         if refresh.contains(x, y) {
             self.focus_pane(id);
             self.refresh();
@@ -2204,18 +2612,25 @@ impl App {
     }
 
     fn detail_col_at(&self, lr: Rect, x: i32) -> u8 {
-        let size_x = lr.right() - 300;
-        let type_x = lr.right() - 200;
-        let date_x = lr.right() - 100;
-        if x >= size_x && x < type_x {
-            1
-        } else if x >= type_x && x < date_x {
-            2
-        } else if x >= date_x {
+        let Some(tab) = self.active_tab() else {
+            return 0;
+        };
+        let cols = self.detail_columns(tab, lr);
+        if x >= cols[3].x {
             3
+        } else if x >= cols[2].x {
+            2
+        } else if x >= cols[1].x {
+            1
         } else {
             0
         }
+    }
+
+    /// Boundary x positions for the resizable detailed columns.
+    pub fn detail_boundaries(&self, tab: &Tab, lr: Rect) -> [i32; 4] {
+        let c = self.detail_columns(tab, lr);
+        [c[0].right(), c[1].right(), c[2].right(), c[3].right()]
     }
 
     // ------------------------------------------------------------ keyboard
@@ -2307,6 +2722,7 @@ impl App {
             (0x31, true, false) => self.run_command(Cmd::ViewList),
             (0x32, true, false) => self.run_command(Cmd::ViewGrid),
             (0x44, true, _) if shift => self.run_command(Cmd::ToggleDiagnostics),
+            (0x63, true, _) if shift => self.run_command(Cmd::CopyPath),
             (0x71, false, false) if !shift => {
                 // Plain q is deliberately not a quit key in the product shell.
             }
@@ -2576,7 +2992,7 @@ impl App {
                     self.invalidate_all();
                     return;
                 }
-                let r = self.dialog_rect(0.42, 0.62);
+                let r = self.palette_rect();
                 for (i, rr) in self.palette_row_rects(r).iter().enumerate() {
                     if rr.contains(x, y) {
                         self.palette.sel = self.palette.scroll + i;
@@ -2618,12 +3034,12 @@ impl App {
 
     fn point_in_close(&self, x: i32, y: i32) -> bool {
         let r = match self.overlay {
-            Overlay::Palette => self.dialog_rect(0.42, 0.62),
-            Overlay::Settings => self.dialog_rect(0.62, 0.72),
+            Overlay::Palette => self.palette_rect(),
+            Overlay::Settings => self.settings_rect(),
             Overlay::Quick => self.quick_rect(),
-            Overlay::Props => self.dialog_rect(0.4, 0.5),
-            Overlay::Help => self.dialog_rect(0.5, 0.7),
-            Overlay::Diagnostics => self.dialog_rect(0.42, 0.5),
+            Overlay::Props => self.props_rect(),
+            Overlay::Help => self.help_rect(),
+            Overlay::Diagnostics => self.diagnostics_rect(),
             Overlay::Menu => return false,
             Overlay::None => return false,
         };
@@ -2639,13 +3055,19 @@ impl App {
             return;
         }
         let r = self.quick_rect();
-        let footer = Rect::new(r.x + 16, r.bottom() - 54, r.w - 32, 38);
-        let bw = footer.w / 4;
+        let footer = Rect::new(r.x + 16, r.bottom() - 52, r.w - 32, 36);
+        let bw = (footer.w - 24) / 4;
         let buttons = [
-            (Rect::new(footer.x, footer.y, bw - 8, footer.h), 0u8),
-            (Rect::new(footer.x + bw, footer.y, bw - 8, footer.h), 1),
-            (Rect::new(footer.x + 2 * bw, footer.y, bw - 8, footer.h), 2),
-            (Rect::new(footer.x + 3 * bw, footer.y, bw - 8, footer.h), 3),
+            (Rect::new(footer.x, footer.y, bw, footer.h), 0u8),
+            (Rect::new(footer.x + bw + 8, footer.y, bw, footer.h), 1),
+            (
+                Rect::new(footer.x + 2 * (bw + 8), footer.y, bw, footer.h),
+                2,
+            ),
+            (
+                Rect::new(footer.x + 3 * (bw + 8), footer.y, bw, footer.h),
+                3,
+            ),
         ];
         for (rr, id) in buttons {
             if rr.contains(x, y) {
@@ -2678,6 +3100,7 @@ impl App {
             (Tool::Palette, r.palette),
             (Tool::Settings, r.settings),
             (Tool::Menu, r.menu),
+            (Tool::Path, Some(r.crumb)),
         ] {
             if let Some(rr) = rr
                 && rr.contains(x, y)
@@ -2710,6 +3133,7 @@ impl App {
             Tool::Palette => self.run_command(Cmd::Palette),
             Tool::Settings => self.run_command(Cmd::Settings),
             Tool::Menu => self.run_command(Cmd::Menu),
+            Tool::Path => self.start_edit(EditTarget::Path),
         }
     }
 
@@ -2718,47 +3142,55 @@ impl App {
     #[allow(clippy::field_reassign_with_default)]
     pub fn toolbar_rects(&self) -> ToolbarRects {
         let w = self.x.w as i32;
-        let y = 8;
-        let h = theme::TOOLBAR_H - 16;
-        let bs = 38;
-        let mut x = 252;
+        let h = theme::CONTROL_H;
+        let y = (theme::TOOLBAR_H - h) / 2;
+        let bs = h;
         let mut r = ToolbarRects::default();
+
+        // Left cluster: brand, then the navigation group.
+        let mut x = 172;
         r.back = Some(Rect::new(x, y, bs, h));
-        x += bs + 2;
+        x += bs + 4;
         r.fwd = Some(Rect::new(x, y, bs, h));
-        x += bs + 2;
+        x += bs + 4;
         r.up = Some(Rect::new(x, y, bs, h));
-        x += bs + 2;
+        x += bs + 4;
         r.home = Some(Rect::new(x, y, bs, h));
-        x += bs + 14;
-        // Right side, outermost first.
-        let mut rx = w - 8;
+        x += bs + 16;
+
+        // Right cluster, laid out from the outer edge inwards so controls can
+        // never overlap. Lower-priority controls disappear first on narrow
+        // windows; the path chip always keeps a usable width.
+        let mut rx = w - 12;
         r.menu = Some(Rect::new(rx - bs, y, bs, h));
         rx -= bs + 4;
         r.settings = Some(Rect::new(rx - bs, y, bs, h));
         rx -= bs + 4;
-        let pal_w = 118;
-        r.palette = if rx - pal_w > x + 260 {
-            Some(Rect::new(rx - pal_w, y, pal_w, h))
-        } else {
-            Some(Rect::new(rx - bs, y, bs, h))
-        };
-        rx -= pal_w.min(rx - x).max(bs) + 8;
-        r.layout = Some(Rect::new(rx - bs, y, bs, h));
-        rx -= bs + 2;
-        r.view_grid = Some(Rect::new(rx - bs, y, bs, h));
-        rx -= bs + 2;
-        r.view_list = Some(Rect::new(rx - bs, y, bs, h));
-        rx -= 10;
-        r.filter = if rx - 220 > x + 180 {
-            Some(Rect::new(rx - 220, y, 220, h))
-        } else {
-            None
-        };
-        if let Some(f) = r.filter {
-            rx = f.x - 8;
+        let palette_w = if w >= 1180 { 96 } else { bs };
+        r.palette = Some(Rect::new(rx - palette_w, y, palette_w, h));
+        rx -= palette_w + 12;
+        if w >= 900 {
+            r.layout = Some(Rect::new(rx - bs, y, bs, h));
+            rx -= bs + 4;
         }
-        r.crumb = Rect::new(x, y, (rx - x).max(80), h);
+        if w >= 760 {
+            r.view_grid = Some(Rect::new(rx - bs, y, bs, h));
+            rx -= bs + 4;
+            r.view_list = Some(Rect::new(rx - bs, y, bs, h));
+            rx -= bs + 12;
+        }
+        let filter_w = if w >= 1280 {
+            220
+        } else if w >= 1080 {
+            184
+        } else {
+            0
+        };
+        if filter_w > 0 {
+            r.filter = Some(Rect::new(rx - filter_w, y, filter_w, h));
+            rx -= filter_w + 12;
+        }
+        r.crumb = Rect::new(x, y, (rx - x).max(96), h);
         r
     }
 
@@ -2820,8 +3252,8 @@ impl App {
             };
         };
         let segs = crumbs(tab);
-        let (refresh, _) = self.crumb_buttons(id, crumb);
-        let max_right = refresh.x - 8;
+        let (list, _) = self.pane_view_buttons(id, crumb);
+        let max_right = list.x - 8;
         let sizes: Vec<i32> = segs
             .iter()
             .map(|(s, _)| fonts.width(self.metrics.type_.small, s) as i32 + 16)
@@ -2865,17 +3297,37 @@ impl App {
         Rect::new((self.x.w as i32 - w) / 2, (self.x.h as i32 - h) / 2, w, h)
     }
 
+    pub fn palette_rect(&self) -> Rect {
+        self.dialog_rect(0.46, 0.66)
+    }
+
+    pub fn settings_rect(&self) -> Rect {
+        self.dialog_rect(0.68, 0.8)
+    }
+
+    pub fn props_rect(&self) -> Rect {
+        self.dialog_rect(0.4, 0.52)
+    }
+
+    pub fn help_rect(&self) -> Rect {
+        self.dialog_rect(0.5, 0.7)
+    }
+
+    pub fn diagnostics_rect(&self) -> Rect {
+        self.dialog_rect(0.42, 0.5)
+    }
+
     pub fn quick_rect(&self) -> Rect {
         if self.quick.as_ref().map(|q| q.viewer).unwrap_or(false) {
-            self.dialog_rect(0.9, 0.86)
+            self.dialog_rect(0.94, 0.9)
         } else {
-            self.dialog_rect(0.56, 0.68)
+            self.dialog_rect(0.74, 0.82)
         }
     }
 
     pub fn palette_row_rects(&self, r: Rect) -> Vec<Rect> {
-        let top = r.y + 104;
-        let row_h = 52;
+        let top = r.y + 112;
+        let row_h = 56;
         let max_rows = ((r.bottom() - 16 - top) / row_h).max(1) as usize;
         let total = self.palette.matches.len();
         let start = self.palette.scroll.min(total.saturating_sub(max_rows));
@@ -2890,6 +3342,7 @@ impl App {
                 (Cmd::QuickLook, "Quick Look"),
                 (Cmd::Viewer, "Open in viewer"),
                 (Cmd::Properties, "Properties"),
+                (Cmd::CopyPath, "Copy path"),
                 (Cmd::OpenExternal, "Open externally"),
                 (Cmd::Refresh, "Refresh"),
                 (Cmd::AddBookmark, "Bookmark this folder"),
@@ -2905,7 +3358,8 @@ impl App {
 
     pub fn menu_rect(&self) -> Rect {
         let w = 300;
-        let h = 26 + self.menu_entries().len() as i32 * 34 + 10;
+        let h =
+            26 + self.menu_entries().len() as i32 * 34 + if self.menu.context { 22 } else { 10 };
         if self.menu.context {
             let (ax, ay) = self.menu.anchor;
             let max_x = (self.x.w as i32 - w - 8).max(8);
@@ -2933,14 +3387,24 @@ impl App {
         if c.sidebar.w == 0 {
             return out;
         }
-        let mut y = c.sidebar.y + 10;
-        let row = 28;
+        let rail = c.sidebar.w <= theme::SIDEBAR_RAIL_W + 8;
+        let mut y = c.sidebar.y + 8;
+        let row = if rail { 44 } else { 30 };
         let mut push = |item: SidebarItem, y: &mut i32| {
-            let h = if item.header { 22 } else { row };
-            out.push((Rect::new(c.sidebar.x + 6, *y, c.sidebar.w - 12, h), item));
+            let h = if item.header { 28 } else { row };
+            let inset = 8;
+            out.push((
+                Rect::new(
+                    c.sidebar.x + inset,
+                    *y + if item.header { 4 } else { 0 },
+                    c.sidebar.w - inset * 2,
+                    if item.header { 20 } else { h },
+                ),
+                item,
+            ));
             *y += h;
         };
-        if c.sidebar.w <= theme::SIDEBAR_RAIL_W + 8 {
+        if rail {
             // Icon rail: no section headers, just the destination icons.
             for item in self.places.iter().chain(self.devices.iter()).take(10) {
                 let mut it = SidebarItem {
@@ -3172,6 +3636,9 @@ impl App {
         {
             wanted.push(content_id(q.tab_key, q.entry as u64, true));
         }
+        if let Some(ps) = self.props {
+            wanted.push(content_id(ps.tab_key, ps.entry as u64, false));
+        }
         self.content.set_wanted(wanted);
 
         // ---- submit thumbnail work for the viewport and bounded prefetch.
@@ -3192,7 +3659,7 @@ impl App {
             };
             let (_, cell_w, _) = self.cell_metrics(t, lr);
             let tw = (cell_w - 16).max(32) as u32;
-            let th = (self.metrics.thumb.image_h() - 8).max(24) as u32;
+            let th = (t.thumb.image_h() - 8).max(24) as u32;
             let visible = self.visible_items_len(*id);
             for (pos, &item) in items.iter().enumerate() {
                 if requests.len() >= 40 || self.content.queue_len() > 160 {
@@ -3230,6 +3697,8 @@ impl App {
                         path,
                         src_size: t.meta[e].size,
                         src_mtime: t.meta[e].mtime,
+                        src_dev: t.meta[e].dev,
+                        src_ino: t.meta[e].ino,
                         tw,
                         th,
                         quality: Quality::Thumb,
@@ -3278,6 +3747,8 @@ impl App {
                                 tab.meta.get(entry as usize).map(|m| m.size).unwrap_or(0);
                             let src_mtime =
                                 tab.meta.get(entry as usize).map(|m| m.mtime).unwrap_or(0);
+                            let src_dev = tab.meta.get(entry as usize).map(|m| m.dev).unwrap_or(0);
+                            let src_ino = tab.meta.get(entry as usize).map(|m| m.ino).unwrap_or(0);
                             let frame_pct = if tab.kind.get(entry as usize) == Some(&1) {
                                 self.cfg.frame_pct
                             } else {
@@ -3301,6 +3772,8 @@ impl App {
                                     path,
                                     src_size,
                                     src_mtime,
+                                    src_dev,
+                                    src_ino,
                                     tw: size.0,
                                     th: size.1,
                                     quality: Quality::Preview,
@@ -3382,11 +3855,11 @@ impl App {
             .map(|q| (q.viewer, ()))
             .unwrap_or((false, ()));
         if viewer {
-            ((r.w - 300).max(320) as u32, (r.h - 150).max(200) as u32)
+            ((r.w - 60).max(320) as u32, (r.h - 170).max(200) as u32)
         } else {
             (
-                (r.w * 6 / 10 - 40).max(240) as u32,
-                (r.h - 190).max(160) as u32,
+                (r.w * 68 / 100 - 40).max(240) as u32,
+                (r.h - 180).max(160) as u32,
             )
         }
     }
@@ -3446,13 +3919,15 @@ impl App {
                 let Some(tab) = self.tab_by_key_mut(key) else {
                     return;
                 };
-                for (idx, size, mtime, mode, uid, gid, ok) in items {
+                for (idx, size, mtime, mode, uid, gid, ok, dev, ino) in items {
                     if let Some(m) = tab.meta.get_mut(idx as usize) {
                         m.size = size;
                         m.mtime = mtime;
                         m.mode = mode;
                         m.uid = uid;
                         m.gid = gid;
+                        m.dev = dev;
+                        m.ino = ino;
                         m.loaded = true;
                         m.err = !ok;
                     }
@@ -3759,6 +4234,29 @@ impl App {
     }
 
     pub fn tick(&mut self) {
+        if self.overlay == Overlay::None
+            && let Some(o) = self.pending_overlay.clone()
+            && self.active_tab().map(|t| t.len() > 0).unwrap_or(false)
+        {
+            match o.as_str() {
+                "quick" => self.open_quick(false),
+                "viewer" => self.open_quick(true),
+                "props" => self.open_props(),
+                _ => {}
+            }
+            self.pending_overlay = None;
+            self.invalidate_all();
+        }
+        if self.overlay == Overlay::Props {
+            self.request_props_preview();
+        }
+        if self.args.copy_path
+            && !self.copied_once
+            && self.active_tab().map(|t| t.len() > 0).unwrap_or(false)
+        {
+            self.copied_once = true;
+            self.run_command(Cmd::CopyPath);
+        }
         // Expire a transient status message even when nothing else happens.
         if let Some((_, at, _)) = &self.msg
             && at.elapsed() >= Duration::from_secs(8)
@@ -3850,6 +4348,87 @@ impl App {
                 self.load_tab(key, path, false);
             }
         }
+        if let Some(secs) = self.args.endurance {
+            if self.startup.elapsed().as_secs_f64() >= secs {
+                self.running = false;
+                return;
+            }
+            // Continuous scroll, reversing at the ends, keeps the scheduler,
+            // stale-request abandonment and cache under realistic pressure.
+            if self.endurance_scroll_tick.elapsed() >= Duration::from_millis(35) {
+                self.endurance_scroll_tick = Instant::now();
+                let id = self.active;
+                let lr = self.list_rect(id);
+                let step = self
+                    .active_tab()
+                    .map(|t| self.cell_metrics(t, lr).2.max(24) as i64)
+                    .unwrap_or(24);
+                let (scroll, maxs) = self
+                    .active_tab()
+                    .map(|t| (t.scroll, self.max_scroll(t, lr)))
+                    .unwrap_or((0, 0));
+                if scroll >= maxs {
+                    self.endurance_scroll_up = true;
+                }
+                if scroll <= 0 {
+                    self.endurance_scroll_up = false;
+                }
+                let d = if self.endurance_scroll_up {
+                    -step
+                } else {
+                    step
+                };
+                self.scroll_by(id, d);
+            }
+            if self.endurance_next.elapsed() >= Duration::from_secs(4) {
+                self.endurance_next = Instant::now();
+                let dirs = self.args.endurance_dirs.clone();
+                let dir = |i: usize| -> Option<PathBuf> {
+                    (!dirs.is_empty()).then(|| dirs[i % dirs.len()].clone())
+                };
+                match self.endurance_phase % 10 {
+                    0 => {
+                        if let Some(p) = dir(self.endurance_phase / 10 + 1) {
+                            self.navigate(p);
+                        }
+                    }
+                    1 => self.set_mode(Mode::Thumbs),
+                    2 => {
+                        if let Some(t) = self.active_tab_mut() {
+                            t.thumb = t.thumb.next();
+                            t.last_thumb_w = 0;
+                            t.thumb_img.iter_mut().for_each(|i| *i = None);
+                            t.thumbs.iter_mut().for_each(|s| *s = ThumbState::None);
+                        }
+                        self.invalidate_all();
+                    }
+                    3 => self.set_mode(Mode::Detailed),
+                    4 => {
+                        self.cfg.density = self.cfg.density.next();
+                        self.apply_live_settings();
+                    }
+                    5 => self.cycle_pane(true),
+                    6 => {
+                        if let Some(p) = dir(self.endurance_phase / 10 + 3) {
+                            self.navigate_to_pane(self.target, p);
+                        }
+                    }
+                    7 => self.refresh(),
+                    8 => {
+                        self.cfg.frame_pct = if self.cfg.frame_pct >= 60 {
+                            15
+                        } else {
+                            self.cfg.frame_pct + 15
+                        };
+                        self.invalidate_video_thumbs();
+                        self.content.bump_generation();
+                        self.schedule_work();
+                    }
+                    _ => self.toggle_hidden(),
+                }
+                self.endurance_phase += 1;
+            }
+        }
         if let Some(d) = self.args.exit_after
             && self.startup.elapsed().as_secs_f64() >= d
         {
@@ -3903,6 +4482,13 @@ impl App {
                     mode: t.mode.as_u8(),
                     filter: t.filter.clone(),
                     scroll: t.scroll,
+                    thumb: t.thumb.as_u8(),
+                    name_w: t.name_w.unwrap_or(0),
+                    col_w: [
+                        t.col_w[0].unwrap_or(0),
+                        t.col_w[1].unwrap_or(0),
+                        t.col_w[2].unwrap_or(0),
+                    ],
                 });
             }
             panes.push(SessionPane {
@@ -4146,15 +4732,15 @@ fn build_places(home: &Path) -> Vec<SidebarItem> {
         });
     };
     add("Home", home.to_path_buf(), Icon::Home);
-    for (label, name) in [
-        ("Desktop", "Desktop"),
-        ("Documents", "Documents"),
-        ("Downloads", "Downloads"),
-        ("Music", "Music"),
-        ("Pictures", "Pictures"),
-        ("Videos", "Videos"),
+    for (label, name, icon) in [
+        ("Desktop", "Desktop", Icon::Grid),
+        ("Documents", "Documents", Icon::Text),
+        ("Downloads", "Downloads", Icon::FolderOpen),
+        ("Music", "Music", Icon::Music),
+        ("Pictures", "Pictures", Icon::Image),
+        ("Videos", "Videos", Icon::Video),
     ] {
-        add(label, home.join(name), Icon::Folder);
+        add(label, home.join(name), icon);
     }
     out
 }
@@ -4256,6 +4842,19 @@ pub struct SettingRow {
     pub desc: &'static str,
 }
 
+pub fn settings_category_desc(cat: usize) -> &'static str {
+    match cat {
+        0 => "Startup, navigation and shell elements. Changes take effect immediately.",
+        1 => "Typography, density and gallery sizing. The preview updates as you change values.",
+        2 => "Pane layout defaults and divider management.",
+        3 => "Read-only reference for the current key map. Rebinding is tracked in the backlog.",
+        4 => {
+            "Native image and video thumbnails. No external thumbnailer or FFmpeg runtime is used."
+        }
+        _ => "Scheduler, decoder containment and cache limits. Some fields apply after restart.",
+    }
+}
+
 pub fn settings_categories() -> &'static [&'static str] {
     &[
         "General",
@@ -4355,7 +4954,7 @@ pub fn settings_rows(cat: usize) -> &'static [SettingRow] {
         SettingRow {
             key: SettingKey::Workers,
             label: "Decoder workers",
-            desc: "Applies after restart",
+            desc: "Isolated processes; applies after restart",
         },
         SettingRow {
             key: SettingKey::MetaWorkers,
@@ -4431,17 +5030,10 @@ impl App {
             }
             SettingKey::FkeyStrip => self.cfg.fkey_strip = !self.cfg.fkey_strip,
             SettingKey::Density => {
-                self.cfg.density = match self.cfg.density {
-                    crate::theme::Density::Compact => crate::theme::Density::Comfortable,
-                    crate::theme::Density::Comfortable => crate::theme::Density::Compact,
-                };
+                self.cfg.density = self.cfg.density.next();
             }
             SettingKey::TextScale => {
-                self.cfg.text_scale = match self.cfg.text_scale {
-                    crate::theme::TextScale::Small => crate::theme::TextScale::Normal,
-                    crate::theme::TextScale::Normal => crate::theme::TextScale::Large,
-                    crate::theme::TextScale::Large => crate::theme::TextScale::Small,
-                };
+                self.cfg.text_scale = self.cfg.text_scale.next();
             }
             SettingKey::ThumbSize => self.cfg.thumb_size = self.cfg.thumb_size.next(),
             SettingKey::Layout => {
@@ -4522,7 +5114,7 @@ impl App {
     }
 
     fn apply_live_settings(&mut self) {
-        self.metrics = Metrics::new(self.cfg.density, self.cfg.text_scale, self.cfg.thumb_size);
+        self.metrics = Metrics::new(self.cfg.density, self.cfg.text_scale);
         for p in &mut self.panes {
             for t in &mut p.tabs {
                 if t.thumb != self.cfg.thumb_size {
@@ -4564,8 +5156,8 @@ impl App {
             self.invalidate_all();
             return;
         }
-        let r = self.dialog_rect(0.62, 0.72);
-        let close = Rect::new(r.right() - 108, r.bottom() - 36, 92, 26);
+        let r = self.settings_rect();
+        let close = Rect::new(r.right() - 108, r.bottom() - 39, 92, 28);
         if close.contains(x, y) {
             self.overlay = Overlay::None;
             self.invalidate_all();
@@ -4591,22 +5183,22 @@ impl App {
     }
 
     pub fn settings_geometry(&self, r: Rect) -> (Vec<Rect>, Vec<Rect>, Rect) {
-        let nav = Rect::new(r.x + 16, r.y + 76, 180, r.h - 92);
+        let nav = Rect::new(r.x + 1, r.y + 56, 196, r.h - 57);
         let body = Rect::new(
-            nav.right() + 16,
-            r.y + 76,
-            r.right() - nav.right() - 32,
-            r.h - 92,
+            nav.right() + 20,
+            r.y + 56,
+            r.right() - nav.right() - 36,
+            r.h - 57,
         );
         let cats = settings_categories()
             .iter()
             .enumerate()
-            .map(|(i, _)| Rect::new(nav.x, nav.y + i as i32 * 34, nav.w, 30))
+            .map(|(i, _)| Rect::new(nav.x + 10, nav.y + 14 + i as i32 * 42, nav.w - 20, 36))
             .collect();
         let rows = settings_rows(self.settings_ui.cat)
             .iter()
             .enumerate()
-            .map(|(i, _)| Rect::new(body.x, body.y + i as i32 * 58, body.w, 52))
+            .map(|(i, _)| Rect::new(body.x, body.y + 76 + i as i32 * 68, body.w, 60))
             .collect();
         (cats, rows, body)
     }

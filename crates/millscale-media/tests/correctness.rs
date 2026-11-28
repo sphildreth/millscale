@@ -4,7 +4,7 @@
 //! The tests themselves need no ffmpeg, no native library and no network.
 
 use millscale_media::{
-    Container, ThumbParams, asf_wmv, color, inventory, mp4_h264, sniff, thumbnail,
+    Container, MediaError, ThumbParams, asf_wmv, color, inventory, mp4_h264, sniff, thumbnail,
 };
 use std::path::{Path, PathBuf};
 
@@ -202,15 +202,16 @@ fn container_sniffing() {
     );
 }
 
-/// WMV1 is accepted by the container layer but not decodable today. This test
-/// pins the *behaviour* (clean error, no panic) so the gap is visible in CI.
+/// WMV1 is accepted by the container layer but must never be routed through the
+/// WMV2 decoder: that produced partially reconstructed (corrupt) pictures. It is
+/// now an explicit unsupported error until a dedicated decoder ships.
 #[test]
-fn wmv1_is_a_known_gap() {
+fn wmv1_is_refused_explicitly() {
     let f = fixtures().join("wmv1_320x180_4s.wmv");
-    let r = asf_wmv::decode_keyframe(&f, 50);
-    match r {
-        Ok(_) => eprintln!("wmv1 decoded: gap closed, update this test"),
-        Err(e) => eprintln!("wmv1 known gap: {e}"),
+    match asf_wmv::decode_keyframe(&f, 50) {
+        Ok(_) => panic!("WMV1 must not publish a picture through the WMV2 path"),
+        Err(MediaError::Unsupported(e)) => assert!(e.contains("WMV1"), "{e}"),
+        Err(e) => panic!("expected unsupported WMV1, got {e:?}"),
     }
 }
 
@@ -405,7 +406,10 @@ fn asf_oversized_media_object_is_rejected() {
         Err(e) => {
             let s = e.to_string();
             assert!(
-                s.contains("safety limit") || s.contains("malformed") || s.contains("contained"),
+                s.contains("safety limit")
+                    || s.contains("malformed")
+                    || s.contains("contained")
+                    || s.contains("WMV1"),
                 "unexpected error: {s}"
             );
         }
@@ -427,4 +431,98 @@ fn asf_decoder_panic_is_contained() {
         }
     }
     // Reaching this point proves the panic did not abort the process.
+}
+
+// ---------------------------------------------------------------- containers
+
+/// Priority format coverage added in Session 02. Each fixture is a synthetic
+/// FFmpeg testsrc2 clip (development-time oracle only); the test needs no FFmpeg.
+#[test]
+fn mkv_h264_decodes() {
+    let t = thumbnail(
+        &fixtures().join("mkv_h264_320x180_1s.mkv"),
+        ThumbParams {
+            width: 160,
+            height: 90,
+            position_pct: 25,
+        },
+    )
+    .expect("MKV/H.264");
+    assert_eq!((t.src_width, t.src_height), (320, 180));
+    assert!(t.codec.contains("H.264"), "{}", t.codec);
+    assert!(t.duration_ms >= 900, "duration {}", t.duration_ms);
+    assert!(t.rgb.as_chunks::<3>().0.windows(2).any(|w| w[0] != w[1]));
+}
+
+#[test]
+fn avi_h264_decodes() {
+    let t = thumbnail(
+        &fixtures().join("avi_h264_320x180_1s.avi"),
+        ThumbParams {
+            width: 160,
+            height: 90,
+            position_pct: 25,
+        },
+    )
+    .expect("AVI/H.264");
+    assert_eq!((t.src_width, t.src_height), (320, 180));
+    assert!(t.codec.contains("H.264"), "{}", t.codec);
+}
+
+#[test]
+fn avi_mpeg4_decodes() {
+    let t = thumbnail(
+        &fixtures().join("avi_mpeg4_320x180_1s.avi"),
+        ThumbParams {
+            width: 160,
+            height: 90,
+            position_pct: 25,
+        },
+    )
+    .expect("AVI/MPEG-4");
+    assert_eq!((t.src_width, t.src_height), (320, 180));
+    assert!(t.codec.contains("MPEG-4"), "{}", t.codec);
+}
+
+#[test]
+fn avi_mjpeg_decodes() {
+    let t = thumbnail(
+        &fixtures().join("avi_mjpeg_320x180_1s.avi"),
+        ThumbParams {
+            width: 160,
+            height: 90,
+            position_pct: 25,
+        },
+    )
+    .expect("AVI/MJPEG");
+    assert_eq!((t.src_width, t.src_height), (320, 180));
+    assert_eq!(t.codec, "MJPEG");
+    assert_eq!((t.width, t.height), (160, 90));
+}
+
+#[test]
+fn mp4_hevc_decodes() {
+    let t = thumbnail(
+        &fixtures().join("mp4_hevc_320x180_1s.mp4"),
+        ThumbParams {
+            width: 160,
+            height: 90,
+            position_pct: 25,
+        },
+    )
+    .expect("MP4/HEVC");
+    assert_eq!((t.src_width, t.src_height), (320, 180));
+    assert!(t.codec.contains("HEVC"), "{}", t.codec);
+}
+
+#[test]
+fn new_container_sniffing() {
+    assert_eq!(
+        sniff(&fixtures().join("mkv_h264_320x180_1s.mkv")).unwrap(),
+        Container::Matroska
+    );
+    assert_eq!(
+        sniff(&fixtures().join("avi_h264_320x180_1s.avi")).unwrap(),
+        Container::Avi
+    );
 }

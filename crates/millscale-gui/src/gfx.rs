@@ -179,6 +179,34 @@ impl Canvas {
         }
     }
 
+    /// Nearest-neighbour scaled blit, used by Quick Look when a decoded preview
+    /// is larger than the available viewport. Source bounds are validated first.
+    #[allow(clippy::too_many_arguments)]
+    pub fn blit_scaled(&mut self, x: i32, y: i32, dw: i32, dh: i32, src: &[Px], sw: u32, sh: u32) {
+        if sw == 0 || sh == 0 || dw <= 0 || dh <= 0 {
+            return;
+        }
+        if src.len() < (sw as usize) * (sh as usize) {
+            return;
+        }
+        let x0 = x.max(0);
+        let y0 = y.max(0);
+        let x1 = (x + dw).min(self.w as i32);
+        let y1 = (y + dh).min(self.h as i32);
+        if x0 >= x1 || y0 >= y1 {
+            return;
+        }
+        for yy in y0..y1 {
+            let sy = ((yy - y) as i64 * sh as i64 / dh as i64).clamp(0, sh as i64 - 1) as usize;
+            let srow = sy * sw as usize;
+            let drow = yy as usize * self.w as usize;
+            for xx in x0..x1 {
+                let sx = ((xx - x) as i64 * sw as i64 / dw as i64).clamp(0, sw as i64 - 1) as usize;
+                self.px[drow + xx as usize] = src[srow + sx];
+            }
+        }
+    }
+
     /// Alpha-blended blit of an RGBA source (used for the bundled brand mark).
     pub fn blit_rgba(&mut self, x: i32, y: i32, src: &[u8], sw: u32, sh: u32) {
         if sw == 0 || sh == 0 || src.len() < (sw as usize) * (sh as usize) * 4 {

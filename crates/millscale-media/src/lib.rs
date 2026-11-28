@@ -6,6 +6,7 @@
 
 pub mod asf_wmv;
 pub mod color;
+pub mod generic;
 pub mod inventory;
 pub mod metrics;
 pub mod mp4_demux;
@@ -43,6 +44,8 @@ pub struct DecodedYuv {
     pub cb: Vec<u8>,
     pub cr: Vec<u8>,
     pub pts_ms: u64,
+    /// Container duration in milliseconds (0 when unknown).
+    pub duration_ms: u32,
     pub keyframe: bool,
 }
 
@@ -53,6 +56,8 @@ pub struct Thumb {
     pub src_width: u32,
     pub src_height: u32,
     pub pts_ms: u64,
+    /// Container duration in milliseconds (0 when unknown).
+    pub duration_ms: u32,
     pub codec: String,
     pub path: metrics::Phases,
 }
@@ -133,14 +138,47 @@ pub fn sniff(path: &Path) -> Result<Container> {
 pub fn thumbnail(path: &Path, p: ThumbParams) -> Result<Thumb> {
     let t0 = std::time::Instant::now();
     let container = sniff(path)?;
+    if container == Container::Avi
+        && let Some(t) = generic::try_mjpeg_thumbnail(path, p)?
+    {
+        return Ok(t);
+    }
     let mut t = metrics::Phases::default();
     let (yuv, codec, mut phases) = match container {
-        Container::Mp4 => mp4_h264::decode_keyframe(path, p.position_pct)?,
+        // The hand-written MP4/H.264 path is faster; HEVC and every other
+        // supported container go through the generic OxideAV pipeline.
+        Container::Mp4 => match mp4_demux::Mp4File::open(path) {
+            Ok(m) if m.track.codec == "h264" => mp4_h264::decode_keyframe(path, p.position_pct)?,
+            _ => generic::decode_keyframe(path, container, p.position_pct)?,
+        },
         Container::Asf => asf_wmv::decode_keyframe(path, p.position_pct)?,
+        Container::Matroska | Container::Avi => {
+            generic::decode_keyframe(path, container, p.position_pct)?
+        }
         other => return Err(MediaError::Unsupported(format!("container {other:?}"))),
     };
     phases.total_ms = t0.elapsed().as_secs_f64() * 1e3;
     let _ = &mut t;
+    // Never hand a partially reconstructed surface to the colour converter or
+    // the cache. Plane lengths are exact for 4:2:0; a decoder that returns a
+    // short/long frame is a failure, not a thumbnail.
+    let need_y = yuv.width as usize * yuv.height as usize;
+    let need_c = need_y.div_ceil(4);
+    if yuv.width == 0
+        || yuv.height == 0
+        || yuv.y.len() != need_y
+        || yuv.cb.len() != need_c
+        || yuv.cr.len() != need_c
+    {
+        return Err(MediaError::Decode(format!(
+            "decoder returned an incomplete frame ({}x{}, planes {}/{}/{})",
+            yuv.width,
+            yuv.height,
+            yuv.y.len(),
+            yuv.cb.len(),
+            yuv.cr.len()
+        )));
+    }
     let (tw, th) = resize::fit(yuv.width, yuv.height, p.width, p.height);
     // Scale the planes first, convert once at thumbnail size.
     let t2 = std::time::Instant::now();
@@ -153,6 +191,7 @@ pub fn thumbnail(path: &Path, p: ThumbParams) -> Result<Thumb> {
         src_width: yuv.width,
         src_height: yuv.height,
         pts_ms: yuv.pts_ms,
+        duration_ms: yuv.duration_ms,
         codec,
         path: metrics::Phases {
             convert_ms,

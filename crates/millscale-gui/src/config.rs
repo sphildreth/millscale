@@ -135,7 +135,7 @@ impl Default for Config {
             show_hidden: false,
             sidebar: SidebarMode::Expanded,
             fkey_strip: true,
-            density: Density::Comfortable,
+            density: Density::Normal,
             text_scale: TextScale::Normal,
             thumb_size: ThumbSize::Medium,
             layout: LayoutPreset::DualH,
@@ -213,6 +213,7 @@ impl Config {
                 "density" => {
                     cfg.density = match v {
                         "compact" => Density::Compact,
+                        "normal" => Density::Normal,
                         "comfortable" => Density::Comfortable,
                         _ => {
                             bad(&mut warnings);
@@ -236,6 +237,7 @@ impl Config {
                         "small" => ThumbSize::Small,
                         "medium" => ThumbSize::Medium,
                         "large" => ThumbSize::Large,
+                        "extra-large" | "xlarge" => ThumbSize::ExtraLarge,
                         _ => {
                             bad(&mut warnings);
                             continue;
@@ -311,6 +313,7 @@ impl Config {
             "density = {}\n",
             match self.density {
                 Density::Compact => "compact",
+                Density::Normal => "normal",
                 Density::Comfortable => "comfortable",
             }
         ));
@@ -328,6 +331,7 @@ impl Config {
                 ThumbSize::Small => "small",
                 ThumbSize::Medium => "medium",
                 ThumbSize::Large => "large",
+                ThumbSize::ExtraLarge => "extra-large",
             }
         ));
         s.push_str(&format!("default_layout = {}\n", self.layout.key()));
@@ -468,6 +472,11 @@ pub struct SessionTab {
     pub mode: u8,
     pub filter: String,
     pub scroll: i64,
+    /// Per-tab thumbnail size (0..=3; 1 = medium default).
+    pub thumb: u8,
+    /// Detailed-column widths; 0 means "automatic".
+    pub name_w: i32,
+    pub col_w: [i32; 3],
 }
 
 #[derive(Clone, Debug)]
@@ -545,7 +554,19 @@ impl Session {
                         mode: mode.min(2),
                         filter: filter.to_string_lossy().to_string(),
                         scroll,
+                        thumb: 1,
+                        name_w: 0,
+                        col_w: [0; 3],
                     });
+                }
+                "cols" => {
+                    let mut it = v.split_whitespace();
+                    let tab = panes.last_mut()?.tabs.last_mut()?;
+                    tab.thumb = it.next()?.parse::<u8>().ok()?.min(3);
+                    tab.name_w = it.next()?.parse::<i32>().ok()?.max(0);
+                    for w in &mut tab.col_w {
+                        *w = it.next()?.parse::<i32>().ok()?.max(0);
+                    }
                 }
                 "hist" => {
                     let path = unescape_path(v)?;
@@ -598,6 +619,10 @@ impl Session {
                     t.hist_pos,
                     escape_path(Path::new(&t.filter)),
                     escape_path(&t.path)
+                ));
+                s.push_str(&format!(
+                    "cols {} {} {} {} {}\n",
+                    t.thumb, t.name_w, t.col_w[0], t.col_w[1], t.col_w[2]
                 ));
                 for h in &t.history {
                     s.push_str(&format!("hist {}\n", escape_path(h)));
@@ -683,6 +708,9 @@ mod tests {
                         mode: 1,
                         filter: String::new(),
                         scroll: 42,
+                        thumb: 3,
+                        name_w: 480,
+                        col_w: [120, 160, 200],
                     }],
                     active_tab: 0,
                 },
@@ -696,6 +724,9 @@ mod tests {
                         mode: 2,
                         filter: "rust".into(),
                         scroll: 0,
+                        thumb: 0,
+                        name_w: 0,
+                        col_w: [0, 0, 0],
                     }],
                     active_tab: 0,
                 },
@@ -707,6 +738,9 @@ mod tests {
         assert_eq!(g.panes[0].tabs[0].path, PathBuf::from("/home/user/a b"));
         assert_eq!(g.panes[0].tabs[0].history.len(), 2);
         assert_eq!(g.panes[0].tabs[0].hist_pos, 1);
+        assert_eq!(g.panes[0].tabs[0].thumb, 3);
+        assert_eq!(g.panes[0].tabs[0].name_w, 480);
+        assert_eq!(g.panes[0].tabs[0].col_w, [120, 160, 200]);
         assert_eq!(g.panes[1].tabs[0].filter, "rust");
         assert_eq!(g.active, 2);
         assert_eq!(g.ratios, vec![0.4, 0.6]);

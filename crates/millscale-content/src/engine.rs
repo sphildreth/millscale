@@ -24,15 +24,27 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::cache::{DiskCache, Key};
-use crate::decode::{self, DecodePath, Quality};
+use crate::decode::{DecodePath, Quality};
 use crate::probe::{self, Probe};
+use crate::worker::{Job, WorkerError, WorkerProcess};
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct Limits {
     pub workers: usize,
     pub queue_max: usize,
     pub mem_max: u64,
     pub source_max_pixels: u64,
+    /// Wall-clock deadline for one isolated decode. Tests shorten this to prove
+    /// hung-worker recovery without waiting the production deadline.
+    pub worker_timeout_ms: u64,
+    /// Optional fault injected into every spawned decoder worker. Test-only;
+    /// production leaves this `None`.
+    pub worker_fault: Option<&'static str>,
+    /// Per-worker `RLIMIT_AS` override in MiB (default 512).
+    pub worker_as_mb: u64,
+    /// Explicit worker executable. Production leaves this `None` and resolves the
+    /// sibling `decoder-worker` (or re-execs the application) at spawn time.
+    pub worker_bin: Option<PathBuf>,
 }
 
 impl Default for Limits {
@@ -41,7 +53,11 @@ impl Default for Limits {
             workers: 3,
             queue_max: 256,
             mem_max: 320 << 20,
-            source_max_pixels: decode::MAX_SOURCE_PIXELS,
+            source_max_pixels: 64_000_000,
+            worker_timeout_ms: 20_000,
+            worker_fault: None,
+            worker_as_mb: 512,
+            worker_bin: None,
         }
     }
 }
@@ -55,6 +71,9 @@ pub struct Request {
     pub path: PathBuf,
     pub src_size: u64,
     pub src_mtime: i64,
+    /// Device/inode identity from the UI's statx pass (0 when unknown).
+    pub src_dev: u64,
+    pub src_ino: u64,
     pub tw: u32,
     pub th: u32,
     pub quality: Quality,
@@ -115,6 +134,10 @@ pub struct Stats {
     pub decode_us: AtomicU64,
     pub mem_wait_us: AtomicU64,
     pub queue_len: AtomicU64,
+    pub worker_crashes: AtomicU64,
+    pub worker_timeouts: AtomicU64,
+    pub worker_restarts: AtomicU64,
+    pub worker_spawn_failures: AtomicU64,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -134,6 +157,10 @@ pub struct StatsSnapshot {
     pub decode_us: u64,
     pub mem_wait_us: u64,
     pub queue_len: u64,
+    pub worker_crashes: u64,
+    pub worker_timeouts: u64,
+    pub worker_restarts: u64,
+    pub worker_spawn_failures: u64,
 }
 
 pub struct MemoryBudget {
@@ -195,7 +222,7 @@ impl Drop for Permit<'_> {
     }
 }
 
-type InFlightKey = (u64, u32, u32, u8);
+type InFlightKey = (u64, u32, u32, u8, u64);
 type InFlight = Arc<Mutex<HashSet<InFlightKey>>>;
 
 pub struct Engine {
@@ -231,7 +258,7 @@ impl Engine {
             let stats = stats.clone();
             let mem = mem.clone();
             let cache = cache.clone();
-            let lim = limits;
+            let lim = limits.clone();
             std::thread::Builder::new()
                 .name(format!("ms-content-{i}"))
                 .spawn(move || {
@@ -288,7 +315,13 @@ impl Engine {
             self.stats.refused_queue.fetch_add(1, Ordering::Relaxed);
             return false;
         }
-        let dk = (crate::cache::hash_path(&r.path), r.tw, r.th, r.frame_pct);
+        let dk = (
+            crate::cache::hash_path(&r.path),
+            r.tw,
+            r.th,
+            r.frame_pct,
+            r.id,
+        );
         {
             let mut f = match self.inflight.lock() {
                 Ok(f) => f,
@@ -333,6 +366,10 @@ impl Engine {
             decode_us: g(&self.stats.decode_us),
             mem_wait_us: g(&self.stats.mem_wait_us),
             queue_len: g(&self.stats.queue_len),
+            worker_crashes: g(&self.stats.worker_crashes),
+            worker_timeouts: g(&self.stats.worker_timeouts),
+            worker_restarts: g(&self.stats.worker_restarts),
+            worker_spawn_failures: g(&self.stats.worker_spawn_failures),
         }
     }
 
@@ -344,15 +381,6 @@ impl Engine {
 impl Drop for Engine {
     fn drop(&mut self) {
         self.tx = None;
-    }
-}
-
-/// Run an untrusted decoder entry point and turn a panic into a bounded error.
-/// The release profile deliberately uses unwind for exactly this boundary.
-fn contained<T>(f: impl FnOnce() -> T) -> std::result::Result<T, String> {
-    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
-        Ok(v) => Ok(v),
-        Err(_) => Err("contained decoder panic on malformed input".into()),
     }
 }
 
@@ -368,6 +396,9 @@ fn worker(
     cache: Option<Arc<DiskCache>>,
     lim: Limits,
 ) {
+    let mut worker: Option<WorkerProcess> = None;
+    let mut next_spawn = Instant::now();
+    let mut spawned_before = false;
     loop {
         let req = match rx.lock().ok().and_then(|r| r.recv().ok()) {
             Some(r) => r,
@@ -379,6 +410,7 @@ fn worker(
             req.tw,
             req.th,
             req.frame_pct,
+            req.id,
         );
         let clear = || {
             if let Ok(mut f) = inflight.lock() {
@@ -407,25 +439,25 @@ fn worker(
             req.tw,
             req.th,
             req.frame_pct,
-        );
+        )
+        .with_identity(req.src_dev, req.src_ino);
 
-        // Cache first: a warm hit is ~0.2 ms and must not be re-decoded.
+        // Cache first: a warm hit is ~0.2 ms and must not launch a worker.
         if let Some(c) = &cache {
             let t = Instant::now();
-            if let Some((px, cw, ch, kk, dd, sw, sh)) = c.get(&key) {
+            if let Some((px, cw, ch, kk, dd, sw, sh, codec)) = c.get(&key) {
                 stats.cache_hits.fetch_add(1, Ordering::Relaxed);
-                let (w, h) = (cw, ch);
                 let _ = out.send(Msg {
                     id: req.id,
                     generation: req.generation,
                     outcome: Outcome::Ready {
-                        w,
-                        h,
+                        w: cw,
+                        h: ch,
                         src_w: sw,
                         src_h: sh,
                         kind: kk,
                         duration_ms: dd,
-                        codec: String::new(),
+                        codec,
                         px: Arc::new(px),
                         path: DecodePath::Cache,
                         from_cache: true,
@@ -440,188 +472,128 @@ fn worker(
             }
         }
 
-        // Video containers take a different path entirely: one representative
-        // frame from the pure-Rust media engine, with the duration for the overlay.
-        if let Some(_container) = crate::video::is_video(&req.path) {
-            // Video memory is dominated by container sample-table materialisation,
-            // which scales with duration (and therefore with file size): a
-            // 319-minute file peaks at ~280 MiB, a 279-minute one at ~167 MiB,
-            // while a 1.1 GiB file peaks at ~30 MiB. Reserving from the source
-            // size lets the existing budget bound total concurrency instead of
-            // letting three large files decode at once.
-            let est = (req.src_size / 8).clamp(24 << 20, 300 << 20);
-            let _permit = mem.reserve(est);
-            let td = Instant::now();
-            let res = contained(|| {
-                crate::video::decode(&req.path, req.tw, req.th, req.frame_pct.clamp(1, 99) as u32)
-            })
-            .and_then(|r| r);
-            let decode_ms = td.elapsed().as_secs_f64() * 1e3;
-            stats
-                .decode_us
-                .fetch_add((decode_ms * 1000.0) as u64, Ordering::Relaxed);
-            match res {
-                Ok(v) => {
-                    let dur = contained(|| crate::video::duration_hint(&req.path))
-                        .ok()
-                        .flatten()
-                        .unwrap_or(0);
-                    stats.decoded.fetch_add(1, Ordering::Relaxed);
-                    stats.full.fetch_add(1, Ordering::Relaxed);
-                    if let Some(c) = &cache {
-                        c.put(
-                            &key,
-                            v.width,
-                            v.height,
-                            &v.px,
-                            1,
-                            dur,
-                            v.src_width,
-                            v.src_height,
-                        );
-                    }
-                    let _ = out.send(Msg {
-                        id: req.id,
-                        generation: req.generation,
-                        outcome: Outcome::Ready {
-                            w: v.width,
-                            h: v.height,
-                            src_w: v.src_width,
-                            src_h: v.src_height,
-                            kind: 1,
-                            duration_ms: dur,
-                            codec: v.codec,
-                            px: Arc::new(v.px),
-                            path: DecodePath::Full,
-                            from_cache: false,
-                            probe_us: 0.0,
-                            decode_ms,
-                            total_ms: t0.elapsed().as_secs_f64() * 1e3,
-                            src_bytes: 0,
-                        },
-                    });
-                }
-                Err(e) => {
-                    stats.failed.fetch_add(1, Ordering::Relaxed);
-                    let _ = out.send(Msg {
-                        id: req.id,
-                        generation: req.generation,
-                        outcome: Outcome::Retry {
-                            reason: e,
-                            after: Duration::from_secs(45),
-                            attempts_hint: 1,
-                        },
-                    });
-                }
-            }
-            clear();
-            continue;
-        }
+        let is_video = crate::video::is_video(&req.path).is_some();
+        let est = estimate_request(req.src_size, is_video);
+        let _permit = mem.reserve(est);
 
-        // Probe (bounded head read) then reserve memory against the estimate.
-        let probe_result = contained(|| probe::probe_path(&req.path))
-            .and_then(|r| r.map_err(|e| format!("probe: {e}")));
-        let probe = match probe_result {
-            Ok(p) => p,
-            Err(e) => {
+        // A worker that crashed, hung or violated the protocol is killed and
+        // replaced on the next request. Spawn failures back off instead of
+        // spinning, and never fall back to decoding in the UI process.
+        if worker.is_none() {
+            if Instant::now() < next_spawn {
                 stats.failed.fetch_add(1, Ordering::Relaxed);
                 let _ = out.send(Msg {
                     id: req.id,
                     generation: req.generation,
                     outcome: Outcome::Retry {
-                        reason: e,
-                        after: Duration::from_millis(1500),
+                        reason: "decoder worker is restarting after a failure".into(),
+                        after: Duration::from_millis(750),
                         attempts_hint: 1,
                     },
                 });
                 clear();
                 continue;
             }
+            match WorkerProcess::spawn_configured(
+                lim.worker_bin.as_deref(),
+                lim.worker_fault,
+                lim.worker_as_mb,
+            ) {
+                Ok(w) => {
+                    if spawned_before {
+                        stats.worker_restarts.fetch_add(1, Ordering::Relaxed);
+                    }
+                    spawned_before = true;
+                    worker = Some(w);
+                }
+                Err(e) => {
+                    stats.worker_spawn_failures.fetch_add(1, Ordering::Relaxed);
+                    stats.failed.fetch_add(1, Ordering::Relaxed);
+                    next_spawn = Instant::now() + Duration::from_secs(2);
+                    let _ = out.send(Msg {
+                        id: req.id,
+                        generation: req.generation,
+                        outcome: Outcome::Retry {
+                            reason: format!("{e}"),
+                            after: Duration::from_secs(2),
+                            attempts_hint: 1,
+                        },
+                    });
+                    clear();
+                    continue;
+                }
+            }
+        }
+
+        let job = Job {
+            path: req.path.clone(),
+            expected_size: req.src_size,
+            expected_mtime: req.src_mtime,
+            expected_dev: req.src_dev,
+            expected_ino: req.src_ino,
+            tw: req.tw,
+            th: req.th,
+            quality: req.quality,
+            frame_pct: req.frame_pct,
         };
-        if !probe.format.is_supported() {
-            stats.failed.fetch_add(1, Ordering::Relaxed);
-            let _ = out.send(Msg {
-                id: req.id,
-                generation: req.generation,
-                outcome: Outcome::Retry {
-                    reason: "unsupported format".into(),
-                    // Long, but finite: a format we do not know today may appear
-                    // after the file is replaced.
-                    after: Duration::from_secs(60),
-                    attempts_hint: 1,
-                },
-            });
-            clear();
-            continue;
-        }
-        if (probe.width as u64) * (probe.height as u64) > lim.source_max_pixels {
-            stats.failed.fetch_add(1, Ordering::Relaxed);
-            let _ = out.send(Msg {
-                id: req.id,
-                generation: req.generation,
-                outcome: Outcome::Retry {
-                    reason: "image too large".into(),
-                    after: Duration::from_secs(30),
-                    attempts_hint: 1,
-                },
-            });
-            clear();
-            continue;
-        }
-
-        let est = estimate_bytes(&probe, req.tw, req.th);
-        let _permit = mem.reserve(est);
-
+        let deadline = Duration::from_millis(lim.worker_timeout_ms.max(100));
         let td = Instant::now();
-        let res = contained(|| decode::decode(&req.path, &probe, req.tw, req.th, req.quality))
-            .and_then(|r| r.map_err(|e| e.to_string()));
+        let res = match worker.as_mut() {
+            Some(w) => w.decode(&job, deadline),
+            None => unreachable!("worker ensured above"),
+        };
         let decode_ms = td.elapsed().as_secs_f64() * 1e3;
         stats
             .decode_us
             .fetch_add((decode_ms * 1000.0) as u64, Ordering::Relaxed);
 
         match res {
-            Ok(d) => {
+            Ok(v) => {
                 stats.decoded.fetch_add(1, Ordering::Relaxed);
-                stats.bytes_read.fetch_add(d.src_bytes, Ordering::Relaxed);
-                match d.path {
-                    DecodePath::ExifThumb => stats.from_exif.fetch_add(1, Ordering::Relaxed),
-                    DecodePath::JpegScaled => stats.jpeg_scaled.fetch_add(1, Ordering::Relaxed),
-                    DecodePath::Full => stats.full.fetch_add(1, Ordering::Relaxed),
-                    DecodePath::Cache => 0,
-                };
+                stats.full.fetch_add(1, Ordering::Relaxed);
+                stats.bytes_read.fetch_add(v.bytes_read, Ordering::Relaxed);
                 if let Some(c) = &cache {
-                    c.put(&key, d.w, d.h, &d.px, 0, 0, probe.width, probe.height);
+                    c.put(
+                        &key,
+                        v.width,
+                        v.height,
+                        &v.px,
+                        v.kind,
+                        v.duration_ms,
+                        v.src_width,
+                        v.src_height,
+                        &v.codec,
+                    );
                 }
                 let _ = out.send(Msg {
                     id: req.id,
                     generation: req.generation,
                     outcome: Outcome::Ready {
-                        w: d.w,
-                        h: d.h,
-                        src_w: probe.width,
-                        src_h: probe.height,
-                        kind: 0,
-                        duration_ms: 0,
-                        codec: String::new(),
-                        px: Arc::new(d.px),
-                        path: d.path,
+                        w: v.width,
+                        h: v.height,
+                        src_w: v.src_width,
+                        src_h: v.src_height,
+                        kind: v.kind,
+                        duration_ms: v.duration_ms,
+                        codec: v.codec,
+                        px: Arc::new(v.px),
+                        path: v.decode_path,
                         from_cache: false,
                         probe_us: 0.0,
                         decode_ms,
                         total_ms: t0.elapsed().as_secs_f64() * 1e3,
-                        src_bytes: d.src_bytes,
+                        src_bytes: v.bytes_read,
                     },
                 });
             }
-            Err(e) => {
+            Err(WorkerError::Decode(e)) => {
                 stats.failed.fetch_add(1, Ordering::Relaxed);
                 let after = if e.contains("unsupported") {
-                    Duration::from_secs(60)
+                    Duration::from_secs(120)
                 } else if e.contains("too large") {
                     Duration::from_secs(30)
                 } else {
-                    Duration::from_millis(2000)
+                    Duration::from_secs(45)
                 };
                 let _ = out.send(Msg {
                     id: req.id,
@@ -633,29 +605,78 @@ fn worker(
                     },
                 });
             }
+            Err(e) => {
+                // Containment event: the worker is gone (timeout, abort, OOM,
+                // corrupt frame). Kill and reap it, then let the next request
+                // spawn a clean process.
+                let (reason, timeout) = match &e {
+                    WorkerError::Timeout(d) => {
+                        stats.worker_timeouts.fetch_add(1, Ordering::Relaxed);
+                        (
+                            format!(
+                                "decoder worker exceeded its deadline ({:.1}s) and was terminated",
+                                d.as_secs_f64()
+                            ),
+                            true,
+                        )
+                    }
+                    WorkerError::Crashed(s) => {
+                        stats.worker_crashes.fetch_add(1, Ordering::Relaxed);
+                        (
+                            format!("decoder worker crashed and was replaced: {s}"),
+                            false,
+                        )
+                    }
+                    WorkerError::Protocol(s) => {
+                        stats.worker_crashes.fetch_add(1, Ordering::Relaxed);
+                        (
+                            format!("decoder worker protocol violation; replaced: {s}"),
+                            false,
+                        )
+                    }
+                    WorkerError::Io(s) => {
+                        stats.worker_crashes.fetch_add(1, Ordering::Relaxed);
+                        (format!("decoder worker pipe failure; replaced: {s}"), false)
+                    }
+                    WorkerError::Spawn(s) => {
+                        stats.worker_spawn_failures.fetch_add(1, Ordering::Relaxed);
+                        (format!("decoder worker unavailable: {s}"), false)
+                    }
+                    WorkerError::Decode(s) => (s.clone(), false),
+                };
+                if let Some(mut w) = worker.take() {
+                    w.kill();
+                }
+                next_spawn = Instant::now() + Duration::from_millis(250);
+                stats.failed.fetch_add(1, Ordering::Relaxed);
+                let _ = out.send(Msg {
+                    id: req.id,
+                    generation: req.generation,
+                    outcome: Outcome::Retry {
+                        reason,
+                        after: if timeout {
+                            Duration::from_secs(2)
+                        } else {
+                            Duration::from_secs(5)
+                        },
+                        attempts_hint: 1,
+                    },
+                });
+            }
         }
         clear();
     }
 }
 
-/// Conservative peak-allocation estimate for one request, used to keep the total
-/// decoder footprint bounded regardless of what arrives.
-fn estimate_bytes(p: &Probe, tw: u32, th: u32) -> u64 {
-    if p.exif_thumb.is_some() {
-        // A DECODE of the embedded thumb is a few hundred KiB; allow 8 MiB.
-        return 8 << 20;
+/// Conservative scheduling estimate for one request. The *hard* per-worker
+/// ceiling is `RLIMIT_AS` (default 512 MiB) plus the parent deadline; this
+/// permit only decides how many decodes share the aggregate budget.
+fn estimate_request(src_size: u64, is_video: bool) -> u64 {
+    if is_video {
+        (src_size / 8).clamp(24 << 20, 300 << 20)
+    } else {
+        src_size.saturating_mul(8).clamp(24 << 20, 200 << 20)
     }
-    let px = (p.width as u64) * (p.height as u64);
-    if p.format == probe::Format::Jpeg {
-        // jpeg-decoder picks the smallest scale >= the request, so the decoded
-        // buffer is at most (w/2)*(h/2)*3 for a thumbnail-sized request.
-        let s = ((p.width.max(1) as u64).div_ceil(tw.max(1) as u64))
-            .min((p.height.max(1) as u64).div_ceil(th.max(1) as u64))
-            .next_power_of_two()
-            .clamp(1, 8);
-        return (px / (s * s)).saturating_mul(3).max(1 << 20);
-    }
-    px.saturating_mul(4).min(decode::MAX_DECODE_BYTES)
 }
 
 /// Convenience for callers that only have a path: probe once and return the

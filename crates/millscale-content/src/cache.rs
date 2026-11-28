@@ -26,8 +26,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 const MAGIC: &[u8; 4] = b"MST1";
 /// Bumped whenever the header layout or CRC coverage changes. Older entries
 /// fail validation and are removed by the normal self-healing path.
-const VERSION: u16 = 6;
-const HEADER: usize = 72;
+const VERSION: u16 = 8;
+const HEADER: usize = 112;
 const TMP_MAX_AGE_SECS: i64 = 3600;
 /// Marker proving this directory belongs to Millscale. Without it the cache
 /// refuses to sweep, evict or clear anything.
@@ -42,6 +42,9 @@ pub struct Key {
     pub hash: u64,
     pub src_size: u64,
     pub src_mtime: i64,
+    /// Device/inode identity; 0 when the caller has no statx identity.
+    pub src_dev: u64,
+    pub src_ino: u64,
     pub tw: u32,
     pub th: u32,
     /// Video frame position in percent; part of the key so different positions
@@ -56,15 +59,25 @@ impl Key {
             path: path.to_path_buf(),
             src_size: size,
             src_mtime: mtime,
+            src_dev: 0,
+            src_ino: 0,
             tw,
             th,
             pct,
         }
     }
+
+    pub fn with_identity(mut self, dev: u64, ino: u64) -> Self {
+        self.src_dev = dev;
+        self.src_ino = ino;
+        self
+    }
 }
 
-/// Decoded pixels, stored dimensions, kind, duration and source dimensions.
-pub type CachedImage = (Vec<u32>, u32, u32, u8, u32, u32, u32);
+/// Decoded pixels, stored dimensions, kind, duration, source dimensions and
+/// the decoder's codec label. Codec text is part of the cache so a warm entry
+/// shows the same metadata as a cold decode.
+pub type CachedImage = (Vec<u32>, u32, u32, u8, u32, u32, u32, String);
 
 /// FNV-1a. Fast, and only used to name a file; the header carries the same value
 /// so a collision is detected rather than served.
@@ -352,6 +365,14 @@ impl DiskCache {
         let pct = hdr[7];
         let src_w = u32::from_le_bytes([hdr[64], hdr[65], hdr[66], hdr[67]]);
         let src_h = u32::from_le_bytes([hdr[68], hdr[69], hdr[70], hdr[71]]);
+        let src_dev = u64::from_le_bytes(hdr[96..104].try_into().unwrap());
+        let src_ino = u64::from_le_bytes(hdr[104..112].try_into().unwrap());
+        let codec_len = hdr[72] as usize;
+        let codec = if codec_len <= 23 {
+            String::from_utf8_lossy(&hdr[73..73 + codec_len]).into_owned()
+        } else {
+            String::new()
+        };
 
         // Validate everything before allocating or reading the payload. A corrupt
         // header cannot make us read an arbitrary amount of data.
@@ -360,6 +381,7 @@ impl DiskCache {
             || pw == 0
             || ph == 0
             || (pw as usize).saturating_mul(ph as usize).saturating_mul(4) != payload_len
+            || codec_len > 23
             || payload_len > self.budget
             || payload_len > MAX_ENTRY_BYTES
             || meta.len() != (HEADER + payload_len) as u64;
@@ -373,6 +395,7 @@ impl DiskCache {
         if path_hash != key.hash
             || src_size != key.src_size
             || src_mtime != key.src_mtime
+            || (key.src_ino != 0 && (src_dev != key.src_dev || src_ino != key.src_ino))
             || tw != key.tw
             || th != key.th
             || pct != key.pct
@@ -410,7 +433,7 @@ impl DiskCache {
             e.last = t;
         }
         Counters::bump(&self.c.hits, 1);
-        Some((px, pw, ph, kind, duration_ms, src_w, src_h))
+        Some((px, pw, ph, kind, duration_ms, src_w, src_h, codec))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -424,6 +447,7 @@ impl DiskCache {
         duration_ms: u32,
         src_w: u32,
         src_h: u32,
+        codec: &str,
     ) {
         if !self.trusted || px.is_empty() {
             return;
@@ -453,6 +477,12 @@ impl DiskCache {
         hdr[60..64].copy_from_slice(&duration_ms.to_le_bytes());
         hdr[64..68].copy_from_slice(&src_w.to_le_bytes());
         hdr[68..72].copy_from_slice(&src_h.to_le_bytes());
+        hdr[96..104].copy_from_slice(&key.src_dev.to_le_bytes());
+        hdr[104..112].copy_from_slice(&key.src_ino.to_le_bytes());
+        let cb = codec.as_bytes();
+        let cb = &cb[..cb.len().min(23)];
+        hdr[72] = cb.len() as u8;
+        hdr[73..73 + cb.len()].copy_from_slice(cb);
         let hcrc = header_crc(&hdr);
         hdr[56..60].copy_from_slice(&hcrc.to_le_bytes());
 
@@ -813,7 +843,7 @@ mod tests {
         let c = DiskCache::open(r.clone(), 1 << 20);
         assert!(!c.trusted());
         let k = key(Path::new("/tmp/whatever.jpg"));
-        c.put(&k, 2, 2, &[1, 2, 3, 4], 0, 0, 4, 4);
+        c.put(&k, 2, 2, &[1, 2, 3, 4], 0, 0, 4, 4, "");
         assert!(c.get(&k).is_none());
         c.clear();
         assert!(keep.exists());
@@ -827,7 +857,7 @@ mod tests {
         let r = root("clear");
         let c = DiskCache::open(r.clone(), 1 << 20);
         let k = key(Path::new("/tmp/a.jpg"));
-        c.put(&k, 2, 2, &[1, 2, 3, 4], 0, 0, 4, 4);
+        c.put(&k, 2, 2, &[1, 2, 3, 4], 0, 0, 4, 4, "");
         assert!(c.get(&k).is_some());
         let foreign = r.join("notes.txt");
         fs::write(&foreign, b"user file inside a cache root").unwrap();
@@ -854,7 +884,7 @@ mod tests {
         let r = root("corrupt");
         let c = DiskCache::open(r.clone(), 1 << 20);
         let k = key(Path::new("/tmp/b.jpg"));
-        c.put(&k, 2, 2, &[1, 2, 3, 4], 0, 0, 4, 4);
+        c.put(&k, 2, 2, &[1, 2, 3, 4], 0, 0, 4, 4, "");
         let p = c.path_for(&k);
         assert!(p.exists());
         let bytes = fs::read(&p).unwrap();
@@ -869,7 +899,7 @@ mod tests {
         let r = root("oversize");
         let c = DiskCache::open(r.clone(), 1 << 20);
         let k = key(Path::new("/tmp/c.jpg"));
-        c.put(&k, 2, 2, &[1, 2, 3, 4], 0, 0, 4, 4);
+        c.put(&k, 2, 2, &[1, 2, 3, 4], 0, 0, 4, 4, "");
         let p = c.path_for(&k);
         let mut bytes = fs::read(&p).unwrap();
         let mut hdr: [u8; HEADER] = bytes[..HEADER].try_into().unwrap();
@@ -895,14 +925,16 @@ mod tests {
             handles.push(std::thread::spawn(move || {
                 for _ in 0..8 {
                     let px = [i, i + 1, i + 2, i + 3];
-                    c.put(&k, 2, 2, &px, 0, 0, 4, 4);
+                    c.put(&k, 2, 2, &px, 0, 0, 4, 4, "");
                 }
             }));
         }
         for h in handles {
             h.join().unwrap();
         }
-        let (px, w, h, kind, _dur, _sw, _sh) = c.get(&k).expect("a complete entry must survive");
+        let (px, w, h, kind, _dur, _sw, _sh, codec) =
+            c.get(&k).expect("a complete entry must survive");
+        assert!(codec.is_empty());
         assert_eq!((w, h, kind), (2, 2, 0));
         assert_eq!(px.len(), 4);
         let _ = fs::remove_dir_all(&r);
@@ -926,14 +958,15 @@ mod tests {
         let src = Path::new("/tmp/e.jpg");
         let a = Key::new(src, 10, 20, 64, 48, 15);
         let b = Key::new(src, 10, 20, 64, 48, 50);
-        c.put(&a, 2, 2, &[1, 2, 3, 4], 1, 1000, 320, 180);
-        c.put(&b, 2, 2, &[9, 9, 9, 9], 1, 1000, 320, 180);
+        c.put(&a, 2, 2, &[1, 2, 3, 4], 1, 1000, 320, 180, "h264");
+        c.put(&b, 2, 2, &[9, 9, 9, 9], 1, 1000, 320, 180, "h264");
         assert_ne!(c.path_for(&a), c.path_for(&b));
-        let (pa, _, _, _, dur_a, sw, sh) = c.get(&a).expect("pct 15 entry");
-        let (pb, _, _, _, _, _, _) = c.get(&b).expect("pct 50 entry");
+        let (pa, _, _, _, dur_a, sw, sh, ca) = c.get(&a).expect("pct 15 entry");
+        let (pb, _, _, _, _, _, _, cb) = c.get(&b).expect("pct 50 entry");
         assert_eq!(pa, vec![1, 2, 3, 4]);
         assert_eq!(pb, vec![9, 9, 9, 9]);
         assert_eq!((dur_a, sw, sh), (1000, 320, 180));
+        assert_eq!((ca.as_str(), cb.as_str()), ("h264", "h264"));
         let _ = fs::remove_dir_all(&r);
     }
 
@@ -947,5 +980,81 @@ mod tests {
         assert!(!c.trusted());
         let _ = fs::remove_file(&link);
         let _ = fs::remove_dir_all(&target);
+    }
+
+    #[test]
+    fn codec_text_survives_round_trip() {
+        let r = root("codec");
+        let c = DiskCache::open(r.clone(), 1 << 20);
+        let k = key(Path::new("/tmp/video.mp4"));
+        c.put(&k, 2, 2, &[1, 2, 3, 4], 1, 4200, 1920, 1080, "avc1");
+        let (_, _, _, kind, dur, sw, sh, codec) = c.get(&k).expect("entry");
+        assert_eq!((kind, dur, sw, sh), (1, 4200, 1920, 1080));
+        assert_eq!(codec, "avc1");
+        let _ = fs::remove_dir_all(&r);
+    }
+
+    #[test]
+    fn deleted_cache_directory_is_recreated_and_usable() {
+        let r = root("deleted");
+        let c = DiskCache::open(r.clone(), 1 << 20);
+        let k = key(Path::new("/tmp/deleted.jpg"));
+        c.put(&k, 2, 2, &[1, 2, 3, 4], 0, 0, 4, 4, "");
+        assert!(c.get(&k).is_some());
+        fs::remove_dir_all(&r).unwrap();
+        // The old instance treats the loss as a miss, never as corruption of the
+        // source. A new instance recreates the owned directory automatically.
+        assert!(c.get(&k).is_none());
+        let c2 = DiskCache::open(r.clone(), 1 << 20);
+        assert!(c2.trusted());
+        c2.put(&k, 2, 2, &[5, 6, 7, 8], 0, 0, 4, 4, "");
+        assert_eq!(c2.get(&k).expect("recreated entry").0, vec![5, 6, 7, 8]);
+        let _ = fs::remove_dir_all(&r);
+    }
+
+    #[test]
+    fn unwritable_shard_is_a_non_fatal_write_failure() {
+        let r = root("readonly");
+        let c = DiskCache::open(r.clone(), 1 << 20);
+        let k = key(Path::new("/tmp/ro.jpg"));
+        let p = c.path_for(&k);
+        let dir = p.parent().unwrap().to_path_buf();
+        fs::create_dir_all(&dir).unwrap();
+        let old = fs::metadata(&dir).unwrap().permissions();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o555)).unwrap();
+        c.put(&k, 2, 2, &[1, 2, 3, 4], 0, 0, 4, 4, "");
+        assert!(c.get(&k).is_none());
+        assert_eq!(c.stats().writes, 0);
+        fs::set_permissions(&dir, old).unwrap();
+        let _ = fs::remove_dir_all(&r);
+    }
+
+    #[test]
+    fn stale_decoder_version_is_discarded_not_served() {
+        let r = root("version");
+        let c = DiskCache::open(r.clone(), 1 << 20);
+        let k = key(Path::new("/tmp/oldversion.jpg"));
+        c.put(&k, 2, 2, &[1, 2, 3, 4], 0, 0, 4, 4, "");
+        let p = c.path_for(&k);
+        let mut bytes = fs::read(&p).unwrap();
+        bytes[4..6].copy_from_slice(&(VERSION - 1).to_le_bytes());
+        fs::write(&p, bytes).unwrap();
+        assert!(c.get(&k).is_none(), "old decoder output must not be served");
+        assert!(!p.exists(), "stale entry must be removed by self-healing");
+        assert!(c.stats().corrupt >= 1);
+        let _ = fs::remove_dir_all(&r);
+    }
+
+    #[test]
+    fn source_identity_mismatch_is_stale() {
+        let r = root("identity");
+        let c = DiskCache::open(r.clone(), 1 << 20);
+        let k = key(Path::new("/tmp/identity.jpg")).with_identity(7, 99);
+        c.put(&k, 2, 2, &[1, 2, 3, 4], 0, 0, 4, 4, "");
+        assert!(c.get(&k).is_some());
+        let changed = key(Path::new("/tmp/identity.jpg")).with_identity(7, 100);
+        assert!(c.get(&changed).is_none(), "inode change must miss");
+        assert!(c.stats().stale >= 1);
+        let _ = fs::remove_dir_all(&r);
     }
 }

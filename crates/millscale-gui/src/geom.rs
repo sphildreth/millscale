@@ -44,10 +44,6 @@ impl Rect {
         Rect::new(self.x + n, self.y + n, self.w - 2 * n, self.h - 2 * n)
     }
 
-    pub fn inset_lrtb(&self, l: i32, r: i32, t: i32, b: i32) -> Rect {
-        Rect::new(self.x + l, self.y + t, self.w - l - r, self.h - t - b)
-    }
-
     pub fn intersect(&self, o: Rect) -> Rect {
         let x0 = self.x.max(o.x);
         let y0 = self.y.max(o.y);

@@ -91,6 +91,9 @@ pub struct Meta {
     pub mode: u32,
     pub uid: u32,
     pub gid: u32,
+    /// Device and inode identity from `statx`; 0 when unknown.
+    pub dev: u64,
+    pub ino: u64,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -186,6 +189,8 @@ pub struct Tab {
     pub scroll: i64,
     /// Optional detailed-list name-column width in pixels.
     pub name_w: Option<i32>,
+    /// Optional widths for the Size, Type and Modified columns.
+    pub col_w: [Option<i32>; 3],
     /// Cursor position in `view`.
     pub sel: usize,
     /// Entry indices with a selection marker. The cursor is always included.
@@ -237,6 +242,7 @@ impl Tab {
             filter: String::new(),
             scroll: 0,
             name_w: None,
+            col_w: [None; 3],
             sel: 0,
             selected: BTreeSet::new(),
             anchor: None,

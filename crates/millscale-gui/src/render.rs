@@ -119,6 +119,12 @@ impl<'a> Pen<'a> {
         self.cv.blit(x - self.ox, y - self.oy, px, w, h);
     }
     #[inline]
+    #[allow(clippy::too_many_arguments)]
+    pub fn blit_scaled(&mut self, x: i32, y: i32, dw: i32, dh: i32, px: &[Px], w: u32, h: u32) {
+        self.cv
+            .blit_scaled(x - self.ox, y - self.oy, dw, dh, px, w, h);
+    }
+    #[inline]
     pub fn blit_rgba(&mut self, x: i32, y: i32, px: &[u8], w: u32, h: u32) {
         self.cv.blit_rgba(x - self.ox, y - self.oy, px, w, h);
     }
@@ -139,20 +145,31 @@ pub fn scene(app: &App, p: &mut Pen) {
     for (id, r) in &rects {
         draw_pane(app, p, *id, *r);
     }
-    for (r, _) in &divs {
-        let hot = app.drag.is_some();
+    for (i, (r, _)) in divs.iter().enumerate() {
+        let hot = app.drag.is_some() || app.hover == Hover::Divider(i);
+        p.fill(r.x, r.y, r.w, r.h, th::WINDOW);
         p.fill(
             r.x + r.w / 2 - 1,
             r.y,
-            2,
+            if hot { 2 } else { 1 },
             r.h,
-            if hot { th::ORANGE } else { th::WINDOW },
+            if hot { th::ORANGE } else { th::BORDER },
         );
+        if hot {
+            p.round(
+                Rect::new(r.x + r.w / 2 - 2, r.y + r.h / 2 - 16, 4, 32),
+                2,
+                th::ORANGE,
+            );
+        }
     }
     if app.cfg.fkey_strip {
         draw_fkeys(app, p);
     }
     draw_status(app, p);
+    if app.overlay == Overlay::None {
+        draw_tooltip(app, p);
+    }
     match app.overlay {
         Overlay::None => {}
         Overlay::Palette => draw_palette(app, p),
@@ -165,6 +182,161 @@ pub fn scene(app: &App, p: &mut Pen) {
     }
 }
 
+// ---------------------------------------------------------------- tooltip
+
+fn tool_label(tool: Tool) -> (&'static str, &'static str) {
+    match tool {
+        Tool::Back => ("Back", "Alt+Left"),
+        Tool::Forward => ("Forward", "Alt+Right"),
+        Tool::Up => ("Parent folder", "Alt+Up"),
+        Tool::Home => ("Home folder", ""),
+        Tool::Filter => ("Filter this pane", "Ctrl+F"),
+        Tool::ViewList => ("Detailed list", "Ctrl+1"),
+        Tool::ViewGrid => ("Thumbnail gallery", "Ctrl+2"),
+        Tool::Layout => ("Layout and panes", ""),
+        Tool::Palette => ("Command palette", "Ctrl+K"),
+        Tool::Settings => ("Settings", "Ctrl+,"),
+        Tool::Menu => ("Application menu", "F10"),
+        Tool::Path => ("Edit path", "Ctrl+L"),
+    }
+}
+
+fn draw_tooltip(app: &App, p: &mut Pen) {
+    let mut label: Option<String> = None;
+    let mut hint: String = String::new();
+    let mut reason: Option<String> = None;
+    match app.hover {
+        Hover::Tool(tool) => {
+            let (l, h) = tool_label(tool);
+            label = Some(l.to_string());
+            hint = h.into();
+            if let Some(t) = app.active_tab() {
+                let disabled = match tool {
+                    Tool::Back => !t.history.can_back(),
+                    Tool::Forward => !t.history.can_forward(),
+                    _ => false,
+                };
+                if disabled {
+                    reason = Some(
+                        if tool == Tool::Back {
+                            "No earlier location in this pane"
+                        } else {
+                            "No later location in this pane"
+                        }
+                        .into(),
+                    );
+                }
+            }
+        }
+        Hover::Fkey(num) => {
+            if let Some(cmd) = commands::by_fkey(num) {
+                let meta = commands::command(cmd);
+                label = Some(meta.label.to_string());
+                hint = format!("F{num}");
+                reason = app.command_reason(cmd).map(|r| r.to_string());
+            }
+        }
+        Hover::PaneView(id, grid) => {
+            label = Some(
+                if grid {
+                    "Thumbnail gallery"
+                } else {
+                    "Detailed list"
+                }
+                .into(),
+            );
+            hint = if grid { "Ctrl+2" } else { "Ctrl+1" }.into();
+            let _ = id;
+        }
+        Hover::ThumbSlider(id) => {
+            if let Some(t) = app.pane(id).map(|p| p.tab()) {
+                label = Some(format!("Thumbnail size: {}", t.thumb.label()));
+                hint = "drag to resize".into();
+            }
+        }
+        Hover::Refresh(_) => {
+            label = Some("Refresh this pane".into());
+            hint = "Ctrl+R".into();
+        }
+        Hover::SortLabel(_) => {
+            label = Some("Sort column".into());
+            hint = "click to change".into();
+        }
+        Hover::Diagnostics => {
+            label = Some("Diagnostics".into());
+            hint = "Ctrl+Shift+D".into();
+        }
+        Hover::Sidebar(i) => {
+            if let Some((_, item)) = app.sidebar_layout().get(i) {
+                label = Some(item.label.clone());
+                hint = item.path.display().to_string();
+                if !item.exists {
+                    reason = Some("This folder does not exist".into());
+                }
+            }
+        }
+        Hover::Scrollbar(id) => {
+            if let Some(t) = app.pane(id).map(|p| p.tab()) {
+                label = Some(format!("{} items", t.len()));
+                hint = "drag or scroll".into();
+            }
+        }
+        Hover::TabClose(_, _) => {
+            label = Some("Close tab".into());
+            hint = "Ctrl+W".into();
+        }
+        Hover::NewTab(_) => {
+            label = Some("New tab".into());
+            hint = "Ctrl+T".into();
+        }
+        _ => {}
+    }
+    let Some(label) = label else { return };
+    let mut width = p.width(p.m.type_.small, true, &label)
+        + if hint.is_empty() {
+            28
+        } else {
+            p.width(p.m.type_.tiny, false, &hint) + 52
+        };
+    if let Some(r) = &reason {
+        width = width.max(p.width(p.m.type_.tiny, false, r) + 24);
+    }
+    width = width.clamp(120, 420);
+    let h = if reason.is_some() { 52 } else { 34 };
+    let (mx, my) = app.mouse;
+    let x = (mx + 14).min(app.x.w as i32 - width - 8).max(8);
+    let y = if my + 24 + h > app.x.h as i32 {
+        (my - h - 10).max(8)
+    } else {
+        my + 24
+    };
+    let r = Rect::new(x, y, width, h);
+    p.round(r, th::RADIUS_SMALL, th::ELEVATED);
+    p.stroke_round(r, th::RADIUS_SMALL, th::BORDER_STRONG, 1);
+    p.text(p.m.type_.small, true, r.x + 10, r.y + 20, &label, th::TEXT);
+    if !hint.is_empty() {
+        p.text_right(
+            p.m.type_.tiny,
+            false,
+            r.right() - 10,
+            r.y + 20,
+            &hint,
+            th::TEXT_FAINT,
+        );
+    }
+    if let Some(reason) = reason {
+        p.text_fit(
+            p.m.type_.tiny,
+            false,
+            r.x + 10,
+            r.y + 40,
+            &reason,
+            r.w - 20,
+            th::WARN,
+        );
+    }
+}
+
 // ---------------------------------------------------------------- toolbar
 
 fn draw_toolbar(app: &App, p: &mut Pen) {
@@ -173,20 +345,15 @@ fn draw_toolbar(app: &App, p: &mut Pen) {
     p.rect(r, th::WINDOW);
     p.hline(r.x, r.bottom() - 1, r.w, th::BORDER);
 
-    // Brand block.
+    // Brand block. The product title is simply "Millscale"; "Adaptive
+    // Commander" is a design descriptor, not part of the window title.
     if let Some(b) = &app.brand {
         let by = r.y + (r.h - b.h as i32) / 2;
-        p.blit_rgba(14, by, &b.px, b.w, b.h);
+        p.blit_rgba(12, by, &b.px, b.w, b.h);
     }
-    p.text(17.0, true, 47, r.y + 32, "Millscale", th::TEXT);
-    p.text(
-        p.m.type_.small,
-        false,
-        143,
-        r.y + 32,
-        "Adaptive Commander",
-        th::TEXT_DIM,
-    );
+    let title_base = r.y + (r.h as f32 + 16.0 * 0.72) as i32 / 2;
+    p.text(16.0, true, 50, title_base, "Millscale", th::TEXT);
+    p.vline(161, r.y + 10, r.h - 20, th::BORDER);
 
     let tr = app.toolbar_rects();
     let tab = app.active_tab();
@@ -216,61 +383,108 @@ fn draw_toolbar(app: &App, p: &mut Pen) {
         true,
     );
 
-    // Breadcrumb / path editor.
-    if tab.is_some() {
+    // Active-pane path chip. Clicking it starts the path editor; the pane's own
+    // breadcrumb remains independent and is never overwritten by this control.
+    let path_hot = app.hover == Hover::Tool(Tool::Path);
+    p.round(
+        tr.crumb,
+        th::RADIUS,
+        if path_hot { th::HOVER } else { th::PANE },
+    );
+    p.stroke_round(
+        tr.crumb,
+        th::RADIUS,
+        if path_hot {
+            th::BORDER_STRONG
+        } else {
+            th::BORDER
+        },
+        1,
+    );
+    if let Some(t) = tab {
         let edited = app
             .edit
             .as_ref()
             .filter(|e| e.target == EditTarget::Path)
-            .map(|e| (e.text.clone(), e.cursor))
-            .or_else(|| {
-                app.edit
-                    .as_ref()
-                    .filter(|e| e.target == EditTarget::Filter)
-                    .map(|_| (String::new(), 0))
-            });
-        if let Some((text, cursor)) = edited.filter(|_| {
-            app.edit
-                .as_ref()
-                .map(|e| e.target == EditTarget::Path)
-                .unwrap_or(false)
-        }) {
-            let boxr = tr.crumb.inset_lrtb(0, 4, 3, 3);
-            p.round(boxr, th::RADIUS, th::ELEVATED);
-            p.stroke_round(boxr, th::RADIUS, th::FOCUS, 1);
+            .map(|e| (e.text.clone(), e.cursor, e.select_all));
+        if let Some((text, cursor, select_all)) = edited {
             p.icon(
                 Icon::Folder,
-                boxr.x + 8,
-                boxr.y + (boxr.h - 16) / 2,
-                16,
-                th::TEXT_DIM,
+                tr.crumb.x + 10,
+                tr.crumb.y + (tr.crumb.h - 17) / 2,
+                17,
+                th::ORANGE,
             );
-            let base = p.base(boxr, p.m.type_.body);
-            let tx = boxr.x + 30;
-            let maxw = boxr.w - 42;
-            let body_size = p.m.type_.body;
-            if app.edit.as_ref().map(|e| e.select_all).unwrap_or(false) {
-                let w = p.width(body_size, false, &text).min(maxw);
+            let base = p.base(tr.crumb, p.m.type_.body);
+            let tx = tr.crumb.x + 34;
+            let maxw = tr.crumb.w - 48;
+            if select_all {
+                let w = p.width(p.m.type_.body, false, &text).min(maxw);
                 p.round(
-                    Rect::new(tx - 2, boxr.y + 4, w + 4, boxr.h - 8),
+                    Rect::new(tx - 2, tr.crumb.y + 4, w + 4, tr.crumb.h - 8),
                     3,
                     th::ORANGE_SOFT,
                 );
             }
-            let shown = ellipsize_around(p, body_size, &text, cursor, maxw);
-            p.text(body_size, false, tx, base, &shown.0, th::TEXT);
+            let shown = ellipsize_around(p, p.m.type_.body, &text, cursor, maxw);
+            p.text(p.m.type_.body, false, tx, base, &shown.0, th::TEXT);
             let caret = tx + p.width(p.m.type_.body, false, &shown.1) + 1;
-            p.fill(caret, boxr.y + 6, 1, boxr.h - 12, th::FOCUS);
+            p.fill(caret, tr.crumb.y + 7, 1, tr.crumb.h - 14, th::FOCUS);
         } else {
-            if let Some(id) = Some(app.active) {
-                draw_crumbs(app, p, tr.crumb, id);
+            let name = t
+                .cwd
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_else(|| "/".into());
+            let parent = t
+                .cwd
+                .parent()
+                .map(|p| p.display().to_string())
+                .unwrap_or_default();
+            let base = p.base(tr.crumb, p.m.type_.body);
+            p.icon(
+                Icon::Folder,
+                tr.crumb.x + 10,
+                tr.crumb.y + (tr.crumb.h - 17) / 2,
+                17,
+                th::C_DIR,
+            );
+            let name_w = p.text(15.0, true, tr.crumb.x + 34, base, &name, th::TEXT);
+            let hint = "Ctrl+L";
+            let hint_w = if tr.crumb.w > 360 {
+                p.width(p.m.type_.tiny, false, hint) + 18
+            } else {
+                0
+            };
+            let px = tr.crumb.x + 34 + name_w + 12;
+            let avail = tr.crumb.right() - 10 - hint_w - px;
+            if avail > 40 {
+                p.text_fit(
+                    p.m.type_.small,
+                    false,
+                    px,
+                    base,
+                    &parent,
+                    avail,
+                    th::TEXT_FAINT,
+                );
+            }
+            if hint_w > 0 {
+                p.text(
+                    p.m.type_.tiny,
+                    false,
+                    tr.crumb.right() - hint_w + 4,
+                    base,
+                    hint,
+                    th::TEXT_FAINT,
+                );
             }
         }
     } else {
         p.text(
             p.m.type_.small,
             false,
-            tr.crumb.x + 8,
+            tr.crumb.x + 12,
             p.base(tr.crumb, p.m.type_.small),
             "No pane",
             th::TEXT_FAINT,
@@ -293,32 +507,32 @@ fn draw_toolbar(app: &App, p: &mut Pen) {
         );
         p.icon(
             Icon::Filter,
-            r.x + 9,
-            r.y + (r.h - 15) / 2,
-            15,
+            r.x + 10,
+            r.y + (r.h - 16) / 2,
+            16,
             th::TEXT_DIM,
         );
-        let base = p.base(r, p.m.type_.body);
+        let base = p.base(r, p.m.type_.small);
         let filter = app.active_tab().map(|t| t.filter.as_str()).unwrap_or("");
         if editing {
             let e = app.edit.as_ref().unwrap();
-            let tx = r.x + 32;
-            p.text(p.m.type_.body, false, tx, base, &e.text, th::TEXT);
+            let tx = r.x + 34;
+            p.text(p.m.type_.small, false, tx, base, &e.text, th::TEXT);
             let caret =
                 tx + p.width(
-                    p.m.type_.body,
+                    p.m.type_.small,
                     false,
                     &e.text[..char_index(&e.text, e.cursor)],
                 ) + 1;
-            p.fill(caret, r.y + 6, 1, r.h - 12, th::FOCUS);
+            p.fill(caret, r.y + 7, 1, r.h - 14, th::FOCUS);
         } else if filter.is_empty() {
             p.text_fit(
-                p.m.type_.body,
+                p.m.type_.small,
                 false,
-                r.x + 32,
+                r.x + 34,
                 base,
                 "Filter files…",
-                r.w - 80,
+                r.w - 88,
                 th::TEXT_FAINT,
             );
             p.text(
@@ -331,9 +545,9 @@ fn draw_toolbar(app: &App, p: &mut Pen) {
             );
         } else {
             p.text_fit(
-                p.m.type_.body,
+                p.m.type_.small,
                 false,
-                r.x + 32,
+                r.x + 34,
                 base,
                 filter,
                 r.w - 76,
@@ -352,20 +566,25 @@ fn draw_toolbar(app: &App, p: &mut Pen) {
     }
 
     let mode = tab.map(|t| t.mode).unwrap_or(Mode::Detailed);
-    view_btn(
-        p,
-        tr.view_list,
-        Icon::List,
-        app.hover == Hover::Tool(Tool::ViewList),
-        mode == Mode::Detailed,
-    );
-    view_btn(
-        p,
-        tr.view_grid,
-        Icon::Grid,
-        app.hover == Hover::Tool(Tool::ViewGrid),
-        mode == Mode::Thumbs,
-    );
+    if let (Some(list), Some(grid)) = (tr.view_list, tr.view_grid) {
+        let group = Rect::new(list.x - 4, list.y, grid.right() - list.x + 8, list.h);
+        p.round(group, th::RADIUS, th::PANE);
+        p.stroke_round(group, th::RADIUS, th::BORDER, 1);
+        view_btn(
+            p,
+            tr.view_list,
+            Icon::List,
+            app.hover == Hover::Tool(Tool::ViewList),
+            mode == Mode::Detailed,
+        );
+        view_btn(
+            p,
+            tr.view_grid,
+            Icon::Grid,
+            app.hover == Hover::Tool(Tool::ViewGrid),
+            mode == Mode::Thumbs,
+        );
+    }
     let layout_icon = match app.preset {
         crate::config::LayoutPreset::Single => Icon::Columns,
         crate::config::LayoutPreset::DualH => Icon::SplitH,
@@ -388,17 +607,17 @@ fn draw_toolbar(app: &App, p: &mut Pen) {
         p.icon(
             Icon::Palette,
             r.x + 9,
-            r.y + (r.h - 15) / 2,
-            15,
-            th::TEXT_DIM,
+            r.y + (r.h - 17) / 2,
+            17,
+            if hot { th::ORANGE_TEXT } else { th::TEXT_DIM },
         );
         if r.w > 70 {
             p.text(
                 p.m.type_.small,
                 false,
-                r.x + 30,
+                r.x + 32,
                 p.base(r, p.m.type_.small),
-                "Ctrl+K",
+                "Commands",
                 th::TEXT_DIM,
             );
         }
@@ -431,7 +650,13 @@ fn tool_btn(p: &mut Pen, r: Option<Rect>, icon: Icon, hot: bool, enabled: bool) 
     } else {
         th::TEXT_DIM
     };
-    p.icon(icon, r.x + (r.w - 18) / 2, r.y + (r.h - 18) / 2, 18, col);
+    p.icon(
+        icon,
+        r.x + (r.w - th::ICON) / 2,
+        r.y + (r.h - th::ICON) / 2,
+        th::ICON,
+        col,
+    );
 }
 
 fn view_btn(p: &mut Pen, r: Option<Rect>, icon: Icon, hot: bool, active: bool) {
@@ -441,17 +666,17 @@ fn view_btn(p: &mut Pen, r: Option<Rect>, icon: Icon, hot: bool, active: bool) {
     } else if hot {
         th::HOVER
     } else {
-        th::WINDOW
+        th::PANE
     };
-    p.round(r, th::RADIUS, bg);
+    p.round(r.inset(2), th::RADIUS_SMALL, bg);
     if active {
-        p.stroke_round(r, th::RADIUS, th::ORANGE, 1);
+        p.stroke_round(r.inset(2), th::RADIUS_SMALL, th::ORANGE, 1);
     }
     p.icon(
         icon,
-        r.x + (r.w - 18) / 2,
-        r.y + (r.h - 18) / 2,
-        18,
+        r.x + (r.w - th::ICON) / 2,
+        r.y + (r.h - th::ICON) / 2,
+        th::ICON,
         if active {
             th::ORANGE_TEXT
         } else {
@@ -462,17 +687,17 @@ fn view_btn(p: &mut Pen, r: Option<Rect>, icon: Icon, hot: bool, active: bool) {
 
 fn draw_crumbs(app: &App, p: &mut Pen, crumb: Rect, id: PaneId) {
     p.icon(
-        Icon::Folder,
-        crumb.x + 8,
-        crumb.y + (crumb.h - 17) / 2,
-        17,
-        th::C_DOC,
+        Icon::Home,
+        crumb.x + 10,
+        crumb.y + (crumb.h - 16) / 2,
+        16,
+        th::TEXT_DIM,
     );
     let plan = app.crumb_plan_with(id, crumb, p.f);
     let base = p.base(crumb, p.m.type_.small);
     for (i, r) in plan.items.iter() {
         if *i == usize::MAX {
-            p.round(*r, 4, th::PANE);
+            p.round(*r, th::RADIUS_SMALL, th::WINDOW);
             p.text_center(
                 p.m.type_.small,
                 true,
@@ -486,43 +711,70 @@ fn draw_crumbs(app: &App, p: &mut Pen, crumb: Rect, id: PaneId) {
         let (label, _) = &plan.segs[*i];
         let hot = app.hover == Hover::Crumb(id, *i);
         if hot {
-            p.round(*r, 4, th::HOVER);
+            p.round(*r, th::RADIUS_SMALL, th::HOVER);
         }
         let last = *i + 1 == plan.segs.len();
         let col = if last { th::TEXT } else { th::TEXT_DIM };
-        p.text_fit(p.m.type_.small, last, r.x + 2, base, label, r.w - 4, col);
+        p.text_fit(p.m.type_.small, last, r.x + 4, base, label, r.w - 8, col);
         if !last {
-            let cx = r.right() + 6;
             p.icon(
                 Icon::ChevronRight,
-                cx,
+                r.right() + 4,
                 crumb.y + (crumb.h - 12) / 2,
                 12,
                 th::TEXT_FAINT,
             );
         }
     }
-    // Right-side buttons.
+    // Per-pane view selector, refresh and sort controls.
+    let (list, grid) = app.pane_view_buttons(id, crumb);
     let (refresh, sort) = app.crumb_buttons(id, crumb);
-    if app.hover == Hover::Refresh(id) {
-        p.round(refresh, 4, th::HOVER);
-    }
-    p.icon(
-        Icon::Refresh,
-        refresh.x + (refresh.w - 16) / 2,
-        refresh.y + (refresh.h - 16) / 2,
-        16,
-        th::TEXT_DIM,
-    );
-    if app.hover == Hover::SortLabel(id) {
-        p.round(sort, 4, th::HOVER);
-    }
     if let Some(t) = app.pane(id).map(|p| p.tab()) {
+        for (btn, icon, on, hover) in [
+            (
+                list,
+                Icon::List,
+                t.mode == Mode::Detailed,
+                app.hover == Hover::PaneView(id, false),
+            ),
+            (
+                grid,
+                Icon::Grid,
+                t.mode == Mode::Thumbs,
+                app.hover == Hover::PaneView(id, true),
+            ),
+        ] {
+            if on {
+                p.round(btn, th::RADIUS_SMALL, th::ORANGE_SOFT);
+            } else if hover {
+                p.round(btn, th::RADIUS_SMALL, th::HOVER);
+            }
+            p.icon(
+                icon,
+                btn.x + (btn.w - 16) / 2,
+                btn.y + (btn.h - 16) / 2,
+                16,
+                if on { th::ORANGE_TEXT } else { th::TEXT_DIM },
+            );
+        }
+        if app.hover == Hover::Refresh(id) {
+            p.round(refresh, th::RADIUS_SMALL, th::HOVER);
+        }
+        p.icon(
+            Icon::Refresh,
+            refresh.x + (refresh.w - 16) / 2,
+            refresh.y + (refresh.h - 16) / 2,
+            16,
+            th::TEXT_DIM,
+        );
+        if app.hover == Hover::SortLabel(id) {
+            p.round(sort, th::RADIUS_SMALL, th::HOVER);
+        }
         let label = format!("{} {}", t.sort.label(), if t.desc { "↓" } else { "↑" });
         p.text(
             p.m.type_.small,
             false,
-            sort.x + 4,
+            sort.x + 6,
             p.base(sort, p.m.type_.small),
             &label,
             th::TEXT_DIM,
@@ -551,8 +803,8 @@ fn draw_sidebar(app: &App, p: &mut Pen) {
             p.text(
                 p.m.type_.tiny,
                 true,
-                r.x + 6,
-                r.y + r.h - 4,
+                r.x + 4,
+                r.bottom() - 4,
                 &item.label,
                 th::TEXT_FAINT,
             );
@@ -565,7 +817,7 @@ fn draw_sidebar(app: &App, p: &mut Pen) {
         let hot = app.hover == Hover::Sidebar(i);
         if active {
             p.round(*r, th::RADIUS, th::ORANGE_SOFT);
-            p.fill(r.x - 6, r.y + 4, 3, r.h - 8, th::ORANGE);
+            p.round(Rect::new(r.x, r.y + 5, 3, r.h - 10), 2, th::ORANGE);
         } else if hot {
             p.round(*r, th::RADIUS, th::HOVER);
         }
@@ -576,26 +828,42 @@ fn draw_sidebar(app: &App, p: &mut Pen) {
         } else {
             th::TEXT
         };
-        let icon_col = if active { th::ORANGE_TEXT } else { th::C_DOC };
+        let icon_col = if active {
+            th::ORANGE_TEXT
+        } else if !item.exists {
+            th::TEXT_FAINT
+        } else {
+            th::TEXT_DIM
+        };
         if rail {
             p.icon(
                 item.icon,
-                r.x + (r.w - 18) / 2,
-                r.y + (r.h - 18) / 2,
-                18,
+                r.x + (r.w - 20) / 2,
+                r.y + (r.h - 20) / 2,
+                20,
                 icon_col,
             );
         } else {
-            p.icon(item.icon, r.x + 8, r.y + (r.h - 18) / 2, 18, icon_col);
+            let icon_size = 18;
+            p.icon(
+                item.icon,
+                r.x + 8,
+                r.y + (r.h - icon_size) / 2,
+                icon_size,
+                icon_col,
+            );
             p.text_fit(
                 p.m.type_.body,
                 active,
-                r.x + 32,
+                r.x + 34,
                 p.base(*r, p.m.type_.body),
                 &item.label,
-                r.w - 40,
+                r.w - 42,
                 col,
             );
+            if active {
+                p.circle(r.right() - 14, r.y + r.h / 2, 2, th::ORANGE);
+            }
         }
     }
 }
@@ -608,7 +876,11 @@ fn draw_pane(app: &App, p: &mut Pen, id: PaneId, pr: Rect) {
     let active = id == app.active;
     let is_target = id == app.target && id != app.active;
     p.rect(pr, th::PANE);
-    p.stroke(pr, if active { th::ORANGE } else { th::BORDER }, 1);
+    p.stroke(
+        pr,
+        if active { th::ORANGE } else { th::BORDER },
+        if active { 2 } else { 1 },
+    );
 
     // Tab strip.
     let strip = app.tab_strip_rect(pr);
@@ -619,49 +891,51 @@ fn draw_pane(app: &App, p: &mut Pen, id: PaneId, pr: Rect) {
         let hot = app.hover == Hover::Tab(id, i);
         if is_active {
             p.rect(*r, th::PANE);
-            p.fill(r.x, r.bottom() - 2, r.w, 2, th::ORANGE);
+            p.fill(r.x, r.y, r.w, 2, th::ORANGE);
+            p.vline(r.x, r.y, r.h, th::BORDER);
+            p.vline(r.right() - 1, r.y, r.h, th::BORDER);
         } else if hot {
-            p.round(*r, 4, th::HOVER);
+            p.round(*r, th::RADIUS_SMALL, th::HOVER);
         }
         let col = if is_active { th::TEXT } else { th::TEXT_DIM };
         p.icon(
             Icon::Folder,
-            r.x + 9,
-            r.y + (r.h - 16) / 2,
-            16,
-            if is_active {
-                th::C_IMAGE
-            } else {
-                th::TEXT_FAINT
-            },
+            r.x + 10,
+            r.y + (r.h - 17) / 2,
+            17,
+            if is_active { th::C_DIR } else { th::TEXT_FAINT },
         );
-        let close_w = 22;
+        let close_w = 24;
         p.text_fit(
             p.m.type_.body,
             is_active,
-            r.x + 30,
+            r.x + 34,
             p.base(*r, p.m.type_.body),
             &tab_title(&pane.tabs[i]),
-            r.w - 34 - close_w,
+            r.w - 40 - close_w,
             col,
         );
         let show_close = is_active || app.hover == Hover::Tab(id, i);
         if show_close {
+            let chot = app.hover == Hover::TabClose(id, i);
+            if chot {
+                p.round(Rect::new(close.x, close.y, close.w, close.h), 3, th::HOVER);
+            }
             p.icon(
                 Icon::Close,
                 close.x + 2,
                 close.y + 2,
                 12,
-                if app.hover == Hover::TabClose(id, i) {
-                    th::TEXT
-                } else {
-                    th::TEXT_DIM
-                },
+                if chot { th::TEXT } else { th::TEXT_DIM },
             );
         }
     }
     let hot_plus = app.hover == Hover::NewTab(id);
-    p.round(plus, 4, if hot_plus { th::HOVER } else { th::WINDOW });
+    p.round(
+        plus,
+        th::RADIUS_SMALL,
+        if hot_plus { th::HOVER } else { th::WINDOW },
+    );
     p.icon(
         Icon::Plus,
         plus.x + (plus.w - 14) / 2,
@@ -669,16 +943,31 @@ fn draw_pane(app: &App, p: &mut Pen, id: PaneId, pr: Rect) {
         14,
         if hot_plus { th::TEXT } else { th::TEXT_DIM },
     );
-    if is_target {
-        let chip = Rect::new(pr.right() - 82, strip.y + 8, 74, 20);
-        p.round(chip, 10, th::ORANGE_SOFT);
-        p.text(
+    // Explicit textual pane role in addition to the border colour.
+    let role = if active && is_target {
+        "ACTIVE · TARGET"
+    } else if active {
+        "ACTIVE"
+    } else if is_target {
+        "TARGET →"
+    } else {
+        ""
+    };
+    if !role.is_empty() {
+        let rw = p.width(p.m.type_.tiny, true, role) + 16;
+        let chip = Rect::new(pr.right() - rw - 10, strip.y + (strip.h - 20) / 2, rw, 20);
+        p.round(chip, 10, if active { th::ORANGE } else { th::ORANGE_SOFT });
+        p.text_center(
             p.m.type_.tiny,
             true,
-            chip.x + 9,
+            chip.x + chip.w / 2,
             p.base(chip, p.m.type_.tiny),
-            "→ target",
-            th::ORANGE_TEXT,
+            role,
+            if active {
+                th::SEL_TEXT
+            } else {
+                th::ORANGE_TEXT
+            },
         );
     }
 
@@ -751,78 +1040,73 @@ fn draw_detailed(app: &App, p: &mut Pen, id: PaneId, lr: Rect) {
     let Some(tab) = app.pane(id).map(|p| p.tab()) else {
         return;
     };
+    let cols = app.detail_columns(tab, lr);
     let hdr_h = th::COLHDR_H;
     let hdr = Rect::new(lr.x, lr.y, lr.w, hdr_h);
     p.rect(hdr, th::PANE_ALT);
     p.hline(hdr.x, hdr.bottom() - 1, hdr.w, th::BORDER);
     let sort = tab.sort;
     let arrow = if tab.desc { "↓" } else { "↑" };
-    let name_label = if sort == SortKey::Name {
-        format!("Name {arrow}")
-    } else {
-        "Name".into()
-    };
     let base = p.base(hdr, p.m.type_.small);
+    let label = |name: &str, key: SortKey| -> String {
+        if sort == key {
+            format!("{name} {arrow}")
+        } else {
+            name.to_string()
+        }
+    };
+    let dim = th::TEXT_FAINT;
     p.text(
         p.m.type_.small,
         sort == SortKey::Name,
-        hdr.x + 34,
+        cols[0].x + 38,
         base,
-        &name_label,
+        &label("Name", SortKey::Name),
         if sort == SortKey::Name {
             th::TEXT
         } else {
             th::TEXT_DIM
         },
     );
-    let size_label = if sort == SortKey::Size {
-        format!("Size {arrow}")
-    } else {
-        "Size".into()
-    };
     p.text_right(
         p.m.type_.small,
         sort == SortKey::Size,
-        hdr.right() - 300,
+        cols[1].right() - 14,
         base,
-        &size_label,
+        &label("Size", SortKey::Size),
         if sort == SortKey::Size {
             th::TEXT
         } else {
             th::TEXT_DIM
         },
     );
-    let type_label_s = if sort == SortKey::Mtime {
-        format!("Modified {arrow}")
-    } else {
-        "Modified".into()
-    };
-    let _ = type_label_s;
     p.text(
         p.m.type_.small,
-        false,
-        hdr.right() - 214,
+        sort == SortKey::Type,
+        cols[2].x + 12,
         base,
-        "Type",
-        th::TEXT_DIM,
+        &label("Type", SortKey::Type),
+        if sort == SortKey::Type {
+            th::TEXT
+        } else {
+            th::TEXT_DIM
+        },
     );
-    let m_label = if sort == SortKey::Mtime {
-        format!("Modified {arrow}")
-    } else {
-        "Modified".into()
-    };
     p.text_right(
         p.m.type_.small,
         sort == SortKey::Mtime,
-        hdr.right() - 12,
+        cols[3].right() - 14,
         base,
-        &m_label,
+        &label("Modified", SortKey::Mtime),
         if sort == SortKey::Mtime {
             th::TEXT
         } else {
             th::TEXT_DIM
         },
     );
+    for c in cols.iter().take(3) {
+        p.vline(c.right() - 1, hdr.y + 6, hdr.h - 12, th::BORDER);
+    }
 
     let body = Rect::new(lr.x, lr.y + hdr_h, lr.w, lr.h - hdr_h);
     let pane_active = id == app.active;
@@ -844,22 +1128,24 @@ fn draw_detailed(app: &App, p: &mut Pen, id: PaneId, lr: Rect) {
         let selected = tab.selected.contains(&(e as u32));
         let cursor = item == tab.sel;
         let hovered = app.hover == Hover::Row(tab.key, item);
+        let rr = Rect::new(body.x, y, body.w, row_h);
         if cursor {
             p.rect(
-                Rect::new(body.x, y, body.w, row_h),
+                rr,
                 if pane_active {
                     th::SEL_ROW
                 } else {
                     th::SEL_MUTED
                 },
             );
+            p.fill(body.x, y, 3, row_h, th::ORANGE);
         } else if selected {
-            p.rect(Rect::new(body.x, y, body.w, row_h), th::ORANGE_SOFT);
+            p.rect(rr, th::ORANGE_SOFT);
             p.fill(body.x, y, 2, row_h, th::ORANGE);
         } else if hovered {
-            p.rect(Rect::new(body.x, y, body.w, row_h), th::HOVER);
+            p.rect(rr, th::HOVER);
         } else if row % 2 == 1 {
-            p.rect(Rect::new(body.x, y, body.w, row_h), th::PANE_ALT);
+            p.rect(rr, th::PANE_ALT);
         }
         let sel_fg = if pane_active {
             th::SEL_TEXT
@@ -886,16 +1172,16 @@ fn draw_detailed(app: &App, p: &mut Pen, id: PaneId, lr: Rect) {
             tab.ext(item),
         );
         let icon_col = if cursor && selected { sel_fg } else { icon_col };
-        let ib = y + (row_h - 17) / 2;
-        p.icon(icon, body.x + 9, ib, 17, icon_col);
-        let base = y + (row_h as f32 + p.m.type_.body * 0.72) as i32 / 2;
+        let ib = y + (row_h - 18) / 2;
+        p.icon(icon, body.x + 10, ib, 18, icon_col);
+        let base = p.base(rr, p.m.type_.body);
         p.text_fit(
             p.m.type_.body,
             cursor,
-            body.x + 34,
+            cols[0].x + 38,
             base,
             &tab.display_name(item),
-            app.detail_name_w(tab, lr) - 42,
+            cols[0].w - 48,
             fg,
         );
         let is_dir = tab.is_dir(item);
@@ -910,7 +1196,7 @@ fn draw_detailed(app: &App, p: &mut Pen, id: PaneId, lr: Rect) {
         p.text_right(
             p.m.type_.small,
             false,
-            body.right() - 300,
+            cols[1].right() - 14,
             base,
             &size_s,
             dim,
@@ -919,10 +1205,10 @@ fn draw_detailed(app: &App, p: &mut Pen, id: PaneId, lr: Rect) {
         p.text_fit(
             p.m.type_.small,
             false,
-            body.right() - 214,
+            cols[2].x + 12,
             base,
             &tl,
-            96,
+            cols[2].w - 20,
             dim,
         );
         let date = if m.loaded {
@@ -930,8 +1216,16 @@ fn draw_detailed(app: &App, p: &mut Pen, id: PaneId, lr: Rect) {
         } else {
             "…".into()
         };
-        p.text_right(p.m.type_.small, false, body.right() - 12, base, &date, dim);
+        p.text_right(
+            p.m.type_.small,
+            false,
+            cols[3].right() - 14,
+            base,
+            &date,
+            dim,
+        );
     }
+    let _ = dim;
 }
 
 fn draw_grid(app: &App, p: &mut Pen, id: PaneId, lr: Rect) {
@@ -939,7 +1233,7 @@ fn draw_grid(app: &App, p: &mut Pen, id: PaneId, lr: Rect) {
         return;
     };
     let (cols, cell_w, cell_h) = app.cell_metrics(tab, lr);
-    let img_h = p.m.thumb.image_h();
+    let img_h = tab.thumb.image_h();
     let first = (tab.scroll / cell_h.max(1) as i64).max(0) as i32;
     let rows = (lr.h / cell_h.max(1)) + 2;
     p.rect(lr, th::PANE);
@@ -956,13 +1250,13 @@ fn draw_grid(app: &App, p: &mut Pen, id: PaneId, lr: Rect) {
             let e = tab.entry(item) as usize;
             let m = tab.meta.get(e).copied().unwrap_or_default();
             let x = lr.x + col as i32 * cell_w;
-            let cell = Rect::new(x + 3, y + 2, cell_w - 6, cell_h - 4);
+            let cell = Rect::new(x + 4, y + 4, cell_w - 8, cell_h - 8);
             let pane_active = id == app.active;
             let cursor = item == tab.sel;
             let selected = tab.selected.contains(&(e as u32));
             let hovered = app.hover == Hover::Cell(tab.key, item);
             if cursor {
-                p.round(cell, th::RADIUS, th::ORANGE_SOFT);
+                p.round(cell, th::RADIUS, th::SEL_ROW);
                 p.stroke_round(
                     cell,
                     th::RADIUS,
@@ -975,11 +1269,14 @@ fn draw_grid(app: &App, p: &mut Pen, id: PaneId, lr: Rect) {
                 );
             } else if selected {
                 p.round(cell, th::RADIUS, th::ORANGE_SOFT);
+                p.stroke_round(cell, th::RADIUS, th::ORANGE, 1);
             } else if hovered {
                 p.round(cell, th::RADIUS, th::HOVER);
+                p.stroke_round(cell, th::RADIUS, th::BORDER_STRONG, 1);
             }
-            let img = Rect::new(cell.x + 5, cell.y + 5, cell.w - 10, img_h);
-            p.round(img, 4, th::WINDOW);
+            let img = Rect::new(cell.x + 6, cell.y + 6, cell.w - 12, img_h);
+            p.round(img, th::RADIUS_SMALL, th::WINDOW);
+            p.stroke_round(img, th::RADIUS_SMALL, th::BORDER, 1);
             let is_dir = tab.is_dir(item);
             let is_link = tab.dtype(item) == millscale_io::DT_LNK;
             let thumb = if is_link { None } else { tab.thumb_px(e) };
@@ -1024,17 +1321,17 @@ fn draw_grid(app: &App, p: &mut Pen, id: PaneId, lr: Rect) {
                     if is_dir {
                         p.icon(
                             Icon::Folder,
-                            img.x + (img.w - 52) / 2,
-                            img.y + (img.h - 52) / 2,
-                            52,
+                            img.x + (img.w - 54) / 2,
+                            img.y + (img.h - 54) / 2,
+                            54,
                             th::C_DIR,
                         );
                     } else if kind.is_none() {
                         p.icon(
                             Icon::File,
-                            img.x + (img.w - 44) / 2,
-                            img.y + (img.h - 44) / 2,
-                            44,
+                            img.x + (img.w - 42) / 2,
+                            img.y + (img.h - 42) / 2,
+                            42,
                             th::TEXT_FAINT,
                         );
                     } else {
@@ -1046,52 +1343,41 @@ fn draw_grid(app: &App, p: &mut Pen, id: PaneId, lr: Rect) {
                         p.icon(
                             icon,
                             img.x + (img.w - 34) / 2,
-                            img.y + (img.h - 34) / 2 - 8,
+                            img.y + (img.h - 34) / 2 - 10,
                             34,
                             ic_col,
                         );
-                        if !label.is_empty() && label != "Unsupported" && label != "Unavailable" {
-                            p.text_center(
-                                p.m.type_.tiny,
-                                false,
-                                img.x + img.w / 2,
-                                img.y + img.h / 2 + 26,
-                                label,
-                                col,
-                            );
-                        } else {
-                            p.text_center(
-                                p.m.type_.tiny,
-                                true,
-                                img.x + img.w / 2,
-                                img.y + img.h / 2 + 26,
-                                label,
-                                col,
-                            );
-                        }
+                        p.text_center(
+                            p.m.type_.tiny,
+                            label != "Decoding…",
+                            img.x + img.w / 2,
+                            img.y + img.h / 2 + 28,
+                            label,
+                            col,
+                        );
                     }
                 }
             }
-            // Duration badge.
+            // Duration badge, bottom-right so it does not cover the caption.
             let dur = tab.duration_ms.get(e).copied().unwrap_or(0);
-            if dur > 0 {
+            if dur > 0 && thumb.is_some() {
                 let label = fmt_duration(dur);
-                let tw = p.width(p.m.type_.tiny, true, &label) + 24;
-                let bad = Rect::new(img.x + 6, img.bottom() - 22, tw, 17);
-                p.round(bad, 4, th::WINDOW);
-                p.icon(Icon::Video, bad.x + 4, bad.y + 3, 11, th::TEXT);
+                let tw = p.width(p.m.type_.tiny, true, &label) + 22;
+                let bad = Rect::new(img.right() - tw - 6, img.bottom() - 21, tw, 16);
+                p.round(bad, 3, th::WINDOW);
+                p.icon(Icon::Video, bad.x + 5, bad.y + 3, 10, th::TEXT);
                 p.text(
                     p.m.type_.tiny,
                     true,
                     bad.x + 18,
-                    bad.y + 13,
+                    bad.y + 12,
                     &label,
                     th::TEXT,
                 );
             }
-            let name_base = cell.y + img_h + 20;
+            let name_base = cell.y + img_h + 22;
             let fg = if cursor {
-                th::TEXT
+                th::SEL_TEXT
             } else if is_link {
                 th::C_LINK
             } else if is_dir {
@@ -1108,54 +1394,45 @@ fn draw_grid(app: &App, p: &mut Pen, id: PaneId, lr: Rect) {
                 cell.w - 12,
                 fg,
             );
-            if m.loaded && !m.err && !is_dir {
-                p.text_fit(
-                    p.m.type_.tiny,
-                    false,
-                    cell.x + 6,
-                    name_base + 16,
-                    &fmt_size(m.size),
-                    cell.w - 12,
-                    th::TEXT_DIM,
-                );
+            let meta_base = name_base + 16;
+            let meta = if let Some(r) = tab.reason.get(e).copied().filter(|&r| r != 0) {
+                app.reason_text(r).to_string()
+            } else if m.loaded && !m.err && !is_dir {
+                if kind == Some(1) {
+                    let dims = tab.src_dims.get(e).copied().unwrap_or((0, 0));
+                    if dims.0 > 0 {
+                        format!("{} · {}×{}", fmt_size(m.size), dims.0, dims.1)
+                    } else {
+                        fmt_size(m.size)
+                    }
+                } else {
+                    fmt_size(m.size)
+                }
             } else if is_dir {
-                p.text(
-                    p.m.type_.tiny,
-                    false,
-                    cell.x + 6,
-                    name_base + 16,
-                    "folder",
-                    th::TEXT_FAINT,
-                );
-            }
+                "Folder".into()
+            } else {
+                "…".into()
+            };
+            p.text_fit(
+                p.m.type_.tiny,
+                false,
+                cell.x + 6,
+                meta_base,
+                &meta,
+                cell.w - 12,
+                if cursor { th::SEL_TEXT } else { th::TEXT_FAINT },
+            );
         }
     }
 }
 
 fn draw_scrollbar(app: &App, p: &mut Pen, id: PaneId, lr: Rect) {
-    let Some(tab) = app.pane(id).map(|p| p.tab()) else {
+    let Some((track, thumb)) = app.scrollbar_parts(id, lr) else {
         return;
     };
-    let content_rows = app.total_rows(tab, lr);
-    let (_, _, row_h) = app.cell_metrics(tab, lr);
-    let content = content_rows as i64 * row_h as i64;
-    if content <= lr.h as i64 {
-        return;
-    }
-    let track_h = lr.h - 4;
-    let thumb_h = ((lr.h as i64 * lr.h as i64) / content).clamp(24, lr.h as i64) as i32;
-    let maxs = app.max_scroll(tab, lr).max(1);
-    let pos = ((track_h - thumb_h) as i64 * tab.scroll / maxs) as i32;
-    p.round(
-        Rect::new(lr.right() - 7, lr.y + 2, 5, track_h),
-        2,
-        th::PANE_ALT,
-    );
-    p.round(
-        Rect::new(lr.right() - 7, lr.y + 2 + pos, 5, thumb_h),
-        2,
-        th::BORDER_STRONG,
-    );
+    let hot = app.hover == Hover::Scrollbar(id);
+    p.round(track, 6, th::ELEVATED);
+    p.round(thumb, 6, if hot { th::ORANGE } else { th::TEXT_FAINT });
 }
 
 fn draw_pane_footer(app: &App, p: &mut Pen, id: PaneId, pr: Rect) {
@@ -1172,48 +1449,79 @@ fn draw_pane_footer(app: &App, p: &mut Pen, id: PaneId, pr: Rect) {
     }
     if !tab.selected.is_empty() {
         let n = tab.selected.len();
-        if n == 1 {
-            left.push_str(&format!(
-                " · 1 selected ({})",
-                fmt_size(tab.selected_bytes())
-            ));
-        } else {
-            left.push_str(&format!(
-                " · {n} selected ({})",
-                fmt_size(tab.selected_bytes())
-            ));
+        left.push_str(&format!(" · {} selected", n));
+        let bytes = tab.selected_bytes();
+        if bytes > 0 {
+            left.push_str(&format!(" ({})", fmt_size(bytes)));
         }
     }
+    if tab.scanning {
+        left.push_str(" · scanning…");
+    }
+    let right_w = if tab.mode == Mode::Thumbs {
+        196
+    } else {
+        let sort = format!(
+            "sort: {} {}",
+            tab.sort.label(),
+            if tab.desc { "↓" } else { "↑" }
+        );
+        let sw = p.width(p.m.type_.tiny, false, &sort);
+        p.text(
+            p.m.type_.tiny,
+            false,
+            f.right() - 8 - sw,
+            base,
+            &sort,
+            th::TEXT_FAINT,
+        );
+        sw + 24
+    };
     p.text_fit(
         p.m.type_.small,
         false,
-        f.x + 10,
+        f.x + 12,
         base,
         &left,
-        f.w - 120,
+        f.w - right_w - 24,
         th::TEXT_DIM,
     );
-    if tab.scanning {
-        p.text_right(
-            p.m.type_.small,
-            false,
-            f.right() - 10,
+    if tab.mode == Mode::Thumbs {
+        let track = app.thumb_slider_rect(id);
+        let label = tab.thumb.short();
+        let lw = p.width(p.m.type_.tiny, true, label);
+        p.text(
+            p.m.type_.tiny,
+            true,
+            track.right() + 8,
             base,
-            "scanning…",
-            th::TEXT_FAINT,
+            label,
+            if app.hover == Hover::ThumbSlider(id) {
+                th::ORANGE_TEXT
+            } else {
+                th::TEXT_DIM
+            },
         );
-    } else if tab.mode == Mode::Thumbs {
-        let zoom = format!("{} thumbnails", p.m.thumb.label());
-        p.text_right(
-            p.m.type_.small,
-            false,
-            f.right() - 10,
-            base,
-            &zoom,
-            th::TEXT_FAINT,
-        );
+        let _ = lw;
+        p.round(track, 8, th::PANE);
+        p.stroke_round(track, 8, th::BORDER, 1);
+        for i in 0..4 {
+            let x = track.x + 8 + (track.w - 16) * i / 3;
+            p.circle(
+                x,
+                track.y + track.h / 2,
+                if i == tab.thumb.as_u8() as i32 { 3 } else { 2 },
+                if i == tab.thumb.as_u8() as i32 {
+                    th::ORANGE
+                } else {
+                    th::TEXT_FAINT
+                },
+            );
+        }
+        let kx = track.x + 8 + (track.w - 16) * tab.thumb.as_u8() as i32 / 3;
+        p.circle(kx, track.y + track.h / 2, 6, th::TEXT);
+        let _ = pr;
     }
-    let _ = pr;
 }
 
 // ---------------------------------------------------------------- status / fkeys
@@ -1224,6 +1532,60 @@ fn draw_status(app: &App, p: &mut Pen) {
     p.rect(r, th::WINDOW);
     p.hline(r.x, r.y, r.w, th::BORDER);
     let base = p.base(r, p.m.type_.small);
+    let target = app
+        .pane(app.target)
+        .map(|p| tab_title(p.tab()))
+        .unwrap_or_default();
+    let tchip = if app.target != app.active {
+        format!("→ {target}")
+    } else {
+        format!("{target} (target)")
+    };
+    let tpack_w = p.width(p.m.type_.small, false, &tchip) + 20;
+    let diag = if app.content.queue_len() > 0 {
+        format!("working · {} queued", app.content.queue_len())
+    } else {
+        "idle".to_string()
+    };
+    let dw = p.width(p.m.type_.small, false, &diag) + 26;
+    let dr = Rect::new(r.right() - dw - 8, r.y + 3, dw, r.h - 6);
+    let tchip_r = Rect::new(dr.x - tpack_w - 12, r.y + 3, tpack_w, r.h - 6);
+    p.round(
+        tchip_r,
+        10,
+        if app.target != app.active {
+            th::ORANGE_SOFT
+        } else {
+            th::PANE
+        },
+    );
+    p.text_center(
+        p.m.type_.tiny,
+        app.target != app.active,
+        tchip_r.x + tchip_r.w / 2,
+        p.base(tchip_r, p.m.type_.tiny),
+        &tchip,
+        if app.target != app.active {
+            th::ORANGE_TEXT
+        } else {
+            th::TEXT_FAINT
+        },
+    );
+    if app.hover == Hover::Diagnostics {
+        p.round(dr, 10, th::HOVER);
+    }
+    p.circle(
+        dr.x + 12,
+        r.y + r.h / 2,
+        3,
+        if app.content.queue_len() > 0 {
+            th::ORANGE
+        } else {
+            th::OK
+        },
+    );
+    p.text(p.m.type_.small, false, dr.x + 20, base, &diag, th::TEXT_DIM);
+
     if let Some((text, err)) = app.status_text() {
         p.text_fit(
             p.m.type_.small,
@@ -1231,7 +1593,7 @@ fn draw_status(app: &App, p: &mut Pen) {
             r.x + 12,
             base,
             &text,
-            r.w - 420,
+            tchip_r.x - r.x - 30,
             if err { th::ERR } else { th::TEXT },
         );
     } else if let Some(tab) = app.active_tab() {
@@ -1244,6 +1606,8 @@ fn draw_status(app: &App, p: &mut Pen) {
                 kind,
                 tab.cwd.display()
             )
+        } else if let Some(err) = &tab.err {
+            err.clone()
         } else {
             tab.cwd.display().to_string()
         };
@@ -1253,35 +1617,14 @@ fn draw_status(app: &App, p: &mut Pen) {
             r.x + 12,
             base,
             &info,
-            r.w - 460,
-            th::TEXT_DIM,
+            tchip_r.x - r.x - 30,
+            if tab.err.is_some() {
+                th::ERR
+            } else {
+                th::TEXT_DIM
+            },
         );
     }
-    let target = app
-        .pane(app.target)
-        .map(|p| tab_title(p.tab()))
-        .unwrap_or_default();
-    let tchip = if app.target != app.active {
-        format!("target: {target}")
-    } else {
-        format!("target: {target} (single pane)")
-    };
-    let tpack_w = p.width(p.m.type_.small, false, &tchip);
-    p.text(
-        p.m.type_.small,
-        false,
-        r.right() - tpack_w - 130,
-        base,
-        &tchip,
-        th::TEXT_FAINT,
-    );
-    let diag = format!("diagnostics  {}", app.content.queue_len());
-    let dw = p.width(p.m.type_.small, false, &diag) + 18;
-    let dr = Rect::new(r.right() - dw - 10, r.y + 3, dw, r.h - 6);
-    if app.hover == Hover::Diagnostics {
-        p.round(dr, 4, th::HOVER);
-    }
-    p.text(p.m.type_.small, false, dr.x + 9, base, &diag, th::TEXT_DIM);
 }
 
 fn draw_fkeys(app: &App, p: &mut Pen) {
@@ -1289,13 +1632,7 @@ fn draw_fkeys(app: &App, p: &mut Pen) {
     let r = c.fkeys;
     p.rect(r, th::WINDOW);
     p.hline(r.x, r.y, r.w, th::BORDER);
-    let n = if r.w >= 1220 { 10usize } else { 8 };
-    let gap = 6;
-    let bw = (r.w - 16 - gap * (n as i32 - 1)) / n as i32;
-    for i in 0..n {
-        let x = r.x + 8 + i as i32 * (bw + gap);
-        let br = Rect::new(x, r.y + 6, bw, r.h - 12);
-        let num = i as u8 + 1;
+    for (br, num) in app.fkey_rects() {
         let Some(cmd) = commands::by_fkey(num) else {
             continue;
         };
@@ -1320,7 +1657,7 @@ fn draw_fkeys(app: &App, p: &mut Pen) {
         let icon = command_icon(cmd);
         p.icon(
             icon,
-            br.x + 10,
+            br.x + 12,
             br.y + (br.h - 18) / 2,
             18,
             if disabled {
@@ -1334,7 +1671,7 @@ fn draw_fkeys(app: &App, p: &mut Pen) {
         p.text(
             p.m.type_.small,
             true,
-            br.x + 36,
+            br.x + 38,
             p.base(br, p.m.type_.small),
             &key,
             if disabled {
@@ -1347,10 +1684,10 @@ fn draw_fkeys(app: &App, p: &mut Pen) {
         p.text_fit(
             p.m.type_.small,
             false,
-            br.x + 36 + key_w + 7,
+            br.x + 38 + key_w + 8,
             p.base(br, p.m.type_.small),
             meta.label,
-            br.w - 60,
+            br.w - 56 - key_w,
             label_col,
         );
     }
@@ -1399,7 +1736,7 @@ fn command_icon(cmd: commands::Cmd) -> Icon {
 // ---------------------------------------------------------------- dialogs
 
 fn scrim(p: &mut Pen, w: i32, h: i32) {
-    p.blend(0, 0, w, h, 0x000000, 150);
+    p.blend(0, 0, w, h, th::SCRIM, 150);
 }
 
 fn dialog_head(app: &App, p: &mut Pen, r: Rect, icon: Icon, title: &str) {
@@ -1428,10 +1765,10 @@ fn draw_palette(app: &App, p: &mut Pen) {
     let w = app.x.w as i32;
     let h = app.x.h as i32;
     scrim(p, w, h);
-    let r = app.dialog_rect(0.42, 0.62);
+    let r = app.palette_rect();
     dialog_head(app, p, r, Icon::Palette, "Command palette");
     p.text_right(
-        p.m.type_.small,
+        p.m.type_.tiny,
         false,
         r.right() - 52,
         r.y + 31,
@@ -1439,14 +1776,14 @@ fn draw_palette(app: &App, p: &mut Pen) {
         th::TEXT_FAINT,
     );
     // Query field.
-    let q = Rect::new(r.x + 16, r.y + 58, r.w - 32, 36);
-    p.round(q, th::RADIUS, th::PANE);
+    let q = Rect::new(r.x + 16, r.y + 60, r.w - 32, 40);
+    p.round(q, th::RADIUS, th::WINDOW);
     p.stroke_round(q, th::RADIUS, th::ORANGE, 1);
     p.icon(
         Icon::Search,
-        q.x + 10,
-        q.y + (q.h - 16) / 2,
-        16,
+        q.x + 12,
+        q.y + (q.h - 18) / 2,
+        18,
         th::TEXT_DIM,
     );
     let base = p.base(q, p.m.type_.body);
@@ -1459,24 +1796,24 @@ fn draw_palette(app: &App, p: &mut Pen) {
         p.text(
             p.m.type_.body,
             false,
-            q.x + 34,
+            q.x + 40,
             base,
-            "Type a command or setting…",
+            "Type a command, action or setting…",
             th::TEXT_FAINT,
         );
     } else {
-        p.text(p.m.type_.body, false, q.x + 34, base, text, th::TEXT);
+        p.text(p.m.type_.body, false, q.x + 40, base, text, th::TEXT);
     }
     if let Some(e) = &app.edit {
         let caret = q.x
-            + 34
+            + 40
             + p.width(
                 p.m.type_.body,
                 false,
                 &e.text[..char_index(&e.text, e.cursor)],
             )
             + 1;
-        p.fill(caret, q.y + 7, 1, q.h - 14, th::FOCUS);
+        p.fill(caret, q.y + 8, 1, q.h - 16, th::FOCUS);
     }
     // Rows.
     let rows = app.palette_row_rects(r);
@@ -1490,131 +1827,245 @@ fn draw_palette(app: &App, p: &mut Pen) {
         let sel = idx == app.palette.sel;
         let hot = app.hover == Hover::PaletteRow(vis);
         if sel {
-            p.round(*rr, 5, th::ORANGE);
+            p.round(*rr, th::RADIUS, th::ORANGE_SOFT);
+            p.round(Rect::new(rr.x, rr.y + 4, 3, rr.h - 8), 2, th::ORANGE);
         } else if hot {
-            p.round(*rr, 5, th::HOVER);
+            p.round(*rr, th::RADIUS, th::HOVER);
         }
-        let fg = if sel { th::SEL_TEXT } else { th::TEXT };
-        let dim = if sel { th::SEL_TEXT } else { th::TEXT_DIM };
+        let fg = th::TEXT;
+        let dim = th::TEXT_DIM;
+        let disabled = app.command_reason(cmd.id);
+        let icon_bg = if sel { th::ORANGE_SOFT } else { th::PANE };
+        p.round(
+            Rect::new(rr.x + 12, rr.y + 13, 30, 30),
+            th::RADIUS_SMALL,
+            icon_bg,
+        );
         p.icon(
             command_icon(cmd.id),
-            rr.x + 12,
-            rr.y + 14,
+            rr.x + 18,
+            rr.y + 19,
             18,
-            if sel { th::SEL_TEXT } else { th::TEXT_DIM },
+            if disabled.is_some() {
+                th::TEXT_FAINT
+            } else if sel {
+                th::ORANGE_TEXT
+            } else {
+                th::TEXT_DIM
+            },
         );
-        p.text(p.m.type_.body, true, rr.x + 42, rr.y + 22, cmd.label, fg);
-        let reason = app.command_reason(cmd.id);
-        let desc = match reason {
-            Some(r) => format!("{} — {r}", cmd.desc),
+        p.text_fit(
+            p.m.type_.body,
+            true,
+            rr.x + 52,
+            rr.y + 26,
+            cmd.label,
+            rr.w - 260,
+            if disabled.is_some() { th::TEXT_DIM } else { fg },
+        );
+        let desc = match disabled {
+            Some(reason) => format!("{} — {}", cmd.desc, reason),
             None => cmd.desc.to_string(),
         };
         p.text_fit(
             p.m.type_.tiny,
             false,
-            rr.x + 42,
-            rr.y + 39,
+            rr.x + 52,
+            rr.y + 44,
             &desc,
-            rr.w - 150,
-            dim,
+            rr.w - 200,
+            if disabled.is_some() {
+                th::TEXT_FAINT
+            } else {
+                dim
+            },
         );
         if !cmd.shortcut.is_empty() {
             let label = cmd.shortcut;
-            let cw = p.width(p.m.type_.tiny, false, label) + 12;
-            let chip = Rect::new(rr.right() - cw - 10, rr.y + 16, cw, 18);
-            p.round(chip, 3, if sel { th::SEL_TEXT } else { th::PANE });
+            let cw = p.width(p.m.type_.tiny, false, label) + 14;
+            let chip = Rect::new(rr.right() - cw - 12, rr.y + 10, cw, 20);
+            p.round(chip, 3, th::PANE);
+            p.stroke_round(chip, 3, th::BORDER, 1);
             p.text(
                 p.m.type_.tiny,
                 false,
-                chip.x + 6,
-                chip.y + 13,
+                chip.x + 7,
+                chip.y + 14,
                 label,
-                if sel { th::ORANGE_TEXT } else { th::TEXT_DIM },
+                th::TEXT_DIM,
             );
         }
+        // Enabled state is textual, not colour-only.
+        let state = if disabled.is_some() {
+            "disabled"
+        } else {
+            "ready"
+        };
+        p.text_right(
+            p.m.type_.tiny,
+            false,
+            rr.right() - 12,
+            rr.y + 46,
+            state,
+            if disabled.is_some() {
+                th::WARN
+            } else {
+                th::TEXT_FAINT
+            },
+        );
     }
     if app.palette.matches.is_empty() {
+        p.icon(
+            Icon::Search,
+            r.x + r.w / 2 - 20,
+            r.y + 160,
+            40,
+            th::TEXT_FAINT,
+        );
         p.text_center(
             p.m.type_.body,
             false,
             r.x + r.w / 2,
-            r.y + 140,
+            r.y + 226,
             "No matching commands",
             th::TEXT_DIM,
         );
+        p.text_center(
+            p.m.type_.tiny,
+            false,
+            r.x + r.w / 2,
+            r.y + 246,
+            "Try a verb, a format or a setting name",
+            th::TEXT_FAINT,
+        );
+    } else {
+        // Scrollable results indicator.
+        let visible = rows.len().max(1);
+        let total = app.palette.matches.len();
+        if total > visible {
+            let track = Rect::new(r.right() - 12, r.y + 112, 4, r.h - 148);
+            p.round(track, 2, th::PANE);
+            let th = (track.h as i64 * visible as i64 / total as i64).max(24) as i32;
+            let maxs = (total - visible).max(1);
+            let pos = ((track.h - th) as i64 * app.palette.scroll as i64 / maxs as i64) as i32;
+            p.round(
+                Rect::new(track.x, track.y + pos, 4, th),
+                2,
+                th::BORDER_STRONG,
+            );
+        }
     }
+    p.hline(r.x, r.bottom() - 32, r.w, th::BORDER);
+    p.text(
+        p.m.type_.tiny,
+        false,
+        r.x + 16,
+        r.bottom() - 14,
+        &format!(
+            "{} matching · {} total",
+            app.palette.matches.len(),
+            commands::COMMANDS.len()
+        ),
+        th::TEXT_FAINT,
+    );
+    p.text_right(
+        p.m.type_.tiny,
+        false,
+        r.right() - 16,
+        r.bottom() - 14,
+        "↑↓ navigate · Enter run · Esc close",
+        th::TEXT_FAINT,
+    );
 }
 
 fn draw_settings(app: &App, p: &mut Pen) {
     let w = app.x.w as i32;
     let h = app.x.h as i32;
     scrim(p, w, h);
-    let r = app.dialog_rect(0.62, 0.72);
+    let r = app.settings_rect();
     dialog_head(app, p, r, Icon::Settings, "Settings");
+    p.text(
+        p.m.type_.tiny,
+        false,
+        r.x + 160,
+        r.y + 31,
+        "Preferences",
+        th::TEXT_FAINT,
+    );
     p.text_right(
         p.m.type_.tiny,
         false,
-        r.right() - 70,
+        r.right() - 56,
         r.y + 31,
         "saved automatically",
         th::TEXT_FAINT,
     );
     let (cats, rows, body) = app.settings_geometry(r);
-    p.rect(Rect::new(r.x + 1, r.y + 49, 212, r.h - 50), th::PANE);
-    p.vline(r.x + 213, r.y + 49, r.h - 50, th::BORDER);
+    p.rect(Rect::new(r.x + 1, r.y + 56, 196, r.h - 57), th::PANE);
+    p.vline(r.x + 197, r.y + 56, r.h - 57, th::BORDER);
     let cats_list = settings_categories();
     for (i, cr) in cats.iter().enumerate() {
         let active = i == app.settings_ui.cat;
         let label = cats_list[i];
         if active {
-            p.round(*cr, 4, th::ORANGE_SOFT);
-            p.fill(cr.x - 6, cr.y + 6, 3, cr.h - 12, th::ORANGE);
-        } else if app.hover == Hover::SettingsRow(i) {
-            p.round(*cr, 4, th::HOVER);
+            p.round(*cr, th::RADIUS, th::ORANGE_SOFT);
+            p.round(Rect::new(cr.x, cr.y + 6, 3, cr.h - 12), 2, th::ORANGE);
+        } else if app.hover == Hover::SettingsCat(i) {
+            p.round(*cr, th::RADIUS, th::HOVER);
         }
         p.text_fit(
             p.m.type_.body,
             active,
-            cr.x + 8,
+            cr.x + 12,
             p.base(*cr, p.m.type_.body),
             label,
-            cr.w - 16,
+            cr.w - 24,
             if active { th::ORANGE_TEXT } else { th::TEXT },
         );
     }
+    // Category heading and explanation.
     p.text(
-        p.m.type_.tiny,
+        p.m.type_.dialog,
         true,
         body.x,
-        r.y + 68,
-        "SETTINGS",
-        th::TEXT_FAINT,
+        body.y + 24,
+        cats_list[app.settings_ui.cat.min(cats_list.len() - 1)],
+        th::TEXT,
+    );
+    p.text_fit(
+        p.m.type_.small,
+        false,
+        body.x,
+        body.y + 46,
+        settings_category_desc(app.settings_ui.cat),
+        body.w,
+        th::TEXT_DIM,
     );
     let items = settings_rows(app.settings_ui.cat);
     for (i, rr) in rows.iter().enumerate() {
         let item = &items[i];
         let focused = i == app.settings_ui.focus;
         if app.hover == Hover::SettingsRow(i) {
-            p.round(*rr, 5, th::HOVER);
+            p.round(*rr, th::RADIUS, th::ELEVATED);
         }
         if focused {
-            p.stroke_round(*rr, 5, th::FOCUS, 1);
+            p.stroke_round(*rr, th::RADIUS, th::FOCUS, 1);
         }
         p.text(
             p.m.type_.body,
             true,
-            rr.x + 12,
-            rr.y + 21,
+            rr.x + 14,
+            rr.y + 24,
             item.label,
             th::TEXT,
         );
         p.text_fit(
             p.m.type_.tiny,
             false,
-            rr.x + 12,
-            rr.y + 39,
+            rr.x + 14,
+            rr.y + 44,
             item.desc,
-            rr.w - 200,
+            rr.w - 260,
             th::TEXT_DIM,
         );
         let value = app.setting_value(item.key);
@@ -1627,21 +2078,54 @@ fn draw_settings(app: &App, p: &mut Pen) {
                 | SettingKey::Videos
                 | SettingKey::Diagnostics
         );
+        let is_action = matches!(item.key, SettingKey::KeyboardHelp | SettingKey::ResetLayout);
         if is_toggle {
             let on = value == "On";
-            let tr = Rect::new(rr.right() - 62, rr.y + 14, 42, 22);
-            p.round(tr, 11, if on { th::ORANGE } else { th::BORDER_STRONG });
-            let knob_x = if on { tr.right() - 19 } else { tr.x + 3 };
+            let tr = Rect::new(rr.right() - 76, rr.y + 18, 48, 24);
+            p.round(tr, 12, if on { th::ORANGE } else { th::BORDER_STRONG });
+            let knob_x = if on { tr.right() - 21 } else { tr.x + 3 };
             p.circle(
-                knob_x + 8,
-                tr.y + 11,
-                8,
+                knob_x + 9,
+                tr.y + 12,
+                9,
                 if on { th::TEXT } else { th::TEXT_DIM },
             );
+            p.text_right(
+                p.m.type_.tiny,
+                false,
+                tr.x - 10,
+                p.base(*rr, p.m.type_.tiny),
+                if on { "On" } else { "Off" },
+                if on { th::TEXT } else { th::TEXT_FAINT },
+            );
+        } else if is_action {
+            let br = Rect::new(rr.right() - 124, rr.y + 15, 108, 30);
+            let hot = app.hover == Hover::SettingsRow(i);
+            p.round(br, th::RADIUS_SMALL, if hot { th::HOVER } else { th::PANE });
+            p.stroke_round(br, th::RADIUS_SMALL, th::BORDER, 1);
+            p.text_center(
+                p.m.type_.small,
+                false,
+                br.x + br.w / 2,
+                p.base(br, p.m.type_.small),
+                if item.key == SettingKey::KeyboardHelp {
+                    "Open reference"
+                } else {
+                    "Reset split"
+                },
+                th::TEXT,
+            );
         } else {
-            let chip = Rect::new(rr.right() - 172, rr.y + 13, 122, 24);
-            p.round(chip, 4, th::PANE);
-            p.stroke_round(chip, 4, th::BORDER, 1);
+            let chip = Rect::new(rr.right() - 192, rr.y + 15, 176, 30);
+            p.round(chip, th::RADIUS_SMALL, th::PANE);
+            p.stroke_round(chip, th::RADIUS_SMALL, th::BORDER, 1);
+            p.icon(
+                Icon::ChevronRight,
+                chip.x + 8,
+                chip.y + (chip.h - 12) / 2,
+                12,
+                th::TEXT_FAINT,
+            );
             p.text_center(
                 p.m.type_.small,
                 false,
@@ -1652,20 +2136,279 @@ fn draw_settings(app: &App, p: &mut Pen) {
             );
             p.icon(
                 Icon::ChevronDown,
-                chip.right() + 4,
-                chip.y + 7,
-                10,
+                chip.right() - 20,
+                chip.y + (chip.h - 12) / 2,
+                12,
                 th::TEXT_FAINT,
             );
         }
     }
-    // Footer with live cache usage.
-    p.hline(r.x, r.bottom() - 44, r.w, th::BORDER);
+    // Contextual live previews/read-only information, never dead controls.
+    let below = rows.last().map(|r| r.bottom() + 16).unwrap_or(body.y + 76);
+    match app.settings_ui.cat {
+        1 => {
+            let card = Rect::new(body.x, below, body.w, 116);
+            p.round(card, th::RADIUS, th::PANE);
+            p.stroke_round(card, th::RADIUS, th::BORDER, 1);
+            p.text(
+                p.m.type_.tiny,
+                true,
+                card.x + 16,
+                card.y + 22,
+                "LIVE PREVIEW",
+                th::TEXT_FAINT,
+            );
+            p.text(
+                p.m.type_.body,
+                true,
+                card.x + 16,
+                card.y + 48,
+                "The quick brown fox jumps over the lazy dog",
+                th::TEXT,
+            );
+            p.text(
+                p.m.type_.small,
+                false,
+                card.x + 16,
+                card.y + 68,
+                "Secondary metadata · 12 logical pixels",
+                th::TEXT_DIM,
+            );
+            let swatches = [
+                (th::WINDOW, "Window"),
+                (th::PANE, "Surface"),
+                (th::ELEVATED, "Raised"),
+                (th::SEL_ROW, "Selected"),
+                (th::ORANGE, "Accent"),
+            ];
+            let mut x = card.x + 16;
+            for (c, label) in swatches {
+                p.round(Rect::new(x, card.y + 82, 24, 18), 3, c);
+                p.stroke_round(Rect::new(x, card.y + 82, 24, 18), 3, th::BORDER, 1);
+                p.text(
+                    p.m.type_.tiny,
+                    false,
+                    x + 30,
+                    card.y + 96,
+                    label,
+                    th::TEXT_FAINT,
+                );
+                x += p.width(p.m.type_.tiny, false, label) + 62;
+            }
+        }
+        4 => {
+            let card = Rect::new(body.x, below, body.w, 96);
+            p.round(card, th::RADIUS, th::PANE);
+            p.stroke_round(card, th::RADIUS, th::BORDER, 1);
+            p.text(
+                p.m.type_.tiny,
+                true,
+                card.x + 16,
+                card.y + 22,
+                "CURRENTLY IMPLEMENTED",
+                th::TEXT_FAINT,
+            );
+            p.text_fit(
+                p.m.type_.small,
+                false,
+                card.x + 16,
+                card.y + 48,
+                "Images: JPEG, PNG, WebP, GIF, BMP, TIFF. Video: MP4/H.264, ASF/WMV2.",
+                card.w - 32,
+                th::TEXT,
+            );
+            p.text_fit(
+                p.m.type_.tiny,
+                false,
+                card.x + 16,
+                card.y + 72,
+                "Unsupported codecs are reported inline; they are never rendered as partial frames.",
+                card.w - 32,
+                th::TEXT_DIM,
+            );
+        }
+        5 => {
+            let card = Rect::new(body.x, below, body.w, 140);
+            p.round(card, th::RADIUS, th::PANE);
+            p.stroke_round(card, th::RADIUS, th::BORDER, 1);
+            p.text(
+                p.m.type_.tiny,
+                true,
+                card.x + 16,
+                card.y + 22,
+                "LIVE — MEASURED",
+                th::TEXT_FAINT,
+            );
+            let lines = [
+                format!(
+                    "thumbnail cache   {} entries · {:.0}/{:.0} MiB",
+                    app.cache_snap.entries,
+                    app.cache_snap.bytes as f64 / 1048576.0,
+                    app.cache_snap.budget as f64 / 1048576.0
+                ),
+                format!(
+                    "decoder workers   {} isolated processes (applies after restart)",
+                    app.cfg.workers
+                ),
+                format!(
+                    "content queue     {} pending · {} stale",
+                    app.content.queue_len(),
+                    app.content_snap.dropped_stale
+                ),
+                format!(
+                    "process memory    app {:.1} MiB · workers {:.1} MiB · aggregate {:.1} MiB",
+                    app.tel.rss_kb as f64 / 1024.0,
+                    app.tel.worker_rss_kb.saturating_sub(app.tel.rss_kb) as f64 / 1024.0,
+                    app.tel.worker_rss_kb as f64 / 1024.0
+                ),
+                format!(
+                    "worker faults     crashes {} · timeouts {} · restarts {}",
+                    app.tel.worker_crashes, app.tel.worker_timeouts, app.tel.worker_restarts
+                ),
+            ];
+            let mut y = card.y + 44;
+            for line in lines {
+                p.text_fit(
+                    p.m.type_.small,
+                    false,
+                    card.x + 16,
+                    y,
+                    &line,
+                    card.w - 32,
+                    th::TEXT_DIM,
+                );
+                y += 22;
+            }
+        }
+        0 | 2 => {
+            let card = Rect::new(body.x, below, body.w, 122);
+            p.round(card, th::RADIUS, th::PANE);
+            p.stroke_round(card, th::RADIUS, th::BORDER, 1);
+            if app.settings_ui.cat == 0 {
+                p.text(
+                    p.m.type_.tiny,
+                    true,
+                    card.x + 16,
+                    card.y + 22,
+                    "READ-ONLY BUILD",
+                    th::ORANGE_TEXT,
+                );
+                p.text_fit(
+                    p.m.type_.small,
+                    false,
+                    card.x + 16,
+                    card.y + 48,
+                    "Navigation, selection and previews are enabled. Rename, copy, move, delete, trash",
+                    card.w - 32,
+                    th::TEXT,
+                );
+                p.text_fit(
+                    p.m.type_.small,
+                    false,
+                    card.x + 16,
+                    card.y + 68,
+                    "and permission changes stay disabled until the M3 safety milestone.",
+                    card.w - 32,
+                    th::TEXT,
+                );
+                p.text(
+                    p.m.type_.tiny,
+                    false,
+                    card.x + 16,
+                    card.y + 100,
+                    "Millscale 0.0.1 · pure Rust · no FFmpeg runtime · no external thumbnailer",
+                    th::TEXT_FAINT,
+                );
+            } else {
+                p.text(
+                    p.m.type_.tiny,
+                    true,
+                    card.x + 16,
+                    card.y + 22,
+                    "WORKSPACE MODEL",
+                    th::TEXT_FAINT,
+                );
+                p.text_fit(
+                    p.m.type_.small,
+                    false,
+                    card.x + 16,
+                    card.y + 48,
+                    "One global content scheduler shares queue, memory and worker limits across all",
+                    card.w - 32,
+                    th::TEXT,
+                );
+                p.text_fit(
+                    p.m.type_.small,
+                    false,
+                    card.x + 16,
+                    card.y + 68,
+                    "visible panes. Hidden tabs submit no thumbnail work. Dividers drag; layouts 1–4.",
+                    card.w - 32,
+                    th::TEXT,
+                );
+                p.text(
+                    p.m.type_.tiny,
+                    false,
+                    card.x + 16,
+                    card.y + 100,
+                    "Default layout changes apply to new sessions; the current workspace is saved on exit.",
+                    th::TEXT_FAINT,
+                );
+            }
+        }
+        3 => {
+            // Compact shortcut reference, generated from the same registry as
+            // the keyboard and palette. Read-only until rebinding ships.
+            let card = Rect::new(body.x, below, body.w, body.bottom() - below - 8);
+            p.round(card, th::RADIUS, th::PANE);
+            p.stroke_round(card, th::RADIUS, th::BORDER, 1);
+            let col_w = (card.w - 48) / 2;
+            let half = commands::COMMANDS.len().div_ceil(2);
+            for (i, c) in commands::COMMANDS.iter().enumerate() {
+                let col = i / half;
+                let row = i % half;
+                let x = card.x + 16 + col as i32 * (col_w + 16);
+                let y = card.y + 20 + row as i32 * 20;
+                if y > card.bottom() - 16 {
+                    continue;
+                }
+                let disabled = app.command_reason(c.id).is_some();
+                p.text_fit(
+                    p.m.type_.tiny,
+                    false,
+                    x,
+                    y,
+                    c.label,
+                    col_w - 90,
+                    if disabled {
+                        th::TEXT_FAINT
+                    } else {
+                        th::TEXT_DIM
+                    },
+                );
+                if !c.shortcut.is_empty() {
+                    p.text_right(
+                        p.m.type_.tiny,
+                        false,
+                        x + col_w - 4,
+                        y,
+                        c.shortcut,
+                        th::TEXT_FAINT,
+                    );
+                }
+            }
+        }
+        _ => {}
+    }
+
+    // Footer with live cache usage and a real close action.
+    p.hline(r.x, r.bottom() - 48, r.w, th::BORDER);
     let cache = format!(
-        "thumbnail cache {:.0}/{:.0} MiB · {} entries",
+        "thumbnail cache {:.0}/{:.0} MiB · {} entries · hit {:.0}%",
         app.cache_snap.bytes as f64 / 1048576.0,
         app.cache_snap.budget as f64 / 1048576.0,
-        app.cache_snap.entries
+        app.cache_snap.entries,
+        app.tel.thumb_hit_rate * 100.0
     );
     p.text(
         p.m.type_.tiny,
@@ -1675,9 +2418,13 @@ fn draw_settings(app: &App, p: &mut Pen) {
         &cache,
         th::TEXT_FAINT,
     );
-    let close = Rect::new(r.right() - 108, r.bottom() - 36, 92, 26);
+    let close = Rect::new(r.right() - 108, r.bottom() - 39, 92, 28);
     let hot = app.hover == Hover::CloseDialog;
-    p.round(close, 4, if hot { th::ORANGE_HOVER } else { th::ORANGE });
+    p.round(
+        close,
+        th::RADIUS_SMALL,
+        if hot { th::ORANGE_HOVER } else { th::ORANGE },
+    );
     p.text_center(
         p.m.type_.small,
         true,
@@ -1708,26 +2455,35 @@ fn draw_quick(app: &App, p: &mut Pen) {
     let name = tab.display_name(pos);
     let kind = if q.viewer { "Viewer" } else { "Quick Look" };
     dialog_head(app, p, r, Icon::Eye, kind);
+    let title_w = p.width(p.m.type_.dialog, true, kind);
     p.text_fit(
         p.m.type_.small,
         false,
-        r.x + 150,
+        r.x + 46 + title_w + 24,
         r.y + 31,
         &name,
-        r.w - 220,
+        r.w - 160 - title_w,
         th::TEXT_DIM,
     );
+    p.text_right(
+        p.m.type_.small,
+        false,
+        r.right() - 52,
+        r.y + 31,
+        &format!("{} of {}", pos + 1, tab.len()),
+        th::TEXT_FAINT,
+    );
 
-    let footer = Rect::new(r.x + 16, r.bottom() - 54, r.w - 32, 38);
-    let body = Rect::new(r.x + 16, r.y + 62, r.w - 32, footer.y - r.y - 74);
+    let footer = Rect::new(r.x + 16, r.bottom() - 52, r.w - 32, 36);
+    let body = Rect::new(r.x + 16, r.y + 56, r.w - 32, footer.y - r.y - 68);
     let split = if q.viewer {
         body.w
     } else {
-        (body.w * 6 / 10).max(240)
+        (body.w * 68 / 100).max(280)
     };
     let img_area = Rect::new(body.x, body.y, split, body.h);
-    p.round(img_area, 4, th::WINDOW);
-    p.stroke_round(img_area, 4, th::BORDER, 1);
+    p.round(img_area, th::RADIUS, th::WINDOW);
+    p.stroke_round(img_area, th::RADIUS, th::BORDER, 1);
 
     let is_media = media_kind(&tab.ext(pos).to_ascii_lowercase());
     let e = q.entry as usize;
@@ -1760,7 +2516,11 @@ fn draw_quick(app: &App, p: &mut Pen) {
         let dh = (*th as f64 * scale).round().max(1.0) as i32;
         let bx = img_area.x + (img_area.w - dw) / 2;
         let by = img_area.y + (img_area.h - dh) / 2;
-        p.blit(bx, by, px, *tw, *th);
+        if dw < *tw as i32 || dh < *th as i32 {
+            p.blit_scaled(bx, by, dw, dh, px, *tw, *th);
+        } else {
+            p.blit(bx, by, px, *tw, *th);
+        }
     } else {
         match q.text.as_ref() {
             Some(Err(e)) => {
@@ -1795,17 +2555,17 @@ fn draw_quick(app: &App, p: &mut Pen) {
                 );
             }
             Some(Ok((text, _))) => {
-                let line_h = 17;
+                let line_h = 18;
                 let max_lines = ((img_area.h - 20) / line_h).max(1) as usize;
                 let mut y = img_area.y + 16;
                 for line in text.lines().take(max_lines) {
                     p.text_fit(
                         p.m.type_.small,
                         false,
-                        img_area.x + 12,
+                        img_area.x + 14,
                         y,
                         line.replace('\t', "    ").as_str(),
-                        img_area.w - 24,
+                        img_area.w - 28,
                         th::TEXT,
                     );
                     y += line_h;
@@ -1824,23 +2584,19 @@ fn draw_quick(app: &App, p: &mut Pen) {
         }
     }
 
-    // Metadata column (or overlay strip for the full viewer).
-    let meta_base_x = if q.viewer {
-        body.x
-    } else {
-        img_area.right() + 20
-    };
+    // Metadata column. The full viewer keeps the whole body for the preview.
     if !q.viewer {
+        let meta_base_x = img_area.right() + 16;
         let meta = Rect::new(meta_base_x, body.y, body.right() - meta_base_x, body.h);
-        p.round(meta, 4, th::PANE);
-        p.stroke_round(meta, 4, th::BORDER, 1);
+        p.round(meta, th::RADIUS, th::PANE);
+        p.stroke_round(meta, th::RADIUS, th::BORDER, 1);
         let m = tab.meta.get(e).copied().unwrap_or_default();
         let (icon, _) = ic::kind_icon(
             tab.is_dir(pos),
             tab.dtype(pos) == millscale_io::DT_LNK,
             tab.ext(pos),
         );
-        p.icon(icon, meta.x + 16, meta.y + 16, 26, th::TEXT_DIM);
+        p.icon(icon, meta.x + 16, meta.y + 16, 26, th::C_DOC);
         p.text_fit(
             p.m.type_.title,
             true,
@@ -1850,12 +2606,12 @@ fn draw_quick(app: &App, p: &mut Pen) {
             meta.w - 70,
             th::TEXT,
         );
-        let mut y = meta.y + 70;
+        let mut y = meta.y + 72;
         let dims = tab.src_dims.get(e).copied().unwrap_or((0, 0));
-        let rows: Vec<(String, String)> = vec![
-            ("Type".into(), type_label(tab.dtype(pos), tab.ext(pos))),
+        let mut rows: Vec<(&str, String)> = vec![
+            ("Type", type_label(tab.dtype(pos), tab.ext(pos))),
             (
-                "Size".into(),
+                "Size",
                 if m.loaded {
                     fmt_size(m.size)
                 } else {
@@ -1863,7 +2619,7 @@ fn draw_quick(app: &App, p: &mut Pen) {
                 },
             ),
             (
-                "Resolution".into(),
+                "Dimensions",
                 if dims.0 > 0 {
                     format!("{} × {}", dims.0, dims.1)
                 } else {
@@ -1871,7 +2627,7 @@ fn draw_quick(app: &App, p: &mut Pen) {
                 },
             ),
             (
-                "Modified".into(),
+                "Modified",
                 if m.loaded {
                     fmt_time(m.mtime)
                 } else {
@@ -1879,7 +2635,22 @@ fn draw_quick(app: &App, p: &mut Pen) {
                 },
             ),
         ];
+        if tab.kind.get(e).copied() == Some(1) {
+            let dur = tab.duration_ms.get(e).copied().unwrap_or(0);
+            rows.push(("Duration", fmt_duration(dur)));
+            rows.push((
+                "Frame",
+                format!("representative still ({}%)", app.cfg.frame_pct),
+            ));
+            let codec = tab.codec.get(e).cloned().unwrap_or_default();
+            if !codec.is_empty() {
+                rows.push(("Codec", codec));
+            }
+        }
         for (k, v) in &rows {
+            if y > meta.bottom() - 90 {
+                break;
+            }
             p.text(p.m.type_.tiny, false, meta.x + 16, y, k, th::TEXT_FAINT);
             p.text_fit(
                 p.m.type_.small,
@@ -1890,73 +2661,15 @@ fn draw_quick(app: &App, p: &mut Pen) {
                 meta.w - 120,
                 th::TEXT,
             );
-            y += 24;
+            y += 25;
         }
-        if tab.kind.get(e).copied() == Some(1) {
-            let dur = tab.duration_ms.get(e).copied().unwrap_or(0);
-            p.text(
-                p.m.type_.tiny,
-                false,
-                meta.x + 16,
-                y,
-                "Duration",
-                th::TEXT_FAINT,
-            );
-            p.text(
-                p.m.type_.small,
-                false,
-                meta.x + 104,
-                y,
-                &fmt_duration(dur),
-                th::TEXT,
-            );
-            y += 24;
-            p.text(
-                p.m.type_.tiny,
-                false,
-                meta.x + 16,
-                y,
-                "Frame",
-                th::TEXT_FAINT,
-            );
-            p.text(
-                p.m.type_.small,
-                false,
-                meta.x + 104,
-                y,
-                &format!("representative still ({}%)", app.cfg.frame_pct),
-                th::TEXT_DIM,
-            );
-            y += 24;
-            let codec = tab.codec.get(e).cloned().unwrap_or_default();
-            if !codec.is_empty() {
-                p.text(
-                    p.m.type_.tiny,
-                    false,
-                    meta.x + 16,
-                    y,
-                    "Codec",
-                    th::TEXT_FAINT,
-                );
-                p.text_fit(
-                    p.m.type_.small,
-                    false,
-                    meta.x + 104,
-                    y,
-                    &codec,
-                    meta.w - 120,
-                    th::TEXT,
-                );
-            }
-        }
-        // Path.
         let path = tab.path(pos);
-        let pr = Rect::new(meta.x + 12, meta.bottom() - 66, meta.w - 24, 46);
+        let pr = Rect::new(meta.x + 12, meta.bottom() - 64, meta.w - 24, 44);
         p.text(
             p.m.type_.tiny,
             false,
             pr.x,
-            pr.y - 4,
+            pr.y - 6,
             "Path",
             th::TEXT_FAINT,
         );
@@ -1965,7 +2678,7 @@ fn draw_quick(app: &App, p: &mut Pen) {
             p.m.type_.small,
             false,
             pr.x + 8,
-            pr.y + 20,
+            pr.y + 22,
             &path.display().to_string(),
             pr.w - 16,
             th::TEXT_DIM,
@@ -1975,19 +2688,18 @@ fn draw_quick(app: &App, p: &mut Pen) {
                 p.m.type_.tiny,
                 false,
                 meta.x + 12,
-                meta.bottom() - 8,
+                meta.bottom() - 10,
                 &format!("No preview: {}", app.reason_text(r)),
                 meta.w - 24,
                 th::WARN,
             );
         } else if is_media.is_some() && thumb.is_none() {
-            p.text_fit(
+            p.text(
                 p.m.type_.tiny,
                 false,
                 meta.x + 12,
-                meta.bottom() - 8,
+                meta.bottom() - 10,
                 "Native decoder · no external thumbnailer",
-                meta.w - 24,
                 th::TEXT_FAINT,
             );
         }
@@ -2008,7 +2720,7 @@ fn draw_quick(app: &App, p: &mut Pen) {
         let hot = app.hover == Hover::QuickButton(i as u8);
         p.round(
             br,
-            4,
+            th::RADIUS,
             if primary {
                 if hot { th::ORANGE_HOVER } else { th::ORANGE }
             } else if hot {
@@ -2018,7 +2730,7 @@ fn draw_quick(app: &App, p: &mut Pen) {
             },
         );
         if !primary {
-            p.stroke_round(br, 4, th::BORDER, 1);
+            p.stroke_round(br, th::RADIUS, th::BORDER, 1);
         }
         let col = if primary { th::SEL_TEXT } else { th::TEXT };
         p.icon(*icon, br.x + 16, br.y + (br.h - 16) / 2, 16, col);
@@ -2037,7 +2749,7 @@ fn draw_props(app: &App, p: &mut Pen) {
     let w = app.x.w as i32;
     let h = app.x.h as i32;
     scrim(p, w, h);
-    let r = app.dialog_rect(0.4, 0.52);
+    let r = app.props_rect();
     dialog_head(app, p, r, Icon::Info, "Properties");
     let Some(ps) = app.props else { return };
     let Some(tab) = app.tab_by_key(ps.tab_key) else {
@@ -2068,15 +2780,15 @@ fn draw_props(app: &App, p: &mut Pen) {
         let scale = (thumb_r.w as f64 / *tw as f64)
             .min(thumb_r.h as f64 / *th as f64)
             .min(1.0);
-        let dw = (*tw as f64 * scale) as i32;
-        let dh = (*th as f64 * scale) as i32;
-        p.blit(
-            thumb_r.x + (thumb_r.w - dw) / 2,
-            thumb_r.y + (thumb_r.h - dh) / 2,
-            px,
-            *tw,
-            *th,
-        );
+        let dw = (*tw as f64 * scale).round().max(1.0) as i32;
+        let dh = (*th as f64 * scale).round().max(1.0) as i32;
+        let bx = thumb_r.x + (thumb_r.w - dw) / 2;
+        let by = thumb_r.y + (thumb_r.h - dh) / 2;
+        if dw < *tw as i32 || dh < *th as i32 {
+            p.blit_scaled(bx, by, dw, dh, px, *tw, *th);
+        } else {
+            p.blit(bx, by, px, *tw, *th);
+        }
     } else {
         let (icon, col) = ic::kind_icon(
             tab.is_dir(pos),
@@ -2145,6 +2857,23 @@ fn draw_props(app: &App, p: &mut Pen) {
             } else {
                 "file".into()
             },
+        ),
+        (
+            "Duration",
+            if tab.kind.get(e).copied() == Some(1) {
+                let d = tab.duration_ms.get(e).copied().unwrap_or(0);
+                if d > 0 { fmt_duration(d) } else { "…".into() }
+            } else {
+                "—".into()
+            },
+        ),
+        (
+            "Codec",
+            tab.codec
+                .get(e)
+                .cloned()
+                .filter(|c| !c.is_empty())
+                .unwrap_or_else(|| "—".into()),
         ),
         (
             "Mode",
@@ -2247,24 +2976,35 @@ fn draw_props_generic(p: &mut Pen, r: Rect, path: &std::path::Path, meta: Option
 fn draw_menu(app: &App, p: &mut Pen) {
     let r = app.menu_rect();
     p.blend(0, 0, app.x.w as i32, app.x.h as i32, 0, 20);
-    p.round(r, 6, th::ELEVATED);
-    p.stroke_round(r, 6, th::BORDER_STRONG, 1);
+    p.round(r, th::RADIUS, th::ELEVATED);
+    p.stroke_round(r, th::RADIUS, th::BORDER_STRONG, 1);
     let rows = app.menu_rows(r);
     let entries = app.menu_entries();
     for (i, rr) in rows.iter().enumerate() {
         let (cmd, label) = entries[i];
         let hot = i == app.menu.sel || app.hover == Hover::MenuRow(i);
         if hot {
-            p.round(*rr, 4, th::HOVER);
+            p.round(*rr, th::RADIUS_SMALL, th::ORANGE_SOFT);
         }
         let disabled = app.command_reason(cmd).is_some();
+        p.icon(
+            command_icon(cmd),
+            rr.x + 10,
+            rr.y + (rr.h - 16) / 2,
+            16,
+            if disabled {
+                th::TEXT_FAINT
+            } else {
+                th::TEXT_DIM
+            },
+        );
         p.text_fit(
             p.m.type_.body,
             false,
-            rr.x + 12,
+            rr.x + 36,
             p.base(*rr, p.m.type_.body),
             label,
-            rr.w - 60,
+            rr.w - 100,
             if disabled { th::TEXT_FAINT } else { th::TEXT },
         );
         if let Some(sc) =
@@ -2280,13 +3020,23 @@ fn draw_menu(app: &App, p: &mut Pen) {
             );
         }
     }
+    if app.menu.context {
+        p.text(
+            p.m.type_.tiny,
+            false,
+            r.x + 12,
+            r.bottom() - 7,
+            "Esc closes · disabled commands show a reason on click",
+            th::TEXT_FAINT,
+        );
+    }
 }
 
 fn draw_help(app: &App, p: &mut Pen) {
     let w = app.x.w as i32;
     let h = app.x.h as i32;
     scrim(p, w, h);
-    let r = app.dialog_rect(0.5, 0.7);
+    let r = app.help_rect();
     dialog_head(app, p, r, Icon::Help, "Keyboard & mouse");
     let mut y = r.y + 74;
     let col_w = (r.w - 48) / 2;
@@ -2335,7 +3085,7 @@ fn draw_diagnostics(app: &App, p: &mut Pen) {
     let w = app.x.w as i32;
     let h = app.x.h as i32;
     scrim(p, w, h);
-    let r = app.dialog_rect(0.42, 0.5);
+    let r = app.diagnostics_rect();
     dialog_head(app, p, r, Icon::Info, "Diagnostics — measured");
     let t = &app.tel;
     let lines = [
@@ -2376,10 +3126,15 @@ fn draw_diagnostics(app: &App, p: &mut Pen) {
                 .unwrap_or_else(|| "-".into())
         ),
         format!(
-            "memory          rss {:.1} MB   peak {:.1} MB   cpu {:.1}%",
+            "memory          app {:.1} MiB + workers {:.1} MiB = aggregate {:.1} MiB   cpu {:.1}%",
             t.rss_kb as f64 / 1024.0,
-            t.rss_peak_kb as f64 / 1024.0,
+            t.worker_rss_kb.saturating_sub(t.rss_kb) as f64 / 1024.0,
+            t.worker_rss_kb as f64 / 1024.0,
             t.cpu_pct
+        ),
+        format!(
+            "workers         crashes {}   timeouts {}   restarts {}   spawn-fail {}",
+            t.worker_crashes, t.worker_timeouts, t.worker_restarts, t.worker_spawn_failures
         ),
         format!(
             "content         queued {}   decoded {}   failed {}   stale {}",

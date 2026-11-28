@@ -10,6 +10,7 @@
 
 pub mod consts;
 pub mod fs;
+pub mod process;
 pub mod stat;
 pub mod timer;
 

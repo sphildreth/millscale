@@ -12,7 +12,8 @@ pub fn fit(w: u32, h: u32, tw: u32, th: u32) -> (u32, u32) {
     if w == 0 || h == 0 {
         return (1, 1);
     }
-    let s = (tw as f64 / w as f64).min(th as f64 / h as f64);
+    // Never upscale: a 320x180 still in a large preview stays 320x180.
+    let s = (tw as f64 / w as f64).min(th as f64 / h as f64).min(1.0);
     (
         ((w as f64 * s).round() as u32).max(1).min(tw.max(1)),
         ((h as f64 * s).round() as u32).max(1).min(th.max(1)),

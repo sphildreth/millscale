@@ -329,9 +329,9 @@ pub const COMMANDS: &[Command] = &[
     Command {
         id: Cmd::CopyPath,
         label: "Copy path",
-        desc: "Copy the selected path (clipboard unavailable in this build)",
+        desc: "Copy the selected path to the X11 clipboard",
         category: "File",
-        shortcut: "",
+        shortcut: "Ctrl+Shift+C",
         fkey: None,
     },
     Command {

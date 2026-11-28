@@ -194,7 +194,15 @@ impl Decoder {
                 Wvc1Decoder::new(info.width, info.height, &info.extra_data)
                     .map_err(|e| MediaError::Decode(e.to_string()))?,
             )),
-            "WMV1" | "WMV2" | "" => Decoder::Wmv12(Box::new(Wmv2Decoder::new(
+            // WMV1 is an H.263-style codec with its own VLC tables. Running it
+            // through the WMV2 decoder produces plausible-looking but corrupt
+            // pictures, so it is refused explicitly rather than published.
+            "WMV1" => {
+                return Err(MediaError::Unsupported(
+                    "WMV1 requires a dedicated decoder and is not supported".into(),
+                ));
+            }
+            "WMV2" | "" => Decoder::Wmv12(Box::new(Wmv2Decoder::new(
                 info.width,
                 info.height,
                 &info.extra_data,
@@ -473,6 +481,7 @@ fn decode_keyframe_inner(path: &std::path::Path, pct: u32) -> Result<(DecodedYuv
         cb: frame.cb,
         cr: frame.cr,
         pts_ms: pts as u64,
+        duration_ms: duration.min(u32::MAX as u64) as u32,
         keyframe: true,
     };
     ph.read_bytes = crate::metrics::physical_read_bytes().saturating_sub(io0);
@@ -527,6 +536,7 @@ pub fn decode_keyframe_sequential(
                         cb: fr.frame.cb,
                         cr: fr.frame.cr,
                         pts_ms: fr.pts_ms as u64,
+                        duration_ms: dur.min(u32::MAX as u64) as u32,
                         keyframe: true,
                     };
                     return Ok((yuv, fourcc, ph));

@@ -82,6 +82,9 @@ pub struct Telemetry {
     pub frames: u64,
     pub rss_kb: u64,
     pub rss_peak_kb: u64,
+    /// Aggregate RSS of the application plus its decoder worker processes.
+    pub worker_rss_kb: u64,
+    pub worker_peak_kb: u64,
     pub cpu_pct: f64,
     /// Mean CPU utilisation over the whole run, in percent of one core.
     start_cpu: (u64, u64),
@@ -110,6 +113,10 @@ pub struct Telemetry {
     pub c_refused: u64,
     pub c_bytes_read: u64,
     pub c_decode_us: u64,
+    pub worker_crashes: u64,
+    pub worker_restarts: u64,
+    pub worker_timeouts: u64,
+    pub worker_spawn_failures: u64,
     pub cache_entries: usize,
     pub cache_bytes: usize,
     pub cache_hits: u64,
@@ -164,6 +171,8 @@ impl Telemetry {
             frames: 0,
             rss_kb: proc_rss_kb(),
             rss_peak_kb: proc_rss_kb(),
+            worker_rss_kb: 0,
+            worker_peak_kb: 0,
             cpu_pct: 0.0,
             start_cpu: (u, s),
             last_cpu: (u, s),
@@ -189,6 +198,10 @@ impl Telemetry {
             c_refused: 0,
             c_bytes_read: 0,
             c_decode_us: 0,
+            worker_crashes: 0,
+            worker_restarts: 0,
+            worker_timeouts: 0,
+            worker_spawn_failures: 0,
             cache_entries: 0,
             cache_bytes: 0,
             cache_hits: 0,
@@ -204,6 +217,9 @@ impl Telemetry {
         let rss = proc_rss_kb();
         self.rss_kb = rss;
         self.rss_peak_kb = self.rss_peak_kb.max(rss);
+        let workers = millscale_content::worker::aggregate_rss_bytes() as u64 / 1024;
+        self.worker_rss_kb = workers;
+        self.worker_peak_kb = self.worker_peak_kb.max(workers);
 
         let (u, s) = proc_stat_cpu();
         let now = Instant::now();
@@ -242,6 +258,10 @@ impl Telemetry {
         self.c_refused = s.refused_queue;
         self.c_bytes_read = s.bytes_read;
         self.c_decode_us = s.decode_us;
+        self.worker_crashes = s.worker_crashes;
+        self.worker_restarts = s.worker_restarts;
+        self.worker_timeouts = s.worker_timeouts;
+        self.worker_spawn_failures = s.worker_spawn_failures;
         self.cache_entries = c.entries;
         self.cache_bytes = c.bytes;
         self.cache_hits = c.hits;
@@ -299,6 +319,15 @@ impl Telemetry {
         s.push_str(&format!("  \"scroll_frame_avg_ms\": {scroll_avg:.4},\n"));
         s.push_str(&format!("  \"rss_kb\": {},\n", self.rss_kb));
         s.push_str(&format!("  \"rss_peak_kb\": {},\n", self.rss_peak_kb));
+        s.push_str(&format!("  \"worker_rss_kb\": {},\n", self.worker_rss_kb));
+        s.push_str(&format!("  \"worker_peak_kb\": {},\n", self.worker_peak_kb));
+        s.push_str(&format!(
+            "  \"worker_crashes\": {}, \"worker_restarts\": {}, \"worker_timeouts\": {}, \"worker_spawn_failures\": {},\n",
+            self.worker_crashes,
+            self.worker_restarts,
+            self.worker_timeouts,
+            self.worker_spawn_failures
+        ));
         let (eu, es) = proc_stat_cpu();
         let spent =
             (eu.saturating_sub(self.start_cpu.0) + es.saturating_sub(self.start_cpu.1)) as f64;

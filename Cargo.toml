@@ -2,7 +2,7 @@
 # does the obvious thing with no arguments and no `-p` flag.
 [package]
 name = "millscale"
-description = "Dual-pane file manager performance PoC (X11, pure Rust)."
+description = "Millscale — pure-Rust, multi-pane file manager with a native thumbnail engine (X11)."
 version = "0.0.1"
 edition = "2024"
 license = "MIT"
@@ -17,6 +17,10 @@ name = "millscale"
 path = "crates/millscale-gui/src/main.rs"
 
 [[bin]]
+name = "decoder-worker"
+path = "crates/millscale-content/src/bin/decoder-worker.rs"
+
+[[bin]]
 name = "thumbbench"
 path = "crates/millscale-content/src/bin/thumbbench.rs"
 
@@ -27,7 +31,7 @@ millscale-index = { path = "crates/millscale-index" }
 millscale-media = { path = "crates/millscale-media" }
 x11rb = { version = "0.14", default-features = false, features = ["allow-unsafe-code"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "bmp", "tiff", "webp"] }
-jpeg-decoder = "0.3"
+jpeg-decoder = { version = "0.3", default-features = false }
 fast_image_resize = "5"
 fontdue = "0.9"
 

@@ -88,7 +88,7 @@ impl From<std::io::Error> for DecodeError {
 }
 
 /// Fast filter for grid thumbnails, better filter for previews.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Quality {
     Thumb,
     Preview,
@@ -150,7 +150,8 @@ pub fn fit_in(w: u32, h: u32, tw: u32, th: u32) -> (u32, u32) {
     }
     let sx = tw as f64 / w as f64;
     let sy = th as f64 / h as f64;
-    let s = sx.min(sy);
+    // Preview and gallery images are never upscaled beyond their native size.
+    let s = sx.min(sy).min(1.0);
     let nw = ((w as f64 * s).round() as u32).max(1).min(tw.max(1));
     let nh = ((h as f64 * s).round() as u32).max(1).min(th.max(1));
     (nw, nh)

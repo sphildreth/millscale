@@ -107,6 +107,10 @@ fn mb(kb: u64) -> String {
 }
 
 fn main() {
+    if std::env::args().any(|a| a == "--decoder-worker") {
+        millscale_content::worker::run_worker_stdio();
+    }
+
     let args = parse();
     let files = list_images(&args.dir);
     if files.is_empty() {
@@ -219,6 +223,8 @@ fn run_viewports(
                 path: p.clone(),
                 src_size: *size,
                 src_mtime: *mtime,
+                src_dev: 0,
+                src_ino: 0,
                 tw: CELL.0,
                 th: CELL.1,
                 quality: Quality::Thumb,
@@ -382,6 +388,8 @@ fn faults(args: &Args, files: &[(PathBuf, u64, i64)], cache: &Arc<DiskCache>) {
                 path: p.clone(),
                 src_size: *s,
                 src_mtime: *m,
+                src_dev: 0,
+                src_ino: 0,
                 tw: CELL.0,
                 th: CELL.1,
                 quality: Quality::Thumb,
@@ -476,6 +484,8 @@ fn faults(args: &Args, files: &[(PathBuf, u64, i64)], cache: &Arc<DiskCache>) {
             path: p.clone(),
             src_size: np,
             src_mtime: nm,
+            src_dev: 0,
+            src_ino: 0,
             tw: CELL.0,
             th: CELL.1,
             quality: Quality::Thumb,
@@ -537,6 +547,8 @@ fn faults(args: &Args, files: &[(PathBuf, u64, i64)], cache: &Arc<DiskCache>) {
             path: p.clone(),
             src_size: std::fs::metadata(p).map(|m| m.len()).unwrap_or(0),
             src_mtime: 0,
+            src_dev: 0,
+            src_ino: 0,
             tw: CELL.0,
             th: CELL.1,
             quality: Quality::Thumb,
@@ -550,6 +562,8 @@ fn faults(args: &Args, files: &[(PathBuf, u64, i64)], cache: &Arc<DiskCache>) {
         path: huge.clone(),
         src_size: std::fs::metadata(&huge).map(|m| m.len()).unwrap_or(0),
         src_mtime: 0,
+        src_dev: 0,
+        src_ino: 0,
         tw: CELL.0,
         th: CELL.1,
         quality: Quality::Thumb,
@@ -587,6 +601,8 @@ fn faults(args: &Args, files: &[(PathBuf, u64, i64)], cache: &Arc<DiskCache>) {
             path: p.clone(),
             src_size: sz,
             src_mtime: 0,
+            src_dev: 0,
+            src_ino: 0,
             tw: CELL.0,
             th: CELL.1,
             quality: Quality::Thumb,
@@ -619,6 +635,8 @@ fn faults(args: &Args, files: &[(PathBuf, u64, i64)], cache: &Arc<DiskCache>) {
                 path: p.clone(),
                 src_size: *s,
                 src_mtime: *m,
+                src_dev: 0,
+                src_ino: 0,
                 tw: CELL.0,
                 th: CELL.1,
                 quality: Quality::Thumb,
@@ -641,6 +659,8 @@ fn faults(args: &Args, files: &[(PathBuf, u64, i64)], cache: &Arc<DiskCache>) {
             path: p.clone(),
             src_size: *s,
             src_mtime: *m,
+            src_dev: 0,
+            src_ino: 0,
             tw: CELL.0,
             th: CELL.1,
             quality: Quality::Thumb,

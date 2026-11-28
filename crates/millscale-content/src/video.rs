@@ -50,7 +50,7 @@ pub fn decode(path: &Path, tw: u32, th: u32, pct: u32) -> Result<VideoThumb, Str
         height: t.height,
         src_width: t.src_width,
         src_height: t.src_height,
-        duration_ms: 0,
+        duration_ms: t.duration_ms,
         pts_ms: t.pts_ms as u32,
         codec: t.codec,
         px,
