@@ -1,4 +1,4 @@
-//! Millscale — Adaptive Commander.
+//! Millscale — a pure-Rust, X11-native multi-pane file manager.
 //!
 //! Pure-Rust, X11-native dual/multi-pane file manager with application-owned
 //! thumbnails and previews. The default `cargo run --release` launches this

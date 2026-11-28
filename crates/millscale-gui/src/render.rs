@@ -1,4 +1,4 @@
-//! Adaptive Commander renderer.
+//! Millscale renderer.
 //!
 //! Immediate-mode drawing into the damage rectangle's canvas. All colours and
 //! metrics come from `theme.rs`; geometry comes from `App` so hit-testing and
@@ -345,14 +345,14 @@ fn draw_toolbar(app: &App, p: &mut Pen) {
     p.rect(r, th::WINDOW);
     p.hline(r.x, r.bottom() - 1, r.w, th::BORDER);
 
-    // Brand block. The product title is simply "Millscale"; "Adaptive
-    // Commander" is a design descriptor, not part of the window title.
+    // Compact brand block: approved fast-folder mark plus the Millscale
+    // wordmark. No edition or mode descriptor is appended to the product name.
     if let Some(b) = &app.brand {
         let by = r.y + (r.h - b.h as i32) / 2;
         p.blit_rgba(12, by, &b.px, b.w, b.h);
     }
     let title_base = r.y + (r.h as f32 + 16.0 * 0.72) as i32 / 2;
-    p.text(16.0, true, 50, title_base, "Millscale", th::TEXT);
+    p.text(16.0, true, 50, title_base, "Millscale", th::BRAND_SILVER);
     p.vline(161, r.y + 10, r.h - 20, th::BORDER);
 
     let tr = app.toolbar_rects();

@@ -10,6 +10,10 @@ The approved raster references were imported at
 `assets/branding/Millscale *.png` (they are design material, not application
 branding assets, and were deliberately not rewritten or regenerated):
 
+The two filenames below retain the old internal design-concept name because they are
+the archived reference files as supplied; they are not product names, editions or
+modes.
+
 | File | Role |
 |---|---|
 | `Millscale Adaptive Commander Interface-3.png` | Master layout reference (fast-folder main window) |

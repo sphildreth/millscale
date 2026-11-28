@@ -4,7 +4,7 @@
 
 Millscale is a Linux-first, Rust-native multi-pane file manager with a native
 image/video thumbnail engine. It combines classic commander keyboard productivity
-with a mouse-friendly Adaptive Commander shell: no webview, no JavaScript runtime,
+with a mouse-friendly multi-pane shell: no webview, no JavaScript runtime,
 no FFmpeg runtime, no desktop thumbnail service and no thumbnailer plugins.
 
 > **Status: polished read-only alpha (0.0.1, Session 02).** Browsing, previews and

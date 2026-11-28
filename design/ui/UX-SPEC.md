@@ -1,4 +1,4 @@
-# Millscale UX specification — Adaptive Commander shell
+# Millscale UX specification — multi-pane shell
 
 Status: v0.1.0 implementation contract. Read-only with respect to browsed files.
 File operations are specified but unavailable until M3; every disabled command says why.
@@ -7,7 +7,7 @@ File operations are specified but unavailable until M3; every disabled command s
 
 ```
 ┌ brand + window title ───────────────────────────────────────────────┐
-│ logo Millscale  Adaptive Commander      [layout] [palette] [settings]│
+│ logo Millscale  [layout] [palette] [settings]                        │
 ├ toolbar: ← → ↑ ⌂ | breadcrumb / path edit | filter | view | ⋮ ──────┤
 │ sidebar  │ pane 1                         │ pane 2                  │
 │ Places   │ tabs                          │ tabs                    │
@@ -19,9 +19,9 @@ File operations are specified but unavailable until M3; every disabled command s
 └─────────────────────────────────────────────────────────────────────┘
 ```
 
-Installed/window name: **Millscale**. "Adaptive Commander" is a descriptor in the
-brand block, never appended to the binary name. The window title always starts with
-`Millscale`.
+Installed/window name: **Millscale**. The brand block contains only the approved
+fast-folder mark and the Millscale wordmark; no edition, mode or internal design
+concept is appended to the product name. The window title is `Millscale`.
 
 ## 2. State model
 

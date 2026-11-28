@@ -1,4 +1,4 @@
-//! Design tokens for the Adaptive Commander shell.
+//! Design tokens for the Millscale shell.
 //!
 //! The values here are the single source of truth for the palette and metrics
 //! described in `design/ui/DESIGN-SYSTEM.md`. The renderer never hard-codes a
@@ -21,6 +21,8 @@ pub const HOVER: Px = rgb(0x2c, 0x34, 0x3d);
 pub const BORDER: Px = rgb(0x39, 0x41, 0x4a);
 pub const BORDER_STRONG: Px = rgb(0x4a, 0x54, 0x5f);
 pub const TEXT: Px = rgb(0xe8, 0xec, 0xf0);
+/// Approved logo-pack silver, used for the compact wordmark.
+pub const BRAND_SILVER: Px = rgb(0xd8, 0xde, 0xe3);
 pub const TEXT_DIM: Px = rgb(0xa6, 0xb0, 0xbc);
 pub const TEXT_FAINT: Px = rgb(0x6e, 0x78, 0x85);
 pub const ORANGE: Px = rgb(0xf2, 0x8c, 0x28);

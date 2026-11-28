@@ -1,4 +1,4 @@
-//! Adaptive Commander application shell.
+//! Millscale application shell.
 //!
 //! State, input, scheduling and overlay logic live here. Drawing is in
 //! `render.rs`; background I/O in `work.rs` and the content engine. The UI
@@ -415,7 +415,7 @@ impl App {
             cfg.cache_mb = mb as u32;
         }
         let x = X11::open(args.w, args.h, "Millscale")?;
-        x.set_title("Millscale — Adaptive Commander");
+        x.set_title("Millscale");
         let fonts = Fonts::load();
         let brand = BrandMark::load(28);
         let metrics = Metrics::new(cfg.density, cfg.text_scale);

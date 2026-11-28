@@ -1,6 +1,6 @@
 # Implementation plan — where to start
 
-> Session 02 status: the read-only alpha has a refined Adaptive Commander shell,
+> Session 02 status: the read-only alpha has a refined multi-pane shell,
 > OS-isolated decoder workers, codec/duration cache identity, a 30-minute soak and
 > extended format coverage. Write operations remain unapproved. See
 > [`development/SESSION-02.md`](development/SESSION-02.md) for exact pass/partial/

@@ -70,7 +70,7 @@ maintainer review of the evidence in `design/development/SESSION-01.md`.
 | MS-030 — pane identity/target | passed | PaneId/TabId generations, 1–4 layouts, tabs, target model, state tests |
 | MS-031 — navigation/sorting | partial | Raw-byte identity, stable cursor selection, filtering, hidden files; global size/date metadata streaming implemented but no long-run 1M sort evidence; multi-selection is not preserved across refresh |
 | MS-032 — event/worker audit | partial | UI thread performs no steady-state FS/decode I/O; startup reads mounts/fonts; full slow-mount and syscall isolation evidence pending |
-| MS-103 — Adaptive Commander UX | passed (design review pending) | Full shell, settings, palette, context menus, screenshots; named workspaces/rebinding remain unavailable |
+| MS-103 — workspace UX | passed (design review pending) | Full shell, settings, palette, context menus, screenshots; named workspaces/rebinding remain unavailable |
 | MS-104 — native previews/metadata | partial | Images, video stills, duration/codec (live decode), text previews, EXIF orientation; cached entries omit codec; no playback/audio by design |
 | MS-040 — integrated reliability/performance | partial | Cold/warm 72-tile, scrolling, 100k paint, 1080p/4K extraction and RSS measured; no 30-minute soak, Nemo comparison or 1M-entry run this session |
 | MS-101/MS-102 — more codecs | not started | AVI/MKV/HEVC/WMV3/VC-1 remain unsupported |
