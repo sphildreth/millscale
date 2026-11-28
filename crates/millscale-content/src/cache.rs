@@ -893,6 +893,24 @@ mod tests {
     }
 
     #[test]
+    fn different_frame_positions_do_not_alias() {
+        let r = root("pct");
+        let c = DiskCache::open(r.clone(), 1 << 20);
+        let src = Path::new("/tmp/e.jpg");
+        let a = Key::new(src, 10, 20, 64, 48, 15);
+        let b = Key::new(src, 10, 20, 64, 48, 50);
+        c.put(&a, 2, 2, &[1, 2, 3, 4], 1, 1000, 320, 180);
+        c.put(&b, 2, 2, &[9, 9, 9, 9], 1, 1000, 320, 180);
+        assert_ne!(c.path_for(&a), c.path_for(&b));
+        let (pa, _, _, _, dur_a, sw, sh) = c.get(&a).expect("pct 15 entry");
+        let (pb, _, _, _, _, _, _) = c.get(&b).expect("pct 50 entry");
+        assert_eq!(pa, vec![1, 2, 3, 4]);
+        assert_eq!(pb, vec![9, 9, 9, 9]);
+        assert_eq!((dur_a, sw, sh), (1000, 320, 180));
+        let _ = fs::remove_dir_all(&r);
+    }
+
+    #[test]
     fn symlinked_cache_root_is_refused() {
         let target = root("linktarget");
         fs::create_dir_all(&target).unwrap();

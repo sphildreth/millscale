@@ -383,7 +383,12 @@ impl App {
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("/"));
         let cwd = std::env::current_dir().unwrap_or_else(|_| home.clone());
-        let left = args.left.clone().unwrap_or_else(|| cwd.clone());
+        // Start location is authoritative when there is no explicit CLI path.
+        let start_left = match cfg.start_location {
+            StartLocation::Home => home.clone(),
+            StartLocation::LastSession | StartLocation::CurrentDir => cwd.clone(),
+        };
+        let left = args.left.clone().unwrap_or_else(|| start_left.clone());
         let right = args.right.clone().unwrap_or_else(|| home.clone());
 
         let show_metrics = app_show_metrics(&cfg);
@@ -459,7 +464,11 @@ impl App {
         }
 
         let isolated = std::env::var_os("MILLSCALE_NO_CONFIG").is_some();
-        let session = if !isolated && !app.args.no_session && app.cfg.restore_session {
+        let session = if !isolated
+            && !app.args.no_session
+            && app.cfg.restore_session
+            && app.cfg.start_location == StartLocation::LastSession
+        {
             Session::load()
         } else {
             None
@@ -4335,6 +4344,24 @@ impl App {
                     t.preview_img = None;
                     t.preview_entry = None;
                 }
+                // Turning a media class off hides its already-decoded images,
+                // not just future requests.
+                for e in 0..t.thumbs.len() {
+                    let kind = t.kind.get(e).copied().unwrap_or(0);
+                    let disabled =
+                        (kind == 0 && !self.cfg.images) || (kind == 1 && !self.cfg.videos);
+                    if disabled {
+                        t.thumb_img[e] = None;
+                        t.thumbs[e] = ThumbState::None;
+                    }
+                }
+                if let Some(pe) = t.preview_entry {
+                    let kind = t.kind.get(pe).copied().unwrap_or(0);
+                    if (kind == 0 && !self.cfg.images) || (kind == 1 && !self.cfg.videos) {
+                        t.preview_img = None;
+                        t.preview_entry = None;
+                    }
+                }
                 t.show_hidden = self.cfg.show_hidden;
                 t.rebuild_view();
             }
@@ -4349,6 +4376,12 @@ impl App {
             return;
         }
         let r = self.dialog_rect(0.62, 0.72);
+        let close = Rect::new(r.right() - 108, r.bottom() - 36, 92, 26);
+        if close.contains(x, y) {
+            self.overlay = Overlay::None;
+            self.invalidate_all();
+            return;
+        }
         let (cats, rows, _) = self.settings_geometry(r);
         for (i, rr) in cats.iter().enumerate() {
             if rr.contains(x, y) {

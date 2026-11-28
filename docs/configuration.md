@@ -45,13 +45,17 @@ bookmark = /home/user/Pictures
 
 Unknown keys are reported, not silently guessed. Bookmarks are absolute paths only,
 deduplicated and limited to 64. `default_layout` is the layout used for new sessions;
-changing it does not rearrange the current window.
+changing it does not rearrange the current window. `start_location` is authoritative
+when there is no explicit `--left`/`--right`: Home opens the home directory, Last
+session restores the saved session (when `restore_session` is on), and Current
+directory opens the directory the application was launched from.
 
 ## Settings that apply immediately
 
 Hidden files, sidebar mode, F-key strip, density, text size, thumbnail size,
-image/video thumbnail toggles, frame position, prefetch rows, diagnostics, bookmarks
-and the session layout apply to the running window. Decoder/metadata worker counts
+image/video thumbnail toggles (already-decoded images of a disabled class are
+hidden), frame position, prefetch rows, diagnostics, bookmarks and the session
+layout apply to the running window. Decoder/metadata worker counts
 and the disk cache budget require a restart because their pools are created at
 startup; the Settings page says so.
 
