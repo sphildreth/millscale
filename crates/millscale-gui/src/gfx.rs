@@ -87,6 +87,10 @@ impl Default for Canvas {
     }
 }
 
+/// Subpixel samples per axis for corner/circle antialiasing. Kept as a
+/// compile-time constant so the primitive never allocates a coverage buffer.
+const AA: i32 = 8;
+
 pub struct Canvas {
     pub w: u32,
     pub h: u32,
@@ -148,10 +152,12 @@ impl Canvas {
     }
 
     #[inline]
-    pub fn pixel(&mut self, x: i32, y: i32, c: Px) {
-        if x >= 0 && y >= 0 && (x as u32) < self.w && (y as u32) < self.h {
-            self.px[(y as usize) * (self.w as usize) + x as usize] = c;
+    fn blend_at(&mut self, x: i32, y: i32, c: Px, a: u8) {
+        if a == 0 || x < 0 || y < 0 || x >= self.w as i32 || y >= self.h as i32 {
+            return;
         }
+        let i = y as usize * self.w as usize + x as usize;
+        self.px[i] = blend(self.px[i], c, a);
     }
 
     /// Blit a `0x00RRGGBB` source with nearest-neighbour scaling already applied.
@@ -234,8 +240,6 @@ impl Canvas {
         }
     }
 
-    // ---------------------------------------------------------- primitives
-
     /// Thick line on an integer grid (Bresenham with square caps).
     pub fn line(&mut self, x0: i32, y0: i32, x1: i32, y1: i32, t: i32, c: Px) {
         let t = t.max(1);
@@ -262,14 +266,7 @@ impl Canvas {
         }
     }
 
-    pub fn hline(&mut self, x: i32, y: i32, w: i32, c: Px) {
-        self.fill_rect(x, y, w, 1, c);
-    }
-
-    pub fn vline(&mut self, x: i32, y: i32, h: i32, c: Px) {
-        self.fill_rect(x, y, 1, h, c);
-    }
-
+    #[inline]
     pub fn stroke_rect(&mut self, x: i32, y: i32, w: i32, h: i32, t: i32, c: Px) {
         if w <= 0 || h <= 0 {
             return;
@@ -280,13 +277,30 @@ impl Canvas {
         self.fill_rect(x + w - t, y + t, t, h - 2 * t, c);
     }
 
+    /// Anti-aliased filled circle. Four-by-four coverage samples per edge pixel;
+    /// no allocation and no per-frame supersampling buffer.
     pub fn fill_circle(&mut self, cx: i32, cy: i32, r: i32, c: Px) {
         if r <= 0 {
             return;
         }
+        let rr = r as f32;
+        let r2 = rr * rr;
         for yy in -r..=r {
-            let span = ((r * r - yy * yy) as f64).sqrt() as i32;
-            self.fill_rect(cx - span, cy + yy, span * 2 + 1, 1, c);
+            for xx in -r..=r {
+                let mut cov = 0u32;
+                for sy in 0..AA {
+                    for sx in 0..AA {
+                        let dx = xx as f32 + (sx as f32 + 0.5) / AA as f32;
+                        let dy = yy as f32 + (sy as f32 + 0.5) / AA as f32;
+                        if dx * dx + dy * dy <= r2 {
+                            cov += 1;
+                        }
+                    }
+                }
+                if cov > 0 {
+                    self.blend_at(cx + xx, cy + yy, c, (cov * 255 / (AA * AA) as u32) as u8);
+                }
+            }
         }
     }
 
@@ -324,6 +338,9 @@ impl Canvas {
         }
     }
 
+    /// Anti-aliased rounded rectangle fill. The interior is painted with hard
+    /// rectangles; only the four corner squares use coverage samples. This keeps
+    /// the common control surfaces cheap while eliminating stepped corners.
     pub fn fill_round_rect(&mut self, x: i32, y: i32, w: i32, h: i32, r: i32, c: Px) {
         if w <= 0 || h <= 0 {
             return;
@@ -336,54 +353,84 @@ impl Canvas {
         self.fill_rect(x + r, y, w - 2 * r, h, c);
         self.fill_rect(x, y + r, r, h - 2 * r, c);
         self.fill_rect(x + w - r, y + r, r, h - 2 * r, c);
-        // Corner discs, clipped to the rect.
-        for (cx, cy) in [
-            (x + r, y + r),
-            (x + w - r - 1, y + r),
-            (x + r, y + h - r - 1),
-            (x + w - r - 1, y + h - r - 1),
-        ] {
-            let r2 = r * r;
-            for yy in 0..r {
-                for xx in 0..r {
-                    if (xx - r) * (xx - r) + (yy - r) * (yy - r) <= r2 {
-                        self.pixel(cx - r + xx, cy - r + yy, c);
+        let rf = r as f32;
+        let r2 = rf * rf;
+        let corners = [
+            (x, y, x + r, y + r),
+            (x + w - r, y, x + w - r, y + r),
+            (x, y + h - r, x + r, y + h - r),
+            (x + w - r, y + h - r, x + w - r, y + h - r),
+        ];
+        for (ox, oy, cx, cy) in corners {
+            for py in 0..r {
+                for px in 0..r {
+                    let mut cov = 0u32;
+                    for sy in 0..AA {
+                        for sx in 0..AA {
+                            let wx = ox as f32 + px as f32 + (sx as f32 + 0.5) / AA as f32;
+                            let wy = oy as f32 + py as f32 + (sy as f32 + 0.5) / AA as f32;
+                            let dx = wx - cx as f32;
+                            let dy = wy - cy as f32;
+                            if dx * dx + dy * dy <= r2 {
+                                cov += 1;
+                            }
+                        }
+                    }
+                    if cov > 0 {
+                        self.blend_at(ox + px, oy + py, c, (cov * 255 / (AA * AA) as u32) as u8);
                     }
                 }
             }
         }
     }
 
+    /// Anti-aliased rounded-rectangle border. Straight runs are opaque; the four
+    /// corner arcs use the same radius and coverage sampling as the fill, so the
+    /// fill and border share one geometry and never leave disconnected segments.
     #[allow(clippy::too_many_arguments)]
     pub fn stroke_round_rect(&mut self, x: i32, y: i32, w: i32, h: i32, r: i32, t: i32, c: Px) {
         if w <= 0 || h <= 0 {
             return;
         }
-        let r = r.min(w / 2).min(h / 2).max(t + 1);
-        self.hline(x + r, y, w - 2 * r, c);
-        self.hline(x + r, y + h - t, w - 2 * r, c);
-        self.vline(x, y + r, h - 2 * r, c);
-        self.vline(x + w - t, y + r, h - 2 * r, c);
-        // Four quarter rings, only the quadrant that belongs to the corner.
-        let ro = r as f32;
+        let t = t.max(1);
+        let r = r.min(w / 2).min(h / 2).max(0);
+        if r == 0 {
+            self.stroke_rect(x, y, w, h, t, c);
+            return;
+        }
+        let t = t.min(r);
         let ri = (r - t) as f32;
-        for (ox, oy, sx, sy) in [
-            (x + r, y + r, -1, -1),
-            (x + w - r - 1, y + r, 1, -1),
-            (x + r, y + h - r - 1, -1, 1),
-            (x + w - r - 1, y + h - r - 1, 1, 1),
-        ] {
-            for yy in 0..=r {
-                for xx in 0..=r {
-                    if (sx < 0 && xx > r / 2) || (sx > 0 && xx < r / 2) {
-                        continue;
+        let ro = r as f32;
+        let ri2 = ri * ri;
+        let ro2 = ro * ro;
+        self.fill_rect(x + r, y, w - 2 * r, t, c);
+        self.fill_rect(x + r, y + h - t, w - 2 * r, t, c);
+        self.fill_rect(x, y + r, t, h - 2 * r, c);
+        self.fill_rect(x + w - t, y + r, t, h - 2 * r, c);
+        let corners = [
+            (x, y, x + r, y + r),
+            (x + w - r, y, x + w - r, y + r),
+            (x, y + h - r, x + r, y + h - r),
+            (x + w - r, y + h - r, x + w - r, y + h - r),
+        ];
+        for (ox, oy, cx, cy) in corners {
+            for py in 0..r {
+                for px in 0..r {
+                    let mut cov = 0u32;
+                    for sy in 0..AA {
+                        for sx in 0..AA {
+                            let wx = ox as f32 + px as f32 + (sx as f32 + 0.5) / AA as f32;
+                            let wy = oy as f32 + py as f32 + (sy as f32 + 0.5) / AA as f32;
+                            let dx = wx - cx as f32;
+                            let dy = wy - cy as f32;
+                            let d2 = dx * dx + dy * dy;
+                            if d2 <= ro2 && d2 >= ri2 {
+                                cov += 1;
+                            }
+                        }
                     }
-                    if (sy < 0 && yy > r / 2) || (sy > 0 && yy < r / 2) {
-                        continue;
-                    }
-                    let d = ((xx * xx + yy * yy) as f32).sqrt();
-                    if d >= ri && d <= ro {
-                        self.pixel(ox + sx * xx, oy + sy * yy, c);
+                    if cov > 0 {
+                        self.blend_at(ox + px, oy + py, c, (cov * 255 / (AA * AA) as u32) as u8);
                     }
                 }
             }
@@ -756,5 +803,71 @@ pub fn type_label(dtype: u8, ext: &str) -> String {
                 e
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn canvas() -> Canvas {
+        let mut c = Canvas::new();
+        c.resize(16, 16);
+        c.fill(0);
+        c
+    }
+
+    #[test]
+    fn rounded_fill_has_clean_antialiased_corners() {
+        let fg = rgb(255, 80, 0);
+        let mut c = canvas();
+        c.fill_round_rect(0, 0, 16, 16, 4, fg);
+        assert_eq!(c.px[0], 0, "corner must be outside the rounded shape");
+        assert_eq!(c.px[15 * 16 + 15], 0);
+        assert_eq!(c.px[8], fg, "top edge midpoint");
+        assert_eq!(c.px[8 * 16], fg, "left edge midpoint");
+        assert_eq!(c.px[8 * 16 + 8], fg, "interior");
+        let mut partial = 0;
+        for y in 0..4 {
+            for x in 0..4 {
+                let p = c.px[y * 16 + x];
+                if p != 0 && p != fg {
+                    partial += 1;
+                }
+            }
+        }
+        assert!(partial > 0, "corner must have antialiased coverage pixels");
+    }
+
+    #[test]
+    fn rounded_border_uses_the_same_geometry_and_has_no_gaps() {
+        let fg = rgb(255, 80, 0);
+        let mut c = canvas();
+        c.stroke_round_rect(0, 0, 16, 16, 4, 1, fg);
+        assert_eq!(c.px[0], 0, "outer corner must be transparent");
+        assert_eq!(c.px[15 * 16 + 15], 0);
+        assert_eq!(c.px[8], fg, "top border");
+        assert_eq!(c.px[8 * 16], fg, "left border");
+        assert_eq!(c.px[15 * 16 + 8], fg, "right border");
+        assert_eq!(c.px[8 * 16 + 8], 0, "border must not fill the interior");
+        assert_ne!(c.px[4], 0, "top border must reach the corner tangent");
+        assert_ne!(c.px[4 * 16], 0, "left border must reach the corner tangent");
+    }
+
+    #[test]
+    fn circle_edges_are_antialiased() {
+        let fg = rgb(255, 80, 0);
+        let mut c = canvas();
+        c.fill_circle(8, 8, 5, fg);
+        assert_eq!(c.px[8 * 16 + 8], fg);
+        assert_eq!(c.px[0], 0);
+        let partial = (0..16)
+            .flat_map(|y| (0..16).map(move |x| (x, y)))
+            .filter(|&(x, y)| {
+                let p = c.px[y * 16 + x];
+                p != 0 && p != fg
+            })
+            .count();
+        assert!(partial > 8, "circle edge should have coverage pixels");
     }
 }

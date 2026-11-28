@@ -17,6 +17,7 @@ this public repository. No personal media, paths, caches or logs appear.
 | `09-wmv1-refused.png` | WMV1 reported as unsupported, no corrupt thumbnail |
 | `10-format-coverage.png` | Gallery containing MKV/AVI/HEVC/WMV2 synthetic clips |
 | `11-diagnostics.png` | Diagnostics with decoder worker faults and aggregate memory |
+| `12-corner-detail.png` | Unretouched 3× pixel enlargement of dialog, focus and button corners |
 
 Capture method:
 
@@ -30,6 +31,8 @@ import -window "$WID" design/ui/implementation/session-02/01-main-dual-pane.png
 
 Overlays use the deterministic `--overlay palette|settings|quick|props|help|diagnostics`
 capture switch. This switch only opens an existing overlay; it does not fake data.
+`12-corner-detail.png` is a nearest-neighbour 3× crop of three corners in
+`05-settings.png`; it has no resampling, retouching or synthetic pixels.
 
 The 3000-entry gallery and hardlink corpus remain scheduling tests, not evidence of
 3000 unique video decodes. Host font is DejaVu Sans, not the references' Inter-like

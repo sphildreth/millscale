@@ -59,6 +59,24 @@ cargo test --locked --workspace --release          pass (media 16, GUI 11, cache
 Remaining visual limits: DejaVu Sans is still the host approximation; X11 scaling
 is not exercised; the preference rows do not use a native toolkit.
 
+### Corner rendering correction
+
+The shared `fill_round_rect`, `stroke_round_rect` and `fill_circle` primitives used
+integer pixel masks and coarse quarter rings. That produced stair steps, detached
+border pixels and the appearance of rectangular corner masks.
+
+They now share one radius/geometry model and use 8×8 coverage samples only in the
+four corner squares (or circle edge pixels). Straight runs remain opaque, no
+allocation or coverage buffer is created, and fills/borders use the same radius.
+The UI radius is 4 logical pixels everywhere (3–4 px requirement); tiny accent rails
+are square. The extra 1 px top-highlight rectangle that protruded through dialog
+corners was removed. The detailed-list header is now a fixed overlay drawn after the
+scrolling rows.
+
+Verified at normal/small/large text scales and 1200/1600/1920-wide windows. Native
+compositor fractional scaling remains outside this X11 renderer, as recorded in the
+known limitations.
+
 ### Scrolling defect found in review
 
 Wheel scrolling copied the entire pane content rectangle with X11 `CopyArea`, including
@@ -257,7 +275,7 @@ cargo deny check licenses                                               pass (un
 cargo run --locked --release -- --exit-after 3                          pass (exit 0)
 ```
 
-Test totals: 22 media correctness, 11 GUI state/config, 16 content library
+Test totals: 22 media correctness, 14 GUI state/config/rendering, 16 content library
 (14 cache + 2 worker protocol), 9 real-binary worker isolation tests. The fuzz
 targets were not rerun for the new format paths in this session; MS-013 remains
 partial.
@@ -286,6 +304,7 @@ Real captures in `design/ui/implementation/session-02/`:
 | `09-wmv1-refused.png` | WMV1 explicit unsupported reason, no corrupt image |
 | `10-format-coverage.png` | Seven synthetic container/codec fixtures |
 | `11-diagnostics.png` | Worker counters, aggregate RSS, cache/queue |
+| `12-corner-detail.png` | Unretouched 3× pixel enlargement of dialog, focus and button corners |
 
 Fixtures are synthetic; no personal media, paths or caches appear. The WM limited
 the 1920 capture to 1920×1048; other captures are 1600×1000.

@@ -85,7 +85,7 @@ step and never changes the selection.
 | Pane footer | 26 px |
 | Status bar height | 28 px |
 | F-key strip height | 48 px |
-| Base radius | 6 px; small controls 4 px; dialogs 8 px; thumbnails 4 px |
+| Base radius | **4 px** for panels, dialogs, inputs, buttons, badges, tabs, thumbnails and compact controls; no rectangular radius above 4 px; circular knobs remain circles |
 | Spacing | 4 / 8 / 12 / 16 / 20 px (multiples of four) |
 | Font sizes | 14 px body, 12 px secondary, 11 px metadata, 18 px dialog heading |
 | Icon sizes | 16 px secondary chrome, 18 px toolbar/file rows, 20 px rail |
@@ -95,6 +95,24 @@ step and never changes the selection.
 
 Fonts use the host's DejaVu Sans/Liberation Sans stack (fontdue rasterisation,
 antialiased). No web fonts, no bundled font licence surface.
+
+## Corners
+
+Rounded corners are anti-aliased at the shared canvas primitive level, using
+eight-by-eight coverage samples only in the corner squares. Straight runs stay
+opaque and allocation-free. Fills and borders use the same radius, centre and
+coverage function.
+
+Stepped, notched, chamfered, blocky, pixelated or rectangular corner masks are
+**prohibited**. Do not build a corner from stair-stepped pixel blocks, do not clip a
+rounded fill with a rectangular mask, and do not draw a border separately from its
+fill geometry. Where a radius cannot be represented cleanly at the target size, use
+a clean square corner (`radius = 0`) instead.
+
+Radius is a logical-pixel value. At 100% it is 4 px for all rounded controls; this
+is intentionally subtle and must not be increased to compensate for the absence of
+anti-aliasing. Verify controls at window sizes and text scales used by the host; do
+not substitute a larger stepped radius for a smooth small one.
 
 ## Icons
 

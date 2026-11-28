@@ -156,9 +156,8 @@ pub fn scene(app: &App, p: &mut Pen) {
             if hot { th::ORANGE } else { th::BORDER },
         );
         if hot {
-            p.round(
+            p.rect(
                 Rect::new(r.x + r.w / 2 - 2, r.y + r.h / 2 - 16, 4, 32),
-                2,
                 th::ORANGE,
             );
         }
@@ -422,7 +421,7 @@ fn draw_toolbar(app: &App, p: &mut Pen) {
                 let w = p.width(p.m.type_.body, false, &text).min(maxw);
                 p.round(
                     Rect::new(tx - 2, tr.crumb.y + 4, w + 4, tr.crumb.h - 8),
-                    3,
+                    th::RADIUS_SMALL,
                     th::ORANGE_SOFT,
                 );
             }
@@ -817,7 +816,7 @@ fn draw_sidebar(app: &App, p: &mut Pen) {
         let hot = app.hover == Hover::Sidebar(i);
         if active {
             p.round(*r, th::RADIUS, th::ORANGE_SOFT);
-            p.round(Rect::new(r.x, r.y + 5, 3, r.h - 10), 2, th::ORANGE);
+            p.rect(Rect::new(r.x, r.y + 5, 3, r.h - 10), th::ORANGE);
         } else if hot {
             p.round(*r, th::RADIUS, th::HOVER);
         }
@@ -919,7 +918,11 @@ fn draw_pane(app: &App, p: &mut Pen, id: PaneId, pr: Rect) {
         if show_close {
             let chot = app.hover == Hover::TabClose(id, i);
             if chot {
-                p.round(Rect::new(close.x, close.y, close.w, close.h), 3, th::HOVER);
+                p.round(
+                    Rect::new(close.x, close.y, close.w, close.h),
+                    th::RADIUS_SMALL,
+                    th::HOVER,
+                );
             }
             p.icon(
                 Icon::Close,
@@ -956,7 +959,11 @@ fn draw_pane(app: &App, p: &mut Pen, id: PaneId, pr: Rect) {
     if !role.is_empty() {
         let rw = p.width(p.m.type_.tiny, true, role) + 16;
         let chip = Rect::new(pr.right() - rw - 10, strip.y + (strip.h - 20) / 2, rw, 20);
-        p.round(chip, 10, if active { th::ORANGE } else { th::ORANGE_SOFT });
+        p.round(
+            chip,
+            th::RADIUS,
+            if active { th::ORANGE } else { th::ORANGE_SOFT },
+        );
         p.text_center(
             p.m.type_.tiny,
             true,
@@ -1370,7 +1377,7 @@ fn draw_grid(app: &App, p: &mut Pen, id: PaneId, lr: Rect) {
                 let label = fmt_duration(dur);
                 let tw = p.width(p.m.type_.tiny, true, &label) + 22;
                 let bad = Rect::new(img.right() - tw - 6, img.bottom() - 21, tw, 16);
-                p.round(bad, 3, th::WINDOW);
+                p.round(bad, th::RADIUS_SMALL, th::WINDOW);
                 p.icon(Icon::Video, bad.x + 5, bad.y + 3, 10, th::TEXT);
                 p.text(
                     p.m.type_.tiny,
@@ -1437,8 +1444,12 @@ fn draw_scrollbar(app: &App, p: &mut Pen, id: PaneId, lr: Rect) {
         return;
     };
     let hot = app.hover == Hover::Scrollbar(id);
-    p.round(track, 6, th::ELEVATED);
-    p.round(thumb, 6, if hot { th::ORANGE } else { th::TEXT_FAINT });
+    p.round(track, th::RADIUS_SMALL, th::ELEVATED);
+    p.round(
+        thumb,
+        th::RADIUS_SMALL,
+        if hot { th::ORANGE } else { th::TEXT_FAINT },
+    );
 }
 
 fn draw_pane_footer(app: &App, p: &mut Pen, id: PaneId, pr: Rect) {
@@ -1509,8 +1520,8 @@ fn draw_pane_footer(app: &App, p: &mut Pen, id: PaneId, pr: Rect) {
             },
         );
         let _ = lw;
-        p.round(track, 8, th::PANE);
-        p.stroke_round(track, 8, th::BORDER, 1);
+        p.round(track, th::RADIUS, th::PANE);
+        p.stroke_round(track, th::RADIUS, th::BORDER, 1);
         for i in 0..4 {
             let x = track.x + 8 + (track.w - 16) * i / 3;
             p.circle(
@@ -1558,7 +1569,7 @@ fn draw_status(app: &App, p: &mut Pen) {
     let tchip_r = Rect::new(dr.x - tpack_w - 12, r.y + 3, tpack_w, r.h - 6);
     p.round(
         tchip_r,
-        10,
+        th::RADIUS,
         if app.target != app.active {
             th::ORANGE_SOFT
         } else {
@@ -1578,7 +1589,7 @@ fn draw_status(app: &App, p: &mut Pen) {
         },
     );
     if app.hover == Hover::Diagnostics {
-        p.round(dr, 10, th::HOVER);
+        p.round(dr, th::RADIUS, th::HOVER);
     }
     p.circle(
         dr.x + 12,
@@ -1746,16 +1757,15 @@ fn scrim(p: &mut Pen, w: i32, h: i32) {
 }
 
 fn dialog_head(app: &App, p: &mut Pen, r: Rect, icon: Icon, title: &str) {
-    p.round(r, 8, th::ELEVATED);
-    p.stroke_round(r, 8, th::BORDER_STRONG, 1);
-    p.fill(r.x + 1, r.y + 1, r.w - 2, 1, th::BORDER_STRONG);
+    p.round(r, th::RADIUS, th::ELEVATED);
+    p.stroke_round(r, th::RADIUS, th::BORDER_STRONG, 1);
     p.icon(icon, r.x + 16, r.y + 14, 20, th::ORANGE_TEXT);
     p.text(p.m.type_.dialog, true, r.x + 46, r.y + 31, title, th::TEXT);
     // Close affordance.
     let close = Rect::new(r.right() - 40, r.y + 8, 28, 28);
     let hot = app.hover == Hover::CloseDialog;
     if hot {
-        p.round(close, 4, th::HOVER);
+        p.round(close, th::RADIUS_SMALL, th::HOVER);
     }
     p.icon(
         Icon::Close,
@@ -1834,7 +1844,7 @@ fn draw_palette(app: &App, p: &mut Pen) {
         let hot = app.hover == Hover::PaletteRow(vis);
         if sel {
             p.round(*rr, th::RADIUS, th::ORANGE_SOFT);
-            p.round(Rect::new(rr.x, rr.y + 4, 3, rr.h - 8), 2, th::ORANGE);
+            p.rect(Rect::new(rr.x, rr.y + 4, 3, rr.h - 8), th::ORANGE);
         } else if hot {
             p.round(*rr, th::RADIUS, th::HOVER);
         }
@@ -1890,8 +1900,8 @@ fn draw_palette(app: &App, p: &mut Pen) {
             let label = cmd.shortcut;
             let cw = p.width(p.m.type_.tiny, false, label) + 14;
             let chip = Rect::new(rr.right() - cw - 12, rr.y + 10, cw, 20);
-            p.round(chip, 3, th::PANE);
-            p.stroke_round(chip, 3, th::BORDER, 1);
+            p.round(chip, th::RADIUS_SMALL, th::PANE);
+            p.stroke_round(chip, th::RADIUS_SMALL, th::BORDER, 1);
             p.text(
                 p.m.type_.tiny,
                 false,
@@ -1950,13 +1960,13 @@ fn draw_palette(app: &App, p: &mut Pen) {
         let total = app.palette.matches.len();
         if total > visible {
             let track = Rect::new(r.right() - 12, r.y + 112, 4, r.h - 148);
-            p.round(track, 2, th::PANE);
+            p.round(track, th::RADIUS_SMALL, th::PANE);
             let th = (track.h as i64 * visible as i64 / total as i64).max(24) as i32;
             let maxs = (total - visible).max(1);
             let pos = ((track.h - th) as i64 * app.palette.scroll as i64 / maxs as i64) as i32;
             p.round(
                 Rect::new(track.x, track.y + pos, 4, th),
-                2,
+                th::RADIUS_SMALL,
                 th::BORDER_STRONG,
             );
         }
@@ -2015,7 +2025,7 @@ fn draw_settings(app: &App, p: &mut Pen) {
         let label = cats_list[i];
         if active {
             p.round(*cr, th::RADIUS, th::ORANGE_SOFT);
-            p.round(Rect::new(cr.x, cr.y + 6, 3, cr.h - 12), 2, th::ORANGE);
+            p.rect(Rect::new(cr.x, cr.y + 6, 3, cr.h - 12), th::ORANGE);
         } else if app.hover == Hover::SettingsCat(i) {
             p.round(*cr, th::RADIUS, th::HOVER);
         }
@@ -2088,7 +2098,11 @@ fn draw_settings(app: &App, p: &mut Pen) {
         if is_toggle {
             let on = value == "On";
             let tr = Rect::new(rr.right() - 76, rr.y + 18, 48, 24);
-            p.round(tr, 12, if on { th::ORANGE } else { th::BORDER_STRONG });
+            p.round(
+                tr,
+                th::RADIUS,
+                if on { th::ORANGE } else { th::BORDER_STRONG },
+            );
             let knob_x = if on { tr.right() - 21 } else { tr.x + 3 };
             p.circle(
                 knob_x + 9,
@@ -2189,8 +2203,13 @@ fn draw_settings(app: &App, p: &mut Pen) {
             ];
             let mut x = card.x + 16;
             for (c, label) in swatches {
-                p.round(Rect::new(x, card.y + 82, 24, 18), 3, c);
-                p.stroke_round(Rect::new(x, card.y + 82, 24, 18), 3, th::BORDER, 1);
+                p.round(Rect::new(x, card.y + 82, 24, 18), th::RADIUS_SMALL, c);
+                p.stroke_round(
+                    Rect::new(x, card.y + 82, 24, 18),
+                    th::RADIUS_SMALL,
+                    th::BORDER,
+                    1,
+                );
                 p.text(
                     p.m.type_.tiny,
                     false,
@@ -2679,7 +2698,7 @@ fn draw_quick(app: &App, p: &mut Pen) {
             "Path",
             th::TEXT_FAINT,
         );
-        p.round(pr, 3, th::BORDER);
+        p.round(pr, th::RADIUS_SMALL, th::BORDER);
         p.text_fit(
             p.m.type_.small,
             false,
@@ -2780,8 +2799,8 @@ fn draw_props(app: &App, p: &mut Pen) {
     let thumb = tab.thumb_px(e);
     let mut y = r.y + 66;
     let thumb_r = Rect::new(r.x + 16, y, 150, 112);
-    p.round(thumb_r, 4, th::WINDOW);
-    p.stroke_round(thumb_r, 4, th::BORDER, 1);
+    p.round(thumb_r, th::RADIUS, th::WINDOW);
+    p.stroke_round(thumb_r, th::RADIUS, th::BORDER, 1);
     if let Some((px, tw, th)) = thumb {
         let scale = (thumb_r.w as f64 / *tw as f64)
             .min(thumb_r.h as f64 / *th as f64)
@@ -2929,7 +2948,7 @@ fn draw_props(app: &App, p: &mut Pen) {
         "Path",
         th::TEXT_FAINT,
     );
-    p.round(path_r, 3, th::BORDER);
+    p.round(path_r, th::RADIUS_SMALL, th::BORDER);
     p.text_fit(
         p.m.type_.small,
         false,
