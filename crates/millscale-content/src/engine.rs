@@ -78,6 +78,8 @@ pub enum Outcome {
         kind: u8,
         /// Video duration in milliseconds, 0 for stills.
         duration_ms: u32,
+        /// Container/built-in decoder codec name when the decoder reports it.
+        codec: String,
         px: Arc<Vec<u32>>,
         path: DecodePath,
         from_cache: bool,
@@ -397,6 +399,7 @@ fn worker(
                         src_h: 0,
                         kind: kk,
                         duration_ms: dd,
+                        codec: String::new(),
                         px: Arc::new(px),
                         path: DecodePath::Cache,
                         from_cache: true,
@@ -446,6 +449,7 @@ fn worker(
                             src_h: v.src_height,
                             kind: 1,
                             duration_ms: dur,
+                            codec: v.codec,
                             px: Arc::new(v.px),
                             path: DecodePath::Full,
                             from_cache: false,
@@ -555,6 +559,7 @@ fn worker(
                         src_h: probe.height,
                         kind: 0,
                         duration_ms: 0,
+                        codec: String::new(),
                         px: Arc::new(d.px),
                         path: d.path,
                         from_cache: false,

@@ -57,6 +57,8 @@ pub struct X11 {
     pub depth: u8,
     pub w: u16,
     pub h: u16,
+    pub screen_w: u16,
+    pub screen_h: u16,
     pub atoms: WmAtoms,
     pub keys: KeyMap,
     max_request_bytes: usize,
@@ -95,19 +97,36 @@ impl X11 {
                 | EventMask::STRUCTURE_NOTIFY
                 | EventMask::FOCUS_CHANGE,
         );
+        // Centre the window on the screen, clamped so a small display still
+        // shows the whole frame.
+        let sw = screen.width_in_pixels;
+        let sh = screen.height_in_pixels;
+        let ww = width.min(sw);
+        let wh = height.min(sh);
+        // Top-left placement is predictable on multi-monitor desktops; centring
+        // on the combined screen can land in a seam between displays.
+        let wx = 48i16;
+        let wy = 48i16;
         conn.create_window(
             depth,
             win,
             screen.root,
-            0,
-            0,
-            width,
-            height,
+            wx,
+            wy,
+            ww,
+            wh,
             0,
             WindowClass::INPUT_OUTPUT,
             screen.root_visual,
             &aux,
         )?;
+
+        // Minimum usable size for window managers that honour hints.
+        let hints = x11rb::properties::WmSizeHints {
+            min_size: Some((900, 600)),
+            ..Default::default()
+        };
+        let _ = hints.set_normal_hints(&conn, win);
 
         let atom = |name: &str| -> Result<Atom, Box<dyn std::error::Error>> {
             Ok(conn.intern_atom(false, name.as_bytes())?.reply()?.atom)
@@ -147,7 +166,7 @@ impl X11 {
         // taskbar grouping and window rules.
         let mut class = Vec::new();
         class.extend_from_slice(b"millscale\0");
-        class.extend_from_slice(b"MillScale\0");
+        class.extend_from_slice(b"Millscale\0");
         conn.change_property8(PropMode::REPLACE, win, class_hint, AtomEnum::STRING, &class)?;
 
         let gc = conn.generate_id()?;
@@ -179,6 +198,8 @@ impl X11 {
             depth,
             w: width,
             h: height,
+            screen_w: sw,
+            screen_h: sh,
             atoms: WmAtoms {
                 wm_delete,
                 wm_protocols,
@@ -190,14 +211,24 @@ impl X11 {
     }
 
     pub fn set_title(&self, title: &str) {
-        if let Ok(a) = self.conn.intern_atom(false, b"_NET_WM_NAME")
-            && let Ok(r) = a.reply()
+        if let (Ok(name), Ok(utf8)) = (
+            self.conn.intern_atom(false, b"_NET_WM_NAME"),
+            self.conn.intern_atom(false, b"UTF8_STRING"),
+        ) && let (Ok(n), Ok(u)) = (name.reply(), utf8.reply())
         {
             let _ = self.conn.change_property8(
                 PropMode::REPLACE,
                 self.win,
-                r.atom,
-                AtomEnum::STRING,
+                n.atom,
+                u.atom,
+                title.as_bytes(),
+            );
+            // Legacy WM_NAME for tools that ignore EWMH.
+            let _ = self.conn.change_property8(
+                PropMode::REPLACE,
+                self.win,
+                AtomEnum::WM_NAME,
+                u.atom,
                 title.as_bytes(),
             );
         }
@@ -304,5 +335,8 @@ pub const KEY_PRIOR: u32 = 0xff55;
 pub const KEY_NEXT: u32 = 0xff56;
 pub const KEY_END: u32 = 0xff57;
 pub const KEY_F1: u32 = 0xffbe;
+pub const KEY_F10: u32 = 0xffc7;
+pub const KEY_SPACE: u32 = 0x20;
+pub const KEY_DELETE: u32 = 0xffff;
 pub const KEY_F5: u32 = 0xffc2;
 pub const KEY_F6: u32 = 0xffc3;

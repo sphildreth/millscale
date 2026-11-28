@@ -1,14 +1,23 @@
-//! Pane model: entries, sort order, mode, scroll and selection.
+//! Multipane state: tabs own listings, panes own tabs, the layout owns panes.
 //!
-//! The pane owns no OS resources and never performs I/O. It is the pure state the
-//! renderer reads and the event loop mutates.
+//! Nothing here performs I/O or draws. Identity (`PaneId`, `TabId`, tab worker
+//! key) is stable and monotonic; asynchronous results are routed by identity and
+//! generation, never by array position.
 
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Instant;
 
 use millscale_io::NameTable;
 
+use crate::config::LayoutPreset;
+use crate::geom::Rect;
 use crate::gfx::Px;
+use crate::theme::ThumbSize;
+
+pub type PaneId = u64;
+pub type TabId = u64;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum SortKey {
@@ -32,28 +41,42 @@ impl SortKey {
             SortKey::Mtime => SortKey::Name,
         }
     }
+    pub fn from_u8(v: u8) -> Self {
+        match v {
+            1 => SortKey::Size,
+            2 => SortKey::Mtime,
+            _ => SortKey::Name,
+        }
+    }
+    pub fn as_u8(self) -> u8 {
+        match self {
+            SortKey::Name => 0,
+            SortKey::Size => 1,
+            SortKey::Mtime => 2,
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Mode {
     Detailed,
     Thumbs,
-    Preview,
 }
 
 impl Mode {
-    pub fn cycle(self) -> Self {
-        match self {
-            Mode::Detailed => Mode::Thumbs,
-            Mode::Thumbs => Mode::Preview,
-            Mode::Preview => Mode::Detailed,
-        }
-    }
     pub fn label(self) -> &'static str {
         match self {
-            Mode::Detailed => "detail",
-            Mode::Thumbs => "thumbs",
-            Mode::Preview => "preview",
+            Mode::Detailed => "Detailed",
+            Mode::Thumbs => "Thumbnails",
+        }
+    }
+    pub fn from_u8(v: u8) -> Self {
+        if v == 1 { Mode::Thumbs } else { Mode::Detailed }
+    }
+    pub fn as_u8(self) -> u8 {
+        match self {
+            Mode::Detailed => 0,
+            Mode::Thumbs => 1,
         }
     }
 }
@@ -63,64 +86,133 @@ pub struct Meta {
     pub size: u64,
     pub mtime: i64,
     pub loaded: bool,
+    pub mode: u32,
+    pub uid: u32,
+    pub gid: u32,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ThumbState {
     None,
     Queued,
     Ready,
     Failed,
+    Unsupported,
 }
 
-/// A decoded thumbnail shared with the cache: pixels plus source dimensions.
 pub type ThumbPx = (Arc<Vec<Px>>, u32, u32);
 
-pub struct Pane {
+#[derive(Clone, Debug)]
+pub struct History {
+    pub entries: Vec<PathBuf>,
+    pub pos: usize,
+}
+
+impl History {
+    pub fn new(path: PathBuf) -> Self {
+        Self {
+            entries: vec![path],
+            pos: 0,
+        }
+    }
+    pub fn current(&self) -> &PathBuf {
+        &self.entries[self.pos.min(self.entries.len().saturating_sub(1))]
+    }
+    pub fn push(&mut self, path: PathBuf) {
+        if self.current() == &path {
+            return;
+        }
+        self.entries.truncate(self.pos + 1);
+        self.entries.push(path);
+        self.pos = self.entries.len() - 1;
+        if self.entries.len() > 256 {
+            self.entries.remove(0);
+            self.pos = self.pos.saturating_sub(1);
+        }
+    }
+    pub fn can_back(&self) -> bool {
+        self.pos > 0
+    }
+    pub fn can_forward(&self) -> bool {
+        self.pos + 1 < self.entries.len()
+    }
+    pub fn back(&mut self) -> Option<PathBuf> {
+        if self.can_back() {
+            self.pos -= 1;
+            Some(self.entries[self.pos].clone())
+        } else {
+            None
+        }
+    }
+    pub fn forward(&mut self) -> Option<PathBuf> {
+        if self.can_forward() {
+            self.pos += 1;
+            Some(self.entries[self.pos].clone())
+        } else {
+            None
+        }
+    }
+}
+
+pub struct Tab {
+    pub key: TabId,
     pub cwd: PathBuf,
+    pub history: History,
+
     pub table: NameTable,
-    /// Permuted entry indices in display order.
+    /// Sorted entry indices over the whole listing.
     pub order: Vec<u32>,
+    /// Display order: `order` filtered by hidden files and the filter text.
+    pub view: Vec<u32>,
     pub meta: Vec<Meta>,
     pub thumbs: Vec<ThumbState>,
-    /// Decoded thumbnail per *entry* index, shared with the cache.
     pub thumb_img: Vec<Option<ThumbPx>>,
-    /// Earliest time this entry may be retried after a transient failure.
-    pub retry_at: Vec<Option<std::time::Instant>>,
-    /// Consecutive failures, used to grow the backoff.
+    pub retry_at: Vec<Option<Instant>>,
     pub attempts: Vec<u8>,
-    /// Last decode path and source dimensions, for the preview caption.
-    /// The current preview (decoded at pane size), and which entry it belongs to.
-    pub preview_img: Option<(Arc<Vec<Px>>, u32, u32)>,
+    pub preview_img: Option<ThumbPx>,
     pub preview_entry: Option<usize>,
     pub decode_path: Vec<&'static str>,
-    /// 0 = still image, 1 = video.
     pub kind: Vec<u8>,
-    /// Duration in ms for videos, 0 otherwise.
     pub duration_ms: Vec<u32>,
-    /// Interned failure reason index (0 = no failure). See `App::reason_table`.
+    pub codec: Vec<String>,
     pub reason: Vec<u16>,
     pub src_dims: Vec<(u32, u32)>,
+
     pub sort: SortKey,
     pub desc: bool,
     pub mode: Mode,
+    pub show_hidden: bool,
+    pub filter: String,
     pub scroll: i64,
+    /// Cursor position in `view`.
     pub sel: usize,
+    /// Entry indices with a selection marker. The cursor is always included.
+    pub selected: BTreeSet<u32>,
+    pub anchor: Option<u32>,
+
     pub generation: u64,
     pub enum_ms: f64,
     pub err: Option<String>,
     pub scanning: bool,
-    /// True when a full-directory metadata pass is in flight (needed for
-    /// size/date sorting).
     pub full_meta: bool,
+    pub thumb: ThumbSize,
+    /// Selection debounce for preview requests.
+    pub last_sel: Instant,
+    /// Last preview request id, to avoid re-submitting every tick.
+    pub last_preview: u64,
+    /// Last time metadata was requested for this tab (backpressure).
+    pub last_meta_tick: Instant,
 }
 
-impl Pane {
-    pub fn new(cwd: PathBuf) -> Self {
+impl Tab {
+    pub fn new(key: TabId, cwd: PathBuf, show_hidden: bool, thumb: ThumbSize) -> Self {
         Self {
+            key,
+            history: History::new(cwd.clone()),
             cwd,
             table: NameTable::default(),
             order: Vec::new(),
+            view: Vec::new(),
             meta: Vec::new(),
             thumbs: Vec::new(),
             thumb_img: Vec::new(),
@@ -131,26 +223,107 @@ impl Pane {
             decode_path: Vec::new(),
             kind: Vec::new(),
             duration_ms: Vec::new(),
+            codec: Vec::new(),
             reason: Vec::new(),
             src_dims: Vec::new(),
             sort: SortKey::Name,
             desc: false,
             mode: Mode::Detailed,
+            show_hidden,
+            filter: String::new(),
             scroll: 0,
             sel: 0,
+            selected: BTreeSet::new(),
+            anchor: None,
             generation: 0,
             enum_ms: 0.0,
             err: None,
             scanning: false,
             full_meta: false,
+            thumb,
+            last_sel: Instant::now() - std::time::Duration::from_secs(1),
+            last_preview: 0,
+            last_meta_tick: Instant::now() - std::time::Duration::from_secs(1),
         }
     }
 
     pub fn len(&self) -> usize {
-        self.order.len()
+        self.view.len()
     }
 
+    #[inline]
+    pub fn entry(&self, item: usize) -> u32 {
+        self.view[item]
+    }
+
+    #[inline]
+    pub fn dtype(&self, item: usize) -> u8 {
+        self.table.ents[self.entry(item) as usize].dtype
+    }
+
+    #[inline]
+    pub fn raw_name(&self, item: usize) -> &[u8] {
+        let e = &self.table.ents[self.entry(item) as usize];
+        e.name(&self.table)
+    }
+
+    #[inline]
+    pub fn name(&self, item: usize) -> &str {
+        std::str::from_utf8(self.raw_name(item)).unwrap_or("�")
+    }
+
+    /// Path built from the raw entry bytes. Display text is never identity.
+    pub fn path(&self, item: usize) -> PathBuf {
+        use std::os::unix::ffi::OsStrExt;
+        self.cwd
+            .join(std::ffi::OsStr::from_bytes(self.raw_name(item)))
+    }
+
+    /// Display text that never hides an undecodable byte: invalid UTF-8 bytes
+    /// are rendered as `\xNN` instead of a replacement character.
+    pub fn display_name(&self, item: usize) -> String {
+        let raw = self.raw_name(item);
+        let mut out = String::with_capacity(raw.len());
+        let mut rest = raw;
+        while !rest.is_empty() {
+            match std::str::from_utf8(rest) {
+                Ok(s) => {
+                    out.push_str(s);
+                    break;
+                }
+                Err(e) => {
+                    let (valid, bad) = rest.split_at(e.valid_up_to());
+                    out.push_str(std::str::from_utf8(valid).unwrap_or(""));
+                    let n = e.error_len().unwrap_or(bad.len()).min(bad.len()).max(1);
+                    for b in &bad[..n] {
+                        out.push_str(&format!("\\x{b:02x}"));
+                    }
+                    rest = &bad[n..];
+                }
+            }
+        }
+        out
+    }
+
+    #[inline]
+    pub fn ext(&self, item: usize) -> &str {
+        let n = self.name(item);
+        match n.rfind('.') {
+            Some(p) if p > 0 && p + 1 < n.len() => &n[p + 1..],
+            _ => "",
+        }
+    }
+
+    pub fn is_dir(&self, item: usize) -> bool {
+        self.dtype(item) == millscale_io::DT_DIR
+    }
+
+    /// Install a fresh scan. Selection is preserved by entry name.
     pub fn install(&mut self, table: NameTable, order: Vec<u32>) {
+        let selected_name = self
+            .view
+            .get(self.sel)
+            .map(|&e| self.table.ents[e as usize].name(&self.table).to_vec());
         let n = table.len();
         self.table = table;
         self.order = order;
@@ -170,56 +343,36 @@ impl Pane {
         self.kind.resize(n, 0);
         self.duration_ms.clear();
         self.duration_ms.resize(n, 0);
+        self.codec.clear();
+        self.codec.resize(n, String::new());
         self.reason.clear();
         self.reason.resize(n, 0);
         self.src_dims.clear();
         self.src_dims.resize(n, (0, 0));
+        self.selected.clear();
+        self.anchor = None;
         self.scanning = false;
-        if self.sel >= n {
-            self.sel = n.saturating_sub(1);
+        self.rebuild_view();
+        if let Some(name) = selected_name
+            && let Some(pos) = (0..self.view.len()).find(|&i| {
+                self.table.ents[self.view[i] as usize].name(&self.table) == name.as_slice()
+            })
+        {
+            self.sel = pos;
+            self.selected.insert(self.entry(pos));
+            self.anchor = Some(self.entry(pos));
         }
+        self.sel = self.sel.min(self.len().saturating_sub(1));
     }
 
-    /// Frame position of the decoded still, in ms (0 when unknown).
-    pub fn pts_ms_of(&self, _entry: usize) -> u32 {
-        0
-    }
-
-    #[inline]
-    pub fn dtype(&self, item: usize) -> u8 {
-        let idx = self.order[item] as usize;
-        self.table.ents[idx].dtype
-    }
-
-    #[inline]
-    pub fn name(&self, item: usize) -> &str {
-        let idx = self.order[item] as usize;
-        let b = self.table.ents[idx].name(&self.table);
-        std::str::from_utf8(b).unwrap_or("?")
-    }
-
-    #[inline]
-    pub fn ext(&self, item: usize) -> &str {
-        let n = self.name(item);
-        match n.rfind('.') {
-            Some(p) if p > 0 && p + 1 < n.len() => &n[p + 1..],
-            _ => "",
-        }
-    }
-
-    pub fn is_dir(&self, item: usize) -> bool {
-        self.dtype(item) == millscale_io::DT_DIR
-    }
-
-    /// Recompute display order. Directories always come first, as in every
-    /// dual-pane manager ever made.
+    /// Rebuild the filtered/sorted display order. The sort pass runs over
+    /// entries; the filter pass is a cheap linear scan.
     pub fn resort(&mut self) {
         let n = self.order.len();
         if n == 0 {
+            self.view.clear();
             return;
         }
-        // Indexed by *entry* index, not display position, because the values
-        // inside `order` are entry indices.
         let dirs: Vec<bool> = self
             .table
             .ents
@@ -231,7 +384,6 @@ impl Pane {
         let meta = &self.meta;
         let table = &self.table;
         let order = &mut self.order;
-
         order.sort_unstable_by(|&a, &b| {
             let da = dirs[a as usize];
             let db = dirs[b as usize];
@@ -239,42 +391,403 @@ impl Pane {
                 return db.cmp(&da);
             }
             let ord = match key {
-                SortKey::Name => {
-                    let na = table.ents[a as usize].name(table);
-                    let nb = table.ents[b as usize].name(table);
-                    cmp_ci(na, nb)
-                }
-                SortKey::Size => {
-                    let ma = &meta[a as usize];
-                    let mb = &meta[b as usize];
-                    // Unloaded entries sort after loaded ones, never as zero bytes.
-                    match (ma.loaded, mb.loaded) {
-                        (true, true) => ma.size.cmp(&mb.size),
-                        (true, false) => std::cmp::Ordering::Less,
-                        (false, true) => std::cmp::Ordering::Greater,
-                        (false, false) => std::cmp::Ordering::Equal,
-                    }
-                }
-                SortKey::Mtime => {
-                    let ma = &meta[a as usize];
-                    let mb = &meta[b as usize];
-                    match (ma.loaded, mb.loaded) {
-                        (true, true) => ma.mtime.cmp(&mb.mtime),
-                        (true, false) => std::cmp::Ordering::Less,
-                        (false, true) => std::cmp::Ordering::Greater,
-                        (false, false) => std::cmp::Ordering::Equal,
-                    }
-                }
+                SortKey::Name => cmp_ci(
+                    table.ents[a as usize].name(table),
+                    table.ents[b as usize].name(table),
+                ),
+                SortKey::Size => match (meta[a as usize].loaded, meta[b as usize].loaded) {
+                    (true, true) => meta[a as usize].size.cmp(&meta[b as usize].size),
+                    (true, false) => std::cmp::Ordering::Less,
+                    (false, true) => std::cmp::Ordering::Greater,
+                    (false, false) => std::cmp::Ordering::Equal,
+                },
+                SortKey::Mtime => match (meta[a as usize].loaded, meta[b as usize].loaded) {
+                    (true, true) => meta[a as usize].mtime.cmp(&meta[b as usize].mtime),
+                    (true, false) => std::cmp::Ordering::Less,
+                    (false, true) => std::cmp::Ordering::Greater,
+                    (false, false) => std::cmp::Ordering::Equal,
+                },
             };
-            // Stable tie-break on name keeps the list from jittering as metadata
-            // streams in.
             let ord = ord.then_with(|| {
-                let na = table.ents[a as usize].name(table);
-                let nb = table.ents[b as usize].name(table);
-                cmp_ci(na, nb)
+                cmp_ci(
+                    table.ents[a as usize].name(table),
+                    table.ents[b as usize].name(table),
+                )
             });
             if desc { ord.reverse() } else { ord }
         });
+        self.rebuild_view();
+    }
+
+    pub fn rebuild_view(&mut self) {
+        let selected_name = self
+            .view
+            .get(self.sel)
+            .map(|&e| self.table.ents[e as usize].name(&self.table).to_vec());
+        let filter = self.filter.to_lowercase();
+        let f = filter.as_bytes();
+        let show_hidden = self.show_hidden;
+        let table = &self.table;
+        self.view.clear();
+        self.view.reserve(self.order.len());
+        for &e in &self.order {
+            let name = table.ents[e as usize].name(table);
+            if !show_hidden && name.first() == Some(&b'.') {
+                continue;
+            }
+            if !f.is_empty() && !contains_ci(name, f) {
+                continue;
+            }
+            self.view.push(e);
+        }
+        // Keep multi-selection only for entries that are still visible under the
+        // current filter; a filtered-out entry must not inflate the selected
+        // count or be silently acted on later.
+        let visible: std::collections::HashSet<u32> = self.view.iter().copied().collect();
+        self.selected.retain(|e| visible.contains(e));
+        if let Some(name) = selected_name
+            && let Some(pos) = (0..self.view.len()).find(|&i| {
+                self.table.ents[self.view[i] as usize].name(&self.table) == name.as_slice()
+            })
+        {
+            self.sel = pos;
+        }
+        if self.view.is_empty() {
+            self.sel = 0;
+            self.selected.clear();
+            self.anchor = None;
+        } else {
+            self.sel = self.sel.min(self.view.len() - 1);
+            let e = self.entry(self.sel);
+            self.selected.insert(e);
+            if self.anchor.is_none() {
+                self.anchor = Some(e);
+            }
+        }
+    }
+
+    /// Synchronise a single-selection cursor (used by plain navigation).
+    pub fn select_cursor(&mut self) {
+        if self.view.is_empty() {
+            return;
+        }
+        let e = self.entry(self.sel.min(self.view.len() - 1));
+        self.selected.clear();
+        self.selected.insert(e);
+        if self.anchor.is_none() {
+            self.anchor = Some(e);
+        }
+    }
+
+    pub fn selected_entries(&self) -> Vec<usize> {
+        self.selected
+            .iter()
+            .filter(|&&e| (e as usize) < self.table.ents.len())
+            .map(|&e| e as usize)
+            .collect()
+    }
+
+    pub fn selected_bytes(&self) -> u64 {
+        self.selected
+            .iter()
+            .map(|&e| self.meta.get(e as usize).map(|m| m.size).unwrap_or(0))
+            .sum()
+    }
+
+    pub fn thumb_px(&self, e: usize) -> Option<&ThumbPx> {
+        self.thumb_img.get(e).and_then(|o| o.as_ref())
+    }
+}
+
+pub struct Pane {
+    pub id: PaneId,
+    pub tabs: Vec<Tab>,
+    pub active: usize,
+}
+
+impl Pane {
+    pub fn new(id: PaneId, tab: Tab) -> Self {
+        Self {
+            id,
+            tabs: vec![tab],
+            active: 0,
+        }
+    }
+    #[inline]
+    pub fn tab(&self) -> &Tab {
+        &self.tabs[self.active]
+    }
+    #[inline]
+    pub fn tab_mut(&mut self) -> &mut Tab {
+        &mut self.tabs[self.active]
+    }
+}
+
+// ---------------------------------------------------------------- layout
+
+#[derive(Clone, Debug)]
+pub enum LayoutNode {
+    Leaf(PaneId),
+    H {
+        a: Box<LayoutNode>,
+        b: Box<LayoutNode>,
+        ratio: f32,
+    },
+    V {
+        a: Box<LayoutNode>,
+        b: Box<LayoutNode>,
+        ratio: f32,
+    },
+}
+
+impl LayoutNode {
+    pub fn from_preset(preset: LayoutPreset, ids: &[PaneId]) -> Self {
+        let leaf = |i: usize| LayoutNode::Leaf(ids[i.min(ids.len() - 1)]);
+        match preset {
+            LayoutPreset::Single => leaf(0),
+            LayoutPreset::DualH => LayoutNode::H {
+                a: Box::new(leaf(0)),
+                b: Box::new(leaf(1)),
+                ratio: 0.5,
+            },
+            LayoutPreset::DualV => LayoutNode::V {
+                a: Box::new(leaf(0)),
+                b: Box::new(leaf(1)),
+                ratio: 0.5,
+            },
+            LayoutPreset::Triple => LayoutNode::H {
+                a: Box::new(leaf(0)),
+                b: Box::new(LayoutNode::V {
+                    a: Box::new(leaf(1)),
+                    b: Box::new(leaf(2)),
+                    ratio: 0.5,
+                }),
+                ratio: 0.5,
+            },
+            LayoutPreset::Quad => LayoutNode::H {
+                a: Box::new(LayoutNode::V {
+                    a: Box::new(leaf(0)),
+                    b: Box::new(leaf(1)),
+                    ratio: 0.5,
+                }),
+                b: Box::new(LayoutNode::V {
+                    a: Box::new(leaf(2)),
+                    b: Box::new(leaf(3)),
+                    ratio: 0.5,
+                }),
+                ratio: 0.5,
+            },
+        }
+    }
+
+    pub fn leaves(&self) -> Vec<PaneId> {
+        let mut out = Vec::new();
+        self.collect(&mut out);
+        out
+    }
+    fn collect(&self, out: &mut Vec<PaneId>) {
+        match self {
+            LayoutNode::Leaf(id) => out.push(*id),
+            LayoutNode::H { a, b, .. } | LayoutNode::V { a, b, .. } => {
+                a.collect(out);
+                b.collect(out);
+            }
+        }
+    }
+
+    /// Arrange panes inside `area`; also returns divider hit rectangles with the
+    /// path used to identify the split while dragging.
+    pub fn arrange(
+        &self,
+        area: Rect,
+        out: &mut Vec<(PaneId, Rect)>,
+        divs: &mut Vec<(Rect, Vec<u8>)>,
+        path: &mut Vec<u8>,
+    ) {
+        match self {
+            LayoutNode::Leaf(id) => out.push((*id, area)),
+            LayoutNode::H { a, b, ratio } => {
+                let split = ((area.w as f32 * ratio).round() as i32)
+                    .clamp(crate::theme::MIN_PANE_W, area.w - crate::theme::MIN_PANE_W);
+                path.push(0);
+                a.arrange(
+                    Rect {
+                        x: area.x,
+                        y: area.y,
+                        w: split,
+                        h: area.h,
+                    },
+                    out,
+                    divs,
+                    path,
+                );
+                path.pop();
+                path.push(1);
+                b.arrange(
+                    Rect {
+                        x: area.x + split,
+                        y: area.y,
+                        w: area.w - split,
+                        h: area.h,
+                    },
+                    out,
+                    divs,
+                    path,
+                );
+                path.pop();
+                divs.push((
+                    Rect {
+                        x: area.x + split - 3,
+                        y: area.y,
+                        w: 6,
+                        h: area.h,
+                    },
+                    path.clone(),
+                ));
+            }
+            LayoutNode::V { a, b, ratio } => {
+                let split = ((area.h as f32 * ratio).round() as i32)
+                    .clamp(crate::theme::MIN_PANE_H, area.h - crate::theme::MIN_PANE_H);
+                path.push(0);
+                a.arrange(
+                    Rect {
+                        x: area.x,
+                        y: area.y,
+                        w: area.w,
+                        h: split,
+                    },
+                    out,
+                    divs,
+                    path,
+                );
+                path.pop();
+                path.push(1);
+                b.arrange(
+                    Rect {
+                        x: area.x,
+                        y: area.y + split,
+                        w: area.w,
+                        h: area.h - split,
+                    },
+                    out,
+                    divs,
+                    path,
+                );
+                path.pop();
+                divs.push((
+                    Rect {
+                        x: area.x,
+                        y: area.y + split - 3,
+                        w: area.w,
+                        h: 6,
+                    },
+                    path.clone(),
+                ));
+            }
+        }
+    }
+
+    pub fn apply_ratios(&mut self, ratios: &[f32], i: &mut usize) {
+        match self {
+            LayoutNode::Leaf(_) => {}
+            LayoutNode::H { a, b, ratio } | LayoutNode::V { a, b, ratio } => {
+                if let Some(r) = ratios.get(*i) {
+                    *ratio = r.clamp(0.12, 0.88);
+                }
+                *i += 1;
+                a.apply_ratios(ratios, i);
+                b.apply_ratios(ratios, i);
+            }
+        }
+    }
+
+    pub fn collect_ratios(&self, out: &mut Vec<f32>) {
+        match self {
+            LayoutNode::Leaf(_) => {}
+            LayoutNode::H { a, b, ratio } | LayoutNode::V { a, b, ratio } => {
+                out.push(*ratio);
+                a.collect_ratios(out);
+                b.collect_ratios(out);
+            }
+        }
+    }
+
+    /// Adjust the ratio of the split at `path` given a pointer coordinate.
+    pub fn drag(&mut self, path: &[u8], area: Rect, (mx, my): (i32, i32)) {
+        if path.is_empty() {
+            return;
+        }
+        match self {
+            LayoutNode::Leaf(_) => {}
+            LayoutNode::H { a, b, ratio } => {
+                let split = ((area.w as f32 * *ratio).round() as i32)
+                    .clamp(crate::theme::MIN_PANE_W, area.w - crate::theme::MIN_PANE_W);
+                if path[0] == 0 {
+                    a.drag(
+                        &path[1..],
+                        Rect {
+                            x: area.x,
+                            y: area.y,
+                            w: split,
+                            h: area.h,
+                        },
+                        (mx, my),
+                    );
+                } else {
+                    b.drag(
+                        &path[1..],
+                        Rect {
+                            x: area.x + split,
+                            y: area.y,
+                            w: area.w - split,
+                            h: area.h,
+                        },
+                        (mx, my),
+                    );
+                }
+                if path.len() == 1 {
+                    let r = (mx - area.x) as f32 / area.w.max(1) as f32;
+                    *ratio = r.clamp(
+                        crate::theme::MIN_PANE_W as f32 / area.w.max(1) as f32,
+                        1.0 - crate::theme::MIN_PANE_W as f32 / area.w.max(1) as f32,
+                    );
+                }
+            }
+            LayoutNode::V { a, b, ratio } => {
+                let split = ((area.h as f32 * *ratio).round() as i32)
+                    .clamp(crate::theme::MIN_PANE_H, area.h - crate::theme::MIN_PANE_H);
+                if path[0] == 0 {
+                    a.drag(
+                        &path[1..],
+                        Rect {
+                            x: area.x,
+                            y: area.y,
+                            w: area.w,
+                            h: split,
+                        },
+                        (mx, my),
+                    );
+                } else {
+                    b.drag(
+                        &path[1..],
+                        Rect {
+                            x: area.x,
+                            y: area.y + split,
+                            w: area.w,
+                            h: area.h - split,
+                        },
+                        (mx, my),
+                    );
+                }
+                if path.len() == 1 {
+                    let r = (my - area.y) as f32 / area.h.max(1) as f32;
+                    *ratio = r.clamp(
+                        crate::theme::MIN_PANE_H as f32 / area.h.max(1) as f32,
+                        1.0 - crate::theme::MIN_PANE_H as f32 / area.h.max(1) as f32,
+                    );
+                }
+            }
+        }
     }
 }
 
@@ -292,27 +805,152 @@ pub fn cmp_ci(a: &[u8], b: &[u8]) -> std::cmp::Ordering {
     a.len().cmp(&b.len())
 }
 
-// ---------------------------------------------------------------- layout
-
-pub const ROW_H: i32 = 21;
-pub const CELL_W: i32 = 152;
-pub const CELL_H: i32 = 136;
-pub const THUMB_H: i32 = 98;
-
-/// Columns of items per visual row for a given pane width and mode.
 #[inline]
-pub fn cols_for(mode: Mode, width: i32) -> i32 {
-    match mode {
-        Mode::Detailed | Mode::Preview => 1,
-        Mode::Thumbs => (width / CELL_W).max(1),
+fn contains_ci(hay: &[u8], needle: &[u8]) -> bool {
+    if needle.is_empty() {
+        return true;
     }
+    if needle.len() > hay.len() {
+        return false;
+    }
+    for i in 0..=hay.len() - needle.len() {
+        if hay[i..i + needle.len()]
+            .iter()
+            .zip(needle)
+            .all(|(a, b)| a.to_ascii_lowercase() == *b)
+        {
+            return true;
+        }
+    }
+    false
 }
 
-#[inline]
-pub fn row_h_for(mode: Mode) -> i32 {
-    match mode {
-        Mode::Detailed => ROW_H,
-        Mode::Thumbs => CELL_H,
-        Mode::Preview => ROW_H,
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn history_truncates_forward_entries() {
+        let mut h = History::new(PathBuf::from("/a"));
+        h.push(PathBuf::from("/b"));
+        h.push(PathBuf::from("/c"));
+        assert_eq!(h.back(), Some(PathBuf::from("/b")));
+        h.push(PathBuf::from("/d"));
+        assert!(!h.can_forward());
+        assert_eq!(
+            h.entries,
+            vec![
+                PathBuf::from("/a"),
+                PathBuf::from("/b"),
+                PathBuf::from("/d")
+            ]
+        );
+    }
+
+    #[test]
+    fn layout_arrangement_keeps_minimums_and_paths() {
+        let ids = [1u64, 2, 3, 4];
+        let tree = LayoutNode::from_preset(LayoutPreset::Quad, &ids);
+        let area = Rect {
+            x: 0,
+            y: 0,
+            w: 1600,
+            h: 900,
+        };
+        let mut panes = Vec::new();
+        let mut divs = Vec::new();
+        let mut path = Vec::new();
+        tree.arrange(area, &mut panes, &mut divs, &mut path);
+        assert_eq!(panes.len(), 4);
+        assert_eq!(divs.len(), 3);
+        assert_eq!(panes.iter().map(|(id, _)| *id).collect::<Vec<_>>(), ids);
+        for (_, r) in &panes {
+            assert!(r.w >= crate::theme::MIN_PANE_W);
+            assert!(r.h >= crate::theme::MIN_PANE_H);
+        }
+        assert!(divs.iter().any(|(_, p)| p.is_empty()));
+        assert!(divs.iter().any(|(_, p)| p == &vec![0]));
+    }
+
+    #[test]
+    fn layout_drag_clamps_ratio() {
+        let ids = [1u64, 2];
+        let mut tree = LayoutNode::from_preset(LayoutPreset::DualH, &ids);
+        let area = Rect {
+            x: 0,
+            y: 0,
+            w: 1000,
+            h: 500,
+        };
+        tree.drag(&[], area, (-500, 0));
+        let mut ratios = Vec::new();
+        tree.collect_ratios(&mut ratios);
+        assert!(ratios[0] >= 0.32 - f32::EPSILON);
+        tree.drag(&[], area, (5000, 0));
+        let mut ratios = Vec::new();
+        tree.collect_ratios(&mut ratios);
+        assert!(ratios[0] <= 0.68 + f32::EPSILON);
+    }
+
+    #[test]
+    fn filter_and_hidden_are_applied_to_view_not_identity() {
+        let mut t = Tab::new(1, PathBuf::from("/"), false, ThumbSize::Medium);
+        // Build a synthetic table through the public parser-independent fields.
+        use millscale_io::dirent::Ent;
+        let names = ["alpha.txt", ".hidden", "beta.rs"];
+        let mut off = 0u32;
+        for n in names {
+            t.table.names.extend_from_slice(n.as_bytes());
+            t.table.names.push(0);
+            t.table.ents.push(Ent {
+                off,
+                len: n.len() as u32,
+                dtype: millscale_io::DT_REG,
+            });
+            off += n.len() as u32 + 1;
+        }
+        t.order = vec![0, 1, 2];
+        t.rebuild_view();
+        assert_eq!(t.len(), 2);
+        assert_eq!(t.name(0), "alpha.txt");
+        t.filter = "BETA".into();
+        t.rebuild_view();
+        assert_eq!(t.len(), 1);
+        assert_eq!(t.name(0), "beta.rs");
+        t.filter.clear();
+        t.show_hidden = true;
+        t.rebuild_view();
+        assert_eq!(t.len(), 3);
+    }
+
+    #[test]
+    fn selection_is_preserved_across_sort() {
+        let mut t = Tab::new(1, PathBuf::from("/"), false, ThumbSize::Medium);
+        use millscale_io::dirent::Ent;
+        let names = ["c", "a", "b"];
+        let mut off = 0u32;
+        for n in names {
+            t.table.names.extend_from_slice(n.as_bytes());
+            t.table.names.push(0);
+            t.table.ents.push(Ent {
+                off,
+                len: 1,
+                dtype: millscale_io::DT_REG,
+            });
+            off += 2;
+        }
+        t.order = vec![0, 1, 2];
+        t.meta = vec![Meta::default(); 3];
+        t.rebuild_view();
+        t.sel = 0;
+        t.select_cursor();
+        let selected = t.entry(0);
+        t.sort = SortKey::Name;
+        t.resort();
+        assert_eq!(t.entry(t.sel), selected);
+        assert_eq!(t.name(t.sel), "c");
+        t.desc = true;
+        t.resort();
+        assert_eq!(t.entry(t.sel), selected);
     }
 }

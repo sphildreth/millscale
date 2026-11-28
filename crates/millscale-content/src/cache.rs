@@ -18,14 +18,23 @@
 use std::collections::HashMap;
 use std::fs;
 use std::io::{Read, Write};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 const MAGIC: &[u8; 4] = b"MST1";
-const VERSION: u16 = 3;
+/// Bumped whenever the header layout or CRC coverage changes. Older entries
+/// fail validation and are removed by the normal self-healing path.
+const VERSION: u16 = 4;
 const HEADER: usize = 64;
 const TMP_MAX_AGE_SECS: i64 = 3600;
+/// Marker proving this directory belongs to Millscale. Without it the cache
+/// refuses to sweep, evict or clear anything.
+const MARKER: &str = ".millscale-cache";
+const MARKER_TEXT: &[u8] = b"millscale thumbnail cache v1\n";
+const MAX_ENTRY_BYTES: usize = 512 << 20;
+static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone, Debug)]
 pub struct Key {
@@ -96,6 +105,7 @@ pub fn crc32(data: &[u8]) -> u32 {
 
 #[derive(Default, Clone, Copy)]
 pub struct CacheStats {
+    pub trusted: bool,
     pub entries: usize,
     pub bytes: usize,
     pub hits: u64,
@@ -152,6 +162,10 @@ pub struct DiskCache {
     idx: Mutex<Idx>,
     c: Counters,
     tick: AtomicU64,
+    /// False when the directory is absent/unwritable or was not created by
+    /// Millscale. In that state reads and writes are disabled and nothing is
+    /// ever deleted.
+    trusted: bool,
 }
 
 struct Idx {
@@ -161,7 +175,7 @@ struct Idx {
 
 impl DiskCache {
     pub fn open(dir: PathBuf, budget: usize) -> Self {
-        let _ = fs::create_dir_all(&dir);
+        let trusted = prepare_owned_dir(&dir);
         let cache = Self {
             dir,
             budget,
@@ -171,9 +185,16 @@ impl DiskCache {
             }),
             c: Counters::new(),
             tick: AtomicU64::new(1),
+            trusted,
         };
-        cache.sweep();
+        if trusted {
+            cache.sweep();
+        }
         cache
+    }
+
+    pub fn trusted(&self) -> bool {
+        self.trusted
     }
 
     pub fn dir(&self) -> &Path {
@@ -187,51 +208,63 @@ impl DiskCache {
 
     /// Startup maintenance: drop leftover temp files and bring the cache under
     /// budget. Also learns what is already there so eviction is cheap later.
+    /// Only Millscale-owned shard directories are touched; foreign files and
+    /// symlinks are left alone.
     pub fn sweep(&self) {
+        if !self.trusted {
+            return;
+        }
         let now = now_secs();
         let mut total = 0usize;
         let mut map: HashMap<u64, Ent> = HashMap::new();
-        if let Ok(shards) = fs::read_dir(&self.dir) {
-            for shard in shards.flatten() {
-                let sp = shard.path();
-                if !sp.is_dir() {
+        let Ok(shards) = fs::read_dir(&self.dir) else {
+            return;
+        };
+        for shard in shards.flatten() {
+            let sp = shard.path();
+            let Some(name) = sp.file_name().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            if !is_shard_name(name) {
+                continue;
+            }
+            let Ok(sm) = fs::symlink_metadata(&sp) else {
+                continue;
+            };
+            if !sm.file_type().is_dir() || sm.file_type().is_symlink() {
+                continue;
+            }
+            let Ok(files) = fs::read_dir(&sp) else {
+                continue;
+            };
+            for f in files.flatten() {
+                let p = f.path();
+                let name = f.file_name().to_string_lossy().to_string();
+                let Ok(fm) = fs::symlink_metadata(&p) else {
+                    continue;
+                };
+                if !fm.file_type().is_file() {
                     continue;
                 }
-                if let Ok(files) = fs::read_dir(&sp) {
-                    for f in files.flatten() {
-                        let p = f.path();
-                        let name = f.file_name().to_string_lossy().to_string();
-                        let meta = match f.metadata() {
-                            Ok(m) => m,
-                            Err(_) => continue,
-                        };
-                        if name.ends_with(".tmp") {
-                            if mtime_secs(&meta) + TMP_MAX_AGE_SECS < now {
-                                let _ = fs::remove_file(&p);
-                            }
-                            continue;
-                        }
-                        if !name.ends_with(".mst") {
-                            continue;
-                        }
-                        let size = meta.len() as usize;
-                        total += size;
-                        if let Some(h) = name
-                            .split('-')
-                            .next()
-                            .and_then(|s| u64::from_str_radix(s, 16).ok())
-                        {
-                            map.insert(
-                                h,
-                                Ent {
-                                    bytes: size as u64,
-                                    last: mtime_secs(&meta).max(0) as u64,
-                                    path: p.clone(),
-                                },
-                            );
-                        }
+                if name.ends_with(".tmp") {
+                    if mtime_secs(&fm) + TMP_MAX_AGE_SECS < now {
+                        let _ = fs::remove_file(&p);
                     }
+                    continue;
                 }
+                let Some(h) = parse_entry_name(&name) else {
+                    continue;
+                };
+                let size = fm.len() as usize;
+                total += size;
+                map.insert(
+                    h,
+                    Ent {
+                        bytes: size as u64,
+                        last: mtime_secs(&fm).max(0) as u64,
+                        path: p.clone(),
+                    },
+                );
             }
         }
         let mut idx = self.idx.lock().unwrap();
@@ -252,6 +285,10 @@ impl DiskCache {
     /// be smaller than `key.tw`/`key.th` because the image was aspect-fitted.
     /// Returns pixels, dimensions, kind (0 image / 1 video) and duration in ms.
     pub fn get(&self, key: &Key) -> Option<(Vec<u32>, u32, u32, u8, u32)> {
+        if !self.trusted {
+            Counters::bump(&self.c.misses, 1);
+            return None;
+        }
         let p = self.path_for(key);
         let mut f = match fs::File::open(&p) {
             Ok(f) => f,
@@ -260,17 +297,23 @@ impl DiskCache {
                 return None;
             }
         };
-        let mut buf = Vec::new();
-        if f.read_to_end(&mut buf).is_err() || buf.len() < HEADER {
-            self.discard(&p, &key.hash, false);
+        let Ok(meta) = f.metadata() else {
+            Counters::bump(&self.c.misses, 1);
+            return None;
+        };
+        if !meta.is_file() || meta.len() < HEADER as u64 {
+            self.discard(&p, &key.hash);
             Counters::bump(&self.c.misses, 1);
             return None;
         }
-        Counters::bump(&self.c.bytes_read, buf.len() as u64);
-
-        let hdr = &buf[..HEADER];
+        let mut hdr = [0u8; HEADER];
+        if f.read_exact(&mut hdr).is_err() {
+            self.discard(&p, &key.hash);
+            Counters::bump(&self.c.misses, 1);
+            return None;
+        }
         if &hdr[0..4] != MAGIC {
-            self.discard(&p, &key.hash, true);
+            self.discard(&p, &key.hash);
             Counters::bump(&self.c.corrupt, 1);
             Counters::bump(&self.c.misses, 1);
             return None;
@@ -289,14 +332,18 @@ impl DiskCache {
         let kind = hdr[6];
         let duration_ms = u32::from_le_bytes([hdr[60], hdr[61], hdr[62], hdr[63]]);
 
-        let bad_header = crc32(&hdr[..56]) != crc_header
+        // Validate everything before allocating or reading the payload. A corrupt
+        // header cannot make us read an arbitrary amount of data.
+        let bad_header = header_crc(&hdr) != crc_header
             || ver != VERSION
             || pw == 0
             || ph == 0
-            || (pw as usize) * (ph as usize) * 4 != payload_len
-            || buf.len() != HEADER + payload_len;
+            || (pw as usize).saturating_mul(ph as usize).saturating_mul(4) != payload_len
+            || payload_len > self.budget
+            || payload_len > MAX_ENTRY_BYTES
+            || meta.len() != (HEADER + payload_len) as u64;
         if bad_header {
-            self.discard(&p, &key.hash, true);
+            self.discard(&p, &key.hash);
             Counters::bump(&self.c.corrupt, 1);
             Counters::bump(&self.c.misses, 1);
             return None;
@@ -308,18 +355,25 @@ impl DiskCache {
             || tw != key.tw
             || th != key.th
         {
-            self.discard(&p, &key.hash, false);
+            self.discard(&p, &key.hash);
             Counters::bump(&self.c.stale, 1);
             Counters::bump(&self.c.misses, 1);
             return None;
         }
-        let payload = &buf[HEADER..];
-        if crc32(payload) != crc_payload {
-            self.discard(&p, &key.hash, true);
+        let mut payload = vec![0u8; payload_len];
+        if f.read_exact(&mut payload).is_err() {
+            self.discard(&p, &key.hash);
             Counters::bump(&self.c.corrupt, 1);
             Counters::bump(&self.c.misses, 1);
             return None;
         }
+        if crc32(&payload) != crc_payload {
+            self.discard(&p, &key.hash);
+            Counters::bump(&self.c.corrupt, 1);
+            Counters::bump(&self.c.misses, 1);
+            return None;
+        }
+        Counters::bump(&self.c.bytes_read, (HEADER + payload_len) as u64);
 
         let mut px = Vec::with_capacity((pw * ph) as usize);
         for c in payload.as_chunks::<4>().0 {
@@ -337,7 +391,7 @@ impl DiskCache {
     }
 
     pub fn put(&self, key: &Key, pw: u32, ph: u32, px: &[u32], kind: u8, duration_ms: u32) {
-        if px.is_empty() {
+        if !self.trusted || px.is_empty() {
             return;
         }
         let payload_len = px.len() * 4;
@@ -360,22 +414,55 @@ impl DiskCache {
         hdr[40..48].copy_from_slice(&key.hash.to_le_bytes());
         hdr[48..52].copy_from_slice(&(payload_len as u32).to_le_bytes());
         hdr[52..56].copy_from_slice(&crc32(&payload).to_le_bytes());
-        // Every field covered by the header CRC must be written *before* it is
-        // computed, or the entry validates as corrupt on read and self-heals away.
         hdr[6] = kind;
         hdr[60..64].copy_from_slice(&duration_ms.to_le_bytes());
-        let hcrc = crc32(&hdr[..56]);
+        let hcrc = header_crc(&hdr);
         hdr[56..60].copy_from_slice(&hcrc.to_le_bytes());
 
         let p = self.path_for(key);
-        let dir = p.parent().unwrap();
-        let _ = fs::create_dir_all(dir);
-        let tmp = p.with_extension("tmp");
+        let Some(dir) = p.parent() else { return };
+        if fs::create_dir_all(dir).is_err() {
+            return;
+        }
+        // Refuse to write through a symlinked shard planted inside the cache.
+        let Ok(sm) = fs::symlink_metadata(dir) else {
+            return;
+        };
+        if !sm.file_type().is_dir() || sm.file_type().is_symlink() {
+            return;
+        }
+        let mut tmp = PathBuf::new();
+        let mut file = None;
+        for _ in 0..8 {
+            let n = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+            tmp = dir.join(format!(
+                "{:016x}-{}x{}.{}.{}.tmp",
+                key.hash,
+                key.tw,
+                key.th,
+                std::process::id(),
+                n
+            ));
+            match fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&tmp)
+            {
+                Ok(f) => {
+                    file = Some(f);
+                    break;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(_) => return,
+            }
+        }
+        let Some(mut f) = file else { return };
         let ok = (|| -> std::io::Result<()> {
-            let mut f = fs::File::create(&tmp)?;
             f.write_all(&hdr)?;
             f.write_all(&payload)?;
             f.sync_data()?;
+            drop(f);
             fs::rename(&tmp, &p)?;
             Ok(())
         })();
@@ -404,7 +491,10 @@ impl DiskCache {
         self.enforce();
     }
 
-    fn discard(&self, p: &Path, hash: &u64, _corrupt: bool) {
+    fn discard(&self, p: &Path, hash: &u64) {
+        if !self.trusted || !inside_cache(&self.dir, p) {
+            return;
+        }
         let _ = fs::remove_file(p);
         if let Ok(mut idx) = self.idx.lock()
             && let Some(e) = idx.map.remove(hash)
@@ -440,14 +530,43 @@ impl DiskCache {
             }
         }
         for v in victims {
-            let _ = fs::remove_file(v);
+            if inside_cache(&self.dir, &v) {
+                let _ = fs::remove_file(v);
+            }
         }
     }
 
+    /// Remove only Millscale shard directories and cache files. The cache root
+    /// must carry the ownership marker; foreign files, symlinks and unrelated
+    /// directories are never traversed or deleted.
     pub fn clear(&self) {
-        if let Ok(shards) = fs::read_dir(&self.dir) {
-            for s in shards.flatten() {
-                let _ = fs::remove_dir_all(s.path());
+        if !self.trusted {
+            return;
+        }
+        let Ok(entries) = fs::read_dir(&self.dir) else {
+            return;
+        };
+        for e in entries.flatten() {
+            let p = e.path();
+            let name = match p.file_name().and_then(|s| s.to_str()) {
+                Some(n) => n,
+                None => continue,
+            };
+            if name == MARKER {
+                continue;
+            }
+            let Ok(md) = fs::symlink_metadata(&p) else {
+                continue;
+            };
+            if md.file_type().is_symlink() {
+                continue;
+            }
+            if md.file_type().is_dir() {
+                if is_shard_name(name) {
+                    let _ = fs::remove_dir_all(&p);
+                }
+            } else if name.ends_with(".mst") || name.ends_with(".tmp") {
+                let _ = fs::remove_file(&p);
             }
         }
         if let Ok(mut idx) = self.idx.lock() {
@@ -462,6 +581,7 @@ impl DiskCache {
             Err(_) => (0, 0),
         };
         CacheStats {
+            trusted: self.trusted,
             entries,
             bytes,
             hits: self.c.hits.load(Ordering::Relaxed),
@@ -477,6 +597,112 @@ impl DiskCache {
     }
 }
 
+fn prepare_owned_dir(dir: &Path) -> bool {
+    if let Ok(md) = fs::symlink_metadata(dir) {
+        if md.file_type().is_symlink() || !md.is_dir() {
+            return false;
+        }
+    } else {
+        if fs::create_dir_all(dir).is_err() {
+            return false;
+        }
+        let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o700));
+    }
+    let marker = dir.join(MARKER);
+    match fs::read(&marker) {
+        Ok(text) => text == MARKER_TEXT,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            // A directory is adopted only if it is empty or already has exactly
+            // the shape this cache creates. Never adopt an arbitrary directory.
+            let empty = fs::read_dir(dir)
+                .map(|mut it| it.next().is_none())
+                .unwrap_or(false);
+            if !empty && !looks_like_owned_cache(dir) {
+                return false;
+            }
+            match fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&marker)
+            {
+                Ok(mut f) => f.write_all(MARKER_TEXT).is_ok(),
+                Err(_) => false,
+            }
+        }
+        Err(_) => false,
+    }
+}
+
+fn looks_like_owned_cache(dir: &Path) -> bool {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return false;
+    };
+    for e in entries.flatten() {
+        let p = e.path();
+        let Some(name) = p.file_name().and_then(|s| s.to_str()) else {
+            return false;
+        };
+        let Ok(md) = fs::symlink_metadata(&p) else {
+            return false;
+        };
+        if md.file_type().is_symlink() {
+            return false;
+        }
+        if md.file_type().is_dir() {
+            if !is_shard_name(name) {
+                return false;
+            }
+            let Ok(files) = fs::read_dir(&p) else {
+                return false;
+            };
+            for f in files.flatten() {
+                let n = f.file_name().to_string_lossy().to_string();
+                if !n.ends_with(".mst") && !n.ends_with(".tmp") {
+                    return false;
+                }
+            }
+        } else if !name.ends_with(".mst") && !name.ends_with(".tmp") {
+            return false;
+        }
+    }
+    true
+}
+
+fn is_shard_name(s: &str) -> bool {
+    s.len() == 2 && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// Accepted entry filename: `<16 hex>-<w>x<h>.mst`.
+fn parse_entry_name(s: &str) -> Option<u64> {
+    let stem = s.strip_suffix(".mst")?;
+    let (hash, rest) = stem.split_once('-')?;
+    if hash.len() != 16 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let (w, h) = rest.split_once('x')?;
+    if w.is_empty()
+        || h.is_empty()
+        || !w.bytes().all(|b| b.is_ascii_digit())
+        || !h.bytes().all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    u64::from_str_radix(hash, 16).ok()
+}
+
+fn inside_cache(root: &Path, p: &Path) -> bool {
+    p.starts_with(root) && p != root
+}
+
+/// CRC over the whole header with the checksum field zeroed, so `kind` and
+/// `duration_ms` are covered too.
+fn header_crc(hdr: &[u8; HEADER]) -> u32 {
+    let mut copy = *hdr;
+    copy[56..60].fill(0);
+    crc32(&copy)
+}
+
 fn now_secs() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -490,4 +716,165 @@ fn mtime_secs(m: &fs::Metadata) -> i64 {
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicU32;
+
+    static SEQ: AtomicU32 = AtomicU32::new(1);
+
+    fn root(tag: &str) -> PathBuf {
+        let p = std::env::temp_dir().join(format!(
+            "ms-cache-{tag}-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = fs::remove_dir_all(&p);
+        p
+    }
+
+    fn key(path: &Path) -> Key {
+        Key::new(path, 10, 20, 64, 48)
+    }
+
+    #[test]
+    fn fresh_directory_is_marked_and_trusted() {
+        let r = root("fresh");
+        let c = DiskCache::open(r.clone(), 1 << 20);
+        assert!(c.trusted());
+        assert_eq!(fs::read(r.join(MARKER)).unwrap(), MARKER_TEXT);
+        let _ = fs::remove_dir_all(&r);
+    }
+
+    #[test]
+    fn foreign_directory_is_never_adopted_swept_or_cleared() {
+        let r = root("foreign");
+        fs::create_dir_all(&r).unwrap();
+        let keep = r.join("precious.txt");
+        fs::write(&keep, b"do not delete").unwrap();
+        fs::create_dir_all(r.join("aa")).unwrap();
+        fs::write(r.join("aa").join("keep.bin"), b"keep").unwrap();
+        let c = DiskCache::open(r.clone(), 1 << 20);
+        assert!(!c.trusted());
+        let k = key(Path::new("/tmp/whatever.jpg"));
+        c.put(&k, 2, 2, &[1, 2, 3, 4], 0, 0);
+        assert!(c.get(&k).is_none());
+        c.clear();
+        assert!(keep.exists());
+        assert!(r.join("aa/keep.bin").exists());
+        assert!(!r.join(MARKER).exists());
+        let _ = fs::remove_dir_all(&r);
+    }
+
+    #[test]
+    fn clear_removes_only_owned_shards_and_entries() {
+        let r = root("clear");
+        let c = DiskCache::open(r.clone(), 1 << 20);
+        let k = key(Path::new("/tmp/a.jpg"));
+        c.put(&k, 2, 2, &[1, 2, 3, 4], 0, 0);
+        assert!(c.get(&k).is_some());
+        let foreign = r.join("notes.txt");
+        fs::write(&foreign, b"user file inside a cache root").unwrap();
+        // A symlinked shard must not be traversed or deleted.
+        let outside = root("outside");
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("survive"), b"x").unwrap();
+        std::os::unix::fs::symlink(&outside, r.join("bb")).unwrap();
+        c.clear();
+        assert!(foreign.exists());
+        assert!(outside.join("survive").exists());
+        assert!(
+            fs::symlink_metadata(r.join("bb"))
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        let _ = fs::remove_dir_all(&r);
+        let _ = fs::remove_dir_all(&outside);
+    }
+
+    #[test]
+    fn corrupt_and_truncated_entries_self_heal() {
+        let r = root("corrupt");
+        let c = DiskCache::open(r.clone(), 1 << 20);
+        let k = key(Path::new("/tmp/b.jpg"));
+        c.put(&k, 2, 2, &[1, 2, 3, 4], 0, 0);
+        let p = c.path_for(&k);
+        assert!(p.exists());
+        let bytes = fs::read(&p).unwrap();
+        fs::write(&p, &bytes[..HEADER + 2]).unwrap();
+        assert!(c.get(&k).is_none());
+        assert!(!p.exists());
+        let _ = fs::remove_dir_all(&r);
+    }
+
+    #[test]
+    fn oversized_payload_length_is_rejected_before_reading() {
+        let r = root("oversize");
+        let c = DiskCache::open(r.clone(), 1 << 20);
+        let k = key(Path::new("/tmp/c.jpg"));
+        c.put(&k, 2, 2, &[1, 2, 3, 4], 0, 0);
+        let p = c.path_for(&k);
+        let mut bytes = fs::read(&p).unwrap();
+        let mut hdr: [u8; HEADER] = bytes[..HEADER].try_into().unwrap();
+        hdr[48..52].copy_from_slice(&(u32::MAX).to_le_bytes());
+        let hcrc = header_crc(&hdr);
+        hdr[56..60].copy_from_slice(&hcrc.to_le_bytes());
+        bytes[..HEADER].copy_from_slice(&hdr);
+        fs::write(&p, &bytes).unwrap();
+        assert!(c.get(&k).is_none());
+        assert!(!p.exists());
+        let _ = fs::remove_dir_all(&r);
+    }
+
+    #[test]
+    fn concurrent_writers_publish_a_complete_entry() {
+        let r = root("concurrent");
+        let c = Arc::new(DiskCache::open(r.clone(), 1 << 20));
+        let k = Arc::new(key(Path::new("/tmp/d.jpg")));
+        let mut handles = Vec::new();
+        for i in 0..4u32 {
+            let c = c.clone();
+            let k = k.clone();
+            handles.push(std::thread::spawn(move || {
+                for _ in 0..8 {
+                    let px = [i, i + 1, i + 2, i + 3];
+                    c.put(&k, 2, 2, &px, 0, 0);
+                }
+            }));
+        }
+        for h in handles {
+            h.join().unwrap();
+        }
+        let (px, w, h, kind, _dur) = c.get(&k).expect("a complete entry must survive");
+        assert_eq!((w, h, kind), (2, 2, 0));
+        assert_eq!(px.len(), 4);
+        let _ = fs::remove_dir_all(&r);
+    }
+
+    #[test]
+    fn legacy_shard_directory_is_adopted_after_marker_check() {
+        let r = root("legacy");
+        fs::create_dir_all(r.join("ab")).unwrap();
+        fs::write(r.join("ab").join("0123456789abcdef-64x48.mst"), b"old").unwrap();
+        let c = DiskCache::open(r.clone(), 1 << 20);
+        assert!(c.trusted());
+        assert!(fs::read(r.join(MARKER)).unwrap() == MARKER_TEXT);
+        let _ = fs::remove_dir_all(&r);
+    }
+
+    #[test]
+    fn symlinked_cache_root_is_refused() {
+        let target = root("linktarget");
+        fs::create_dir_all(&target).unwrap();
+        let link = root("link");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let c = DiskCache::open(link.clone(), 1 << 20);
+        assert!(!c.trusted());
+        let _ = fs::remove_file(&link);
+        let _ = fs::remove_dir_all(&target);
+    }
 }

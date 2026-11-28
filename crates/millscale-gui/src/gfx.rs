@@ -197,6 +197,206 @@ impl Canvas {
                 .copy_from_slice(&src[srow + sx..srow + sx + n]);
         }
     }
+
+    /// Alpha-blended blit of an RGBA source (used for the bundled brand mark).
+    pub fn blit_rgba(&mut self, x: i32, y: i32, src: &[u8], sw: u32, sh: u32) {
+        if sw == 0 || sh == 0 || src.len() < (sw as usize) * (sh as usize) * 4 {
+            return;
+        }
+        for yy in 0..sh as i32 {
+            let dy = y + yy;
+            if dy < 0 || dy >= self.h as i32 {
+                continue;
+            }
+            for xx in 0..sw as i32 {
+                let dx = x + xx;
+                if dx < 0 || dx >= self.w as i32 {
+                    continue;
+                }
+                let s = ((yy as usize) * (sw as usize) + xx as usize) * 4;
+                let a = src[s + 3];
+                if a == 0 {
+                    continue;
+                }
+                let c = ((src[s] as u32) << 16) | ((src[s + 1] as u32) << 8) | src[s + 2] as u32;
+                let i = dy as usize * self.w as usize + dx as usize;
+                self.px[i] = blend(self.px[i], c, a);
+            }
+        }
+    }
+
+    // ---------------------------------------------------------- primitives
+
+    /// Thick line on an integer grid (Bresenham with square caps).
+    pub fn line(&mut self, x0: i32, y0: i32, x1: i32, y1: i32, t: i32, c: Px) {
+        let t = t.max(1);
+        let dx = (x1 - x0).abs();
+        let dy = -(y1 - y0).abs();
+        let sx = if x0 < x1 { 1 } else { -1 };
+        let sy = if y0 < y1 { 1 } else { -1 };
+        let mut err = dx + dy;
+        let (mut x, mut y) = (x0, y0);
+        loop {
+            self.fill_rect(x - t / 2, y - t / 2, t, t, c);
+            if x == x1 && y == y1 {
+                break;
+            }
+            let e2 = 2 * err;
+            if e2 >= dy {
+                err += dy;
+                x += sx;
+            }
+            if e2 <= dx {
+                err += dx;
+                y += sy;
+            }
+        }
+    }
+
+    pub fn hline(&mut self, x: i32, y: i32, w: i32, c: Px) {
+        self.fill_rect(x, y, w, 1, c);
+    }
+
+    pub fn vline(&mut self, x: i32, y: i32, h: i32, c: Px) {
+        self.fill_rect(x, y, 1, h, c);
+    }
+
+    pub fn stroke_rect(&mut self, x: i32, y: i32, w: i32, h: i32, t: i32, c: Px) {
+        if w <= 0 || h <= 0 {
+            return;
+        }
+        self.fill_rect(x, y, w, t, c);
+        self.fill_rect(x, y + h - t, w, t, c);
+        self.fill_rect(x, y + t, t, h - 2 * t, c);
+        self.fill_rect(x + w - t, y + t, t, h - 2 * t, c);
+    }
+
+    pub fn fill_circle(&mut self, cx: i32, cy: i32, r: i32, c: Px) {
+        if r <= 0 {
+            return;
+        }
+        for yy in -r..=r {
+            let span = ((r * r - yy * yy) as f64).sqrt() as i32;
+            self.fill_rect(cx - span, cy + yy, span * 2 + 1, 1, c);
+        }
+    }
+
+    /// Ring with a 1.5 px stroke, drawn antialiased on the outer edge only.
+    pub fn ring(&mut self, cx: i32, cy: i32, r: i32, t: i32, c: Px) {
+        if r <= 0 {
+            return;
+        }
+        let t = t.max(1);
+        let ro = r as f32 + 0.5;
+        let ri = (r - t) as f32 - 0.5;
+        for yy in -r - 1..=r + 1 {
+            for xx in -r - 1..=r + 1 {
+                let d = ((xx * xx + yy * yy) as f32).sqrt();
+                let a = if d <= ri - 0.5 {
+                    0.0f32
+                } else if d <= ri + 0.5 {
+                    (d - (ri - 0.5)) * 255.0
+                } else if d <= ro - 0.5 {
+                    255.0
+                } else if d <= ro + 0.5 {
+                    ((ro + 0.5) - d) * 255.0
+                } else {
+                    0.0
+                };
+                if a > 0.0 {
+                    let px = cx + xx;
+                    let py = cy + yy;
+                    if px >= 0 && py >= 0 && px < self.w as i32 && py < self.h as i32 {
+                        let i = py as usize * self.w as usize + px as usize;
+                        self.px[i] = blend(self.px[i], c, a.clamp(0.0, 255.0) as u8);
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn fill_round_rect(&mut self, x: i32, y: i32, w: i32, h: i32, r: i32, c: Px) {
+        if w <= 0 || h <= 0 {
+            return;
+        }
+        let r = r.min(w / 2).min(h / 2).max(0);
+        if r == 0 {
+            self.fill_rect(x, y, w, h, c);
+            return;
+        }
+        self.fill_rect(x + r, y, w - 2 * r, h, c);
+        self.fill_rect(x, y + r, r, h - 2 * r, c);
+        self.fill_rect(x + w - r, y + r, r, h - 2 * r, c);
+        // Corner discs, clipped to the rect.
+        for (cx, cy) in [
+            (x + r, y + r),
+            (x + w - r - 1, y + r),
+            (x + r, y + h - r - 1),
+            (x + w - r - 1, y + h - r - 1),
+        ] {
+            let r2 = r * r;
+            for yy in 0..r {
+                for xx in 0..r {
+                    if (xx - r) * (xx - r) + (yy - r) * (yy - r) <= r2 {
+                        self.pixel(cx - r + xx, cy - r + yy, c);
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn stroke_round_rect(&mut self, x: i32, y: i32, w: i32, h: i32, r: i32, t: i32, c: Px) {
+        if w <= 0 || h <= 0 {
+            return;
+        }
+        let r = r.min(w / 2).min(h / 2).max(t + 1);
+        self.hline(x + r, y, w - 2 * r, c);
+        self.hline(x + r, y + h - t, w - 2 * r, c);
+        self.vline(x, y + r, h - 2 * r, c);
+        self.vline(x + w - t, y + r, h - 2 * r, c);
+        // Four quarter rings, only the quadrant that belongs to the corner.
+        let ro = r as f32;
+        let ri = (r - t) as f32;
+        for (ox, oy, sx, sy) in [
+            (x + r, y + r, -1, -1),
+            (x + w - r - 1, y + r, 1, -1),
+            (x + r, y + h - r - 1, -1, 1),
+            (x + w - r - 1, y + h - r - 1, 1, 1),
+        ] {
+            for yy in 0..=r {
+                for xx in 0..=r {
+                    if (sx < 0 && xx > r / 2) || (sx > 0 && xx < r / 2) {
+                        continue;
+                    }
+                    if (sy < 0 && yy > r / 2) || (sy > 0 && yy < r / 2) {
+                        continue;
+                    }
+                    let d = ((xx * xx + yy * yy) as f32).sqrt();
+                    if d >= ri && d <= ro {
+                        self.pixel(ox + sx * xx, oy + sy * yy, c);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Filled triangle, used for chevrons and sort arrows.
+    pub fn fill_tri(&mut self, x: i32, y: i32, w: i32, h: i32, dir: u8, c: Px) {
+        // dir: 0 up, 1 down, 2 right, 3 left
+        for i in 0..h {
+            let span = if dir == 0 || dir == 1 {
+                (w * i / h.max(1)).max(1)
+            } else {
+                (h * i / w.max(1)).max(1)
+            };
+            match dir {
+                0 => self.fill_rect(x + (w - span) / 2, y + i, span, 1, c),
+                1 => self.fill_rect(x + (w - span) / 2, y + h - 1 - i, span, 1, c),
+                2 => self.fill_rect(x + i, y + (h - span) / 2, 1, span, c),
+                _ => self.fill_rect(x + w - 1 - i, y + (h - span) / 2, 1, span, c),
+            }
+        }
+    }
 }
 
 #[inline(always)]

@@ -1,0 +1,4325 @@
+//! Adaptive Commander application shell.
+//!
+//! State, input, scheduling and overlay logic live here. Drawing is in
+//! `render.rs`; background I/O in `work.rs` and the content engine. The UI
+//! thread never enumerates, stats, decodes or reads a previewed file.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::sync::mpsc::Receiver;
+use std::time::{Duration, Instant};
+
+use crate::gfx::{Canvas, Fonts, Px, fmt_size, fmt_time};
+use crate::model::*;
+use crate::telemetry::Telemetry;
+use crate::x11::*;
+use millscale_content::{DiskCache, Engine, Limits, Outcome, Quality, Request as ContentRequest};
+
+use crate::brand::BrandMark;
+use crate::commands::{self, Cmd};
+use crate::config::{
+    Config, LayoutPreset, Session, SessionPane, SessionTab, SidebarMode, StartLocation,
+};
+use crate::geom::Rect;
+use crate::icons::Icon;
+use crate::theme::{self, Metrics};
+use crate::work::{MetaReq, Msg, TextReq, Work};
+
+// ---------------------------------------------------------------- arguments
+
+pub struct Args {
+    pub left: Option<PathBuf>,
+    pub right: Option<PathBuf>,
+    pub w: u16,
+    pub h: u16,
+    pub exit_after: Option<f64>,
+    pub scroll_bench: Option<f64>,
+    pub rescan_every: Option<u64>,
+    pub cache_dir: Option<PathBuf>,
+    pub cache_mb: Option<usize>,
+    pub no_cache: bool,
+    pub clear_cache: bool,
+    pub content_workers: usize,
+    pub content_queue: usize,
+    pub content_mem_mb: usize,
+    pub mode: Mode,
+    pub sort: SortKey,
+    pub no_session: bool,
+    pub dump: Option<String>,
+}
+
+impl Default for Args {
+    fn default() -> Self {
+        Self {
+            left: None,
+            right: None,
+            w: 1600,
+            h: 1000,
+            exit_after: None,
+            scroll_bench: None,
+            rescan_every: None,
+            cache_dir: None,
+            cache_mb: None,
+            no_cache: false,
+            clear_cache: false,
+            content_workers: 3,
+            content_queue: 256,
+            content_mem_mb: 320,
+            mode: Mode::Detailed,
+            sort: SortKey::Name,
+            no_session: false,
+            dump: None,
+        }
+    }
+}
+
+pub fn parse_args() -> Args {
+    let mut a = Args::default();
+    let mut it = std::env::args().skip(1);
+    while let Some(k) = it.next() {
+        let mut val = || it.next();
+        match k.as_str() {
+            "--left" => a.left = val().map(PathBuf::from),
+            "--right" => a.right = val().map(PathBuf::from),
+            "--w" => a.w = val().and_then(|v| v.parse().ok()).unwrap_or(a.w),
+            "--h" => a.h = val().and_then(|v| v.parse().ok()).unwrap_or(a.h),
+            "--exit-after" => a.exit_after = val().and_then(|v| v.parse().ok()),
+            "--scroll-bench" => a.scroll_bench = val().and_then(|v| v.parse().ok()),
+            "--rescan-every" => a.rescan_every = val().and_then(|v| v.parse().ok()),
+            "--cache-dir" => a.cache_dir = val().map(PathBuf::from),
+            "--cache-mb" => a.cache_mb = val().and_then(|v| v.parse().ok()),
+            "--no-cache" => a.no_cache = true,
+            "--clear-cache" => a.clear_cache = true,
+            "--content-workers" => {
+                a.content_workers = val()
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(a.content_workers)
+            }
+            "--content-queue" => {
+                a.content_queue = val()
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(a.content_queue)
+            }
+            "--content-mem-mb" => {
+                a.content_mem_mb = val()
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(a.content_mem_mb)
+            }
+            "--mode" => {
+                a.mode = match val().as_deref() {
+                    Some("thumbs") => Mode::Thumbs,
+                    _ => Mode::Detailed,
+                }
+            }
+            "--sort" => {
+                a.sort = match val().as_deref() {
+                    Some("size") => SortKey::Size,
+                    Some("date") | Some("mtime") => SortKey::Mtime,
+                    _ => SortKey::Name,
+                }
+            }
+            "--dump" => a.dump = val(),
+            "--no-session" => a.no_session = true,
+            "-h" | "--help" => {
+                print_help();
+                std::process::exit(0);
+            }
+            _ => eprintln!("millscale: ignoring unknown argument {k}"),
+        }
+    }
+    a
+}
+
+fn print_help() {
+    println!(
+        "Millscale — native file manager
+
+usage: millscale [options]
+
+  --left DIR --right DIR   initial directories (overrides the saved session)
+  --w N --h N              initial window size (default 1600x1000)
+  --mode detailed|thumbs   initial view for new panes
+  --sort name|size|date    initial sort
+  --no-session             do not restore the saved session
+  --cache-dir DIR          thumbnail cache directory (default $XDG_CACHE_HOME/millscale/thumbs)
+  --cache-mb N             disk cache budget override
+  --no-cache               run without the persistent thumbnail cache
+  --clear-cache            wipe a Millscale-owned cache directory at startup
+  --exit-after SECS        exit automatically (scripted runs)
+  --dump FILE              write telemetry JSON on exit
+  -h, --help               this text
+
+keys: Ctrl+K command palette · Ctrl+L path · Ctrl+F filter · Ctrl+, settings
+      Space quick look · F3 viewer · Ctrl+1 detailed · Ctrl+2 thumbnails
+      Tab pane · Alt+Left/Right/Up history/parent · Ctrl+T/W tabs · Ctrl+Q quit"
+    );
+}
+
+// ---------------------------------------------------------------- overlays
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Overlay {
+    None,
+    Palette,
+    Settings,
+    Quick,
+    Props,
+    Menu,
+    Help,
+    Diagnostics,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum EditTarget {
+    Path,
+    Filter,
+    Palette,
+}
+
+pub struct Edit {
+    pub target: EditTarget,
+    pub text: String,
+    pub cursor: usize,
+    /// Value restored when the edit is cancelled.
+    pub saved: String,
+    /// True until the user moves the caret or types: a path edit starts with
+    /// its whole value "selected" so Ctrl+L, type, Enter replaces the path.
+    pub select_all: bool,
+}
+
+#[derive(Default)]
+pub struct PaletteState {
+    pub sel: usize,
+    pub scroll: usize,
+    pub matches: Vec<usize>,
+}
+
+#[derive(Default)]
+pub struct SettingsUi {
+    pub cat: usize,
+    pub focus: usize,
+}
+
+pub struct QuickState {
+    pub tab_key: TabId,
+    pub entry: u32,
+    pub viewer: bool,
+    pub text: Option<Result<(String, bool), String>>,
+    pub text_nonce: u64,
+    pub open_requested: bool,
+}
+
+#[derive(Clone, Copy)]
+pub struct PropsState {
+    pub tab_key: TabId,
+    pub entry: u32,
+}
+
+#[derive(Default)]
+pub struct MenuState {
+    pub sel: usize,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Hover {
+    None,
+    Tool(Tool),
+    Fkey(u8),
+    Sidebar(usize),
+    Tab(PaneId, usize),
+    TabClose(PaneId, usize),
+    NewTab(PaneId),
+    Crumb(PaneId, usize),
+    Refresh(PaneId),
+    SortLabel(PaneId),
+    Row(TabId, usize),
+    Cell(TabId, usize),
+    PaletteRow(usize),
+    SettingsRow(usize),
+    MenuRow(usize),
+    QuickButton(u8),
+    CloseDialog,
+    Diagnostics,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Tool {
+    Back,
+    Forward,
+    Up,
+    Home,
+    Filter,
+    ViewList,
+    ViewGrid,
+    Layout,
+    Palette,
+    Settings,
+    Menu,
+}
+
+pub enum Drag {
+    Divider { path: Vec<u8> },
+}
+
+#[derive(Clone)]
+pub struct SidebarItem {
+    pub label: String,
+    pub path: PathBuf,
+    pub icon: Icon,
+    pub header: bool,
+    pub bookmark: Option<usize>,
+    pub exists: bool,
+}
+
+// ---------------------------------------------------------------- app
+
+pub struct App {
+    pub x: X11,
+    pub fonts: Option<Fonts>,
+    pub canvas: Canvas,
+    pub brand: Option<BrandMark>,
+    pub cfg: Config,
+    pub metrics: Metrics,
+
+    pub panes: Vec<Pane>,
+    pub layout: LayoutNode,
+    pub preset: LayoutPreset,
+    pub active: PaneId,
+    pub target: PaneId,
+    next_pane: PaneId,
+    next_tab: TabId,
+
+    pub work: Work,
+    pub rx: Receiver<Msg>,
+    pub content: Engine,
+    pub content_rx: Receiver<millscale_content::Msg>,
+    pub cache: Option<Arc<DiskCache>>,
+    pub content_snap: millscale_content::StatsSnapshot,
+    pub cache_snap: millscale_content::CacheStats,
+    pub tel: Telemetry,
+    pub reasons: Vec<String>,
+    pub last_failure: Option<(String, Instant)>,
+
+    pub overlay: Overlay,
+    pub edit: Option<Edit>,
+    pub palette: PaletteState,
+    pub settings_ui: SettingsUi,
+    pub quick: Option<QuickState>,
+    pub props: Option<PropsState>,
+    pub menu: MenuState,
+    pub hover: Hover,
+    pub drag: Option<Drag>,
+    pub msg: Option<(String, Instant, bool)>,
+    pub last_click: Option<(Instant, i32, i32, PaneId, usize)>,
+
+    pub dirty: Vec<Rect>,
+    pub dirty_all: bool,
+    pub running: bool,
+    pub show_metrics: bool,
+    pub devices: Vec<SidebarItem>,
+    pub places: Vec<SidebarItem>,
+    session_warned: bool,
+
+    pub startup: Instant,
+    pub startup_painted: bool,
+    pub nav_t0: Option<Instant>,
+    pub first_thumb_ms: Option<f64>,
+    pub viewport_done_ms: Option<f64>,
+    pub pending_preview: HashMap<TabId, u64>,
+
+    pub tel_tick: Instant,
+    pub last_present: Instant,
+    pub scroll_start: Option<Instant>,
+    pub scroll_tick: Instant,
+    pub scroll_dir: bool,
+    pub last_rescan: Instant,
+    pub bench_start: Option<Instant>,
+    pub args: Args,
+}
+
+impl App {
+    pub fn new(args: Args) -> Result<Self, Box<dyn std::error::Error>> {
+        let (cfg, warns) = if std::env::var_os("MILLSCALE_NO_CONFIG").is_some() {
+            (Config::default(), Vec::new())
+        } else {
+            Config::load()
+        };
+        let mut cfg = cfg;
+        if let Some(mb) = args.cache_mb {
+            cfg.cache_mb = mb as u32;
+        }
+        let mut x = X11::open(args.w, args.h, "Millscale")?;
+        x.set_title("Millscale — Adaptive Commander");
+        let fonts = Fonts::load();
+        let brand = BrandMark::load(28);
+        let metrics = Metrics::new(cfg.density, cfg.text_scale, cfg.thumb_size);
+
+        let (work, rx) = Work::spawn(2, cfg.meta_workers as usize, 1);
+        let cache = if args.no_cache {
+            None
+        } else {
+            let dir = args
+                .cache_dir
+                .clone()
+                .unwrap_or_else(millscale_content::default_cache_dir);
+            let c = std::sync::Arc::new(DiskCache::open(dir, (cfg.cache_mb as usize) << 20));
+            if args.clear_cache {
+                c.clear();
+            }
+            Some(c)
+        };
+        let (content, content_rx) = Engine::new(
+            Limits {
+                workers: args.content_workers.max(1),
+                queue_max: args.content_queue.max(8),
+                mem_max: (args.content_mem_mb as u64) << 20,
+                ..Default::default()
+            },
+            cache.clone(),
+        );
+
+        let home = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("/"));
+        let cwd = std::env::current_dir().unwrap_or_else(|_| home.clone());
+        let left = args.left.clone().unwrap_or_else(|| cwd.clone());
+        let right = args.right.clone().unwrap_or_else(|| home.clone());
+
+        let show_metrics = app_show_metrics(&cfg);
+        let mut app = App {
+            x,
+            fonts: Some(fonts),
+            canvas: Canvas::new(),
+            brand,
+            cfg,
+            metrics,
+            panes: Vec::new(),
+            layout: LayoutNode::Leaf(1),
+            preset: LayoutPreset::DualH,
+            active: 1,
+            target: 2,
+            next_pane: 1,
+            next_tab: 1,
+            work,
+            rx,
+            content,
+            content_rx,
+            cache,
+            content_snap: Default::default(),
+            cache_snap: Default::default(),
+            tel: Telemetry::new(),
+            reasons: vec![String::new()],
+            last_failure: None,
+            overlay: Overlay::None,
+            edit: None,
+            palette: PaletteState::default(),
+            settings_ui: SettingsUi::default(),
+            quick: None,
+            props: None,
+            menu: MenuState::default(),
+            hover: Hover::None,
+            drag: None,
+            msg: None,
+            last_click: None,
+            dirty: Vec::new(),
+            dirty_all: true,
+            running: true,
+            show_metrics,
+            devices: Vec::new(),
+            places: Vec::new(),
+            session_warned: false,
+            startup: Instant::now(),
+            startup_painted: false,
+            nav_t0: None,
+            first_thumb_ms: None,
+            viewport_done_ms: None,
+            pending_preview: HashMap::new(),
+            tel_tick: Instant::now(),
+            last_present: Instant::now(),
+            scroll_start: args.scroll_bench.map(|_| Instant::now()),
+            scroll_tick: Instant::now(),
+            scroll_dir: true,
+            last_rescan: Instant::now(),
+            bench_start: None,
+            args,
+        };
+
+        app.places = build_places(&home);
+        app.devices = build_devices();
+        if let Some(c) = &app.cache
+            && !c.trusted()
+        {
+            app.set_msg(
+                "Thumbnail cache is unavailable (not a Millscale-owned directory); browsing continues without it",
+                true,
+            );
+        }
+        for w in warns {
+            app.set_msg(&format!("config: {w}"), true);
+        }
+
+        let session = if !app.args.no_session && app.cfg.restore_session {
+            Session::load()
+        } else {
+            None
+        };
+        let explicit = app.args.left.is_some() || app.args.right.is_some();
+        match (session, explicit) {
+            (Some(s), false) => app.restore_session(s),
+            _ => app.fresh_session(&left, &right),
+        }
+        app.startup = Instant::now();
+        app.nav_t0 = Some(Instant::now());
+        app.navigate_all();
+        Ok(app)
+    }
+
+    // ------------------------------------------------------------ session
+
+    fn fresh_session(&mut self, left: &Path, right: &Path) {
+        let preset = if self.args.left.is_some() && self.args.right.is_none() {
+            LayoutPreset::Single
+        } else {
+            self.cfg.layout
+        };
+        self.preset = preset;
+        let n = preset.panes();
+        let dirs = [
+            left.to_path_buf(),
+            right.to_path_buf(),
+            left.to_path_buf(),
+            right.to_path_buf(),
+        ];
+        self.panes.clear();
+        for i in 0..n {
+            let id = self.alloc_pane_id();
+            let tab = self.new_tab(id, dirs[i].clone());
+            self.panes.push(Pane::new(id, tab));
+        }
+        let ids: Vec<PaneId> = self.panes.iter().map(|p| p.id).collect();
+        self.layout = LayoutNode::from_preset(preset, &ids);
+        self.active = ids[0];
+        self.target = if ids.len() > 1 { ids[1] } else { ids[0] };
+    }
+
+    fn restore_session(&mut self, s: Session) {
+        let valid: Vec<SessionPane> = s
+            .panes
+            .into_iter()
+            .filter(|p| p.tabs.iter().any(|t| t.path.is_dir()))
+            .collect();
+        if valid.is_empty() {
+            let home = std::env::var_os("HOME")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from("/"));
+            let left = self.args.left.clone().unwrap_or_else(|| home.clone());
+            let right = self.args.right.clone().unwrap_or(home);
+            self.fresh_session(&left, &right);
+            return;
+        }
+        self.preset = s.preset;
+        self.panes.clear();
+        for sp in valid.iter().take(4) {
+            let id = self.alloc_pane_id();
+            let mut tabs = Vec::new();
+            for (i, st) in sp.tabs.iter().enumerate() {
+                if !st.path.is_dir() {
+                    continue;
+                }
+                let key = self.alloc_tab_id();
+                let mut tab = Tab::new(
+                    key,
+                    st.path.clone(),
+                    self.cfg.show_hidden,
+                    self.cfg.thumb_size,
+                );
+                tab.sort = SortKey::from_u8(st.sort);
+                tab.desc = st.desc;
+                tab.mode = Mode::from_u8(st.mode);
+                tab.filter = st.filter.clone();
+                tab.scroll = st.scroll.max(0);
+                if !st.history.is_empty() {
+                    tab.history.entries = st.history.clone();
+                    tab.history.pos = st.hist_pos.min(st.history.len() - 1);
+                }
+                if i == sp.active_tab {
+                    // keep as the active tab; tabs are appended below
+                }
+                tabs.push(tab);
+            }
+            if tabs.is_empty() {
+                continue;
+            }
+            let active = sp.active_tab.min(tabs.len() - 1);
+            self.panes.push(Pane { id, tabs, active });
+        }
+        if self.panes.is_empty() {
+            let home = std::env::var_os("HOME")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from("/"));
+            self.fresh_session(&home, &home);
+            return;
+        }
+        let ids: Vec<PaneId> = self.panes.iter().map(|p| p.id).collect();
+        self.layout = LayoutNode::from_preset(self.preset, &ids);
+        let mut i = 0;
+        self.layout.apply_ratios(&s.ratios, &mut i);
+        self.active = ids.get(s.active).copied().unwrap_or(ids[0]);
+        self.target = ids.get(s.target).copied().unwrap_or(ids[0]);
+        if self.target == self.active {
+            self.target = *ids
+                .iter()
+                .find(|&&id| id != self.active)
+                .unwrap_or(&self.active);
+        }
+        for p in &mut self.panes {
+            let t = p.tab().key;
+            p.tab_mut().generation = self.work.gens.bump(t);
+        }
+    }
+
+    fn alloc_pane_id(&mut self) -> PaneId {
+        let id = self.next_pane;
+        self.next_pane += 1;
+        id
+    }
+    fn alloc_tab_id(&mut self) -> TabId {
+        let id = self.next_tab;
+        self.next_tab += 1;
+        id
+    }
+
+    fn new_tab(&mut self, _pane: PaneId, cwd: PathBuf) -> Tab {
+        let key = self.alloc_tab_id();
+        let mut t = Tab::new(key, cwd, self.cfg.show_hidden, self.cfg.thumb_size);
+        t.mode = self.args.mode;
+        t.sort = self.args.sort;
+        t
+    }
+
+    /// Start (or restart) the initial scan for every open tab.
+    fn navigate_all(&mut self) {
+        let mut reqs = Vec::new();
+        for p in &mut self.panes {
+            for t in &mut p.tabs {
+                t.generation = self.work.gens.bump(t.key);
+                t.scanning = true;
+                reqs.push((t.key, t.generation, t.cwd.clone()));
+            }
+        }
+        for (key, tab_gen, path) in reqs {
+            self.work.scan(key, tab_gen, path);
+        }
+    }
+
+    // ------------------------------------------------------------ lookups
+
+    pub fn pane(&self, id: PaneId) -> Option<&Pane> {
+        self.panes.iter().find(|p| p.id == id)
+    }
+    pub fn pane_idx(&self, id: PaneId) -> Option<usize> {
+        self.panes.iter().position(|p| p.id == id)
+    }
+    pub fn pane_mut(&mut self, id: PaneId) -> Option<&mut Pane> {
+        self.panes.iter_mut().find(|p| p.id == id)
+    }
+    pub fn active_pane(&self) -> Option<&Pane> {
+        self.pane(self.active)
+    }
+    pub fn active_tab(&self) -> Option<&Tab> {
+        self.active_pane().map(|p| p.tab())
+    }
+    pub fn active_tab_mut(&mut self) -> Option<&mut Tab> {
+        self.pane_mut(self.active).map(|p| p.tab_mut())
+    }
+
+    pub fn tab_by_key(&self, key: TabId) -> Option<&Tab> {
+        self.panes
+            .iter()
+            .flat_map(|p| p.tabs.iter())
+            .find(|t| t.key == key)
+    }
+    pub fn tab_by_key_mut(&mut self, key: TabId) -> Option<&mut Tab> {
+        self.panes
+            .iter_mut()
+            .flat_map(|p| p.tabs.iter_mut())
+            .find(|t| t.key == key)
+    }
+    pub fn pane_of_tab(&self, key: TabId) -> Option<PaneId> {
+        self.panes
+            .iter()
+            .find(|p| p.tabs.iter().any(|t| t.key == key))
+            .map(|p| p.id)
+    }
+
+    pub fn visible_panes(&self) -> Vec<PaneId> {
+        self.layout.leaves()
+    }
+
+    pub fn metrics(&self) -> &Metrics {
+        &self.metrics
+    }
+
+    pub fn set_msg(&mut self, text: &str, error: bool) {
+        self.msg = Some((text.to_string(), Instant::now(), error));
+    }
+
+    pub fn status_text(&self) -> Option<(String, bool)> {
+        if let Some((t, at, e)) = &self.msg {
+            if at.elapsed() < Duration::from_secs(8) {
+                return Some((t.clone(), *e));
+            }
+        }
+        None
+    }
+
+    pub fn command_reason(&self, cmd: Cmd) -> Option<&'static str> {
+        match cmd {
+            Cmd::Rename | Cmd::NewFolder | Cmd::Copy | Cmd::Move | Cmd::Trash => {
+                Some("File operations are disabled until the M3 safety milestone")
+            }
+            Cmd::Edit => Some("External editor launch is not enabled in this build"),
+            Cmd::Terminal => Some("External terminal launch is not enabled in this build"),
+            Cmd::CopyPath => Some("Clipboard support is not implemented in this build"),
+            Cmd::OpenExternal => {
+                let t = self.active_tab()?;
+                let e = t.entry(t.sel.min(t.len().saturating_sub(1)));
+                if t.table.ents[e as usize].dtype == millscale_io::DT_DIR {
+                    Some("Open externally is available for files only")
+                } else {
+                    None
+                }
+            }
+            Cmd::QuickLook | Cmd::Viewer | Cmd::Properties => {
+                let t = self.active_tab()?;
+                if t.len() == 0 {
+                    Some("Nothing is selected")
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        }
+    }
+
+    pub fn run_command(&mut self, cmd: Cmd) {
+        if let Some(reason) = self.command_reason(cmd) {
+            self.set_msg(reason, false);
+            return;
+        }
+        match cmd {
+            Cmd::Help => self.open_overlay(Overlay::Help),
+            Cmd::Viewer => self.open_quick(true),
+            Cmd::QuickLook => self.open_quick(false),
+            Cmd::Open => self.activate_selection(),
+            Cmd::NextPane => self.cycle_pane(true),
+            Cmd::PrevPane => self.cycle_pane(false),
+            Cmd::Parent => self.up(),
+            Cmd::Back => self.history_step(-1),
+            Cmd::Forward => self.history_step(1),
+            Cmd::ViewList => self.set_mode(Mode::Detailed),
+            Cmd::ViewGrid => self.set_mode(Mode::Thumbs),
+            Cmd::Palette => self.open_palette(),
+            Cmd::PathEdit => self.start_edit(EditTarget::Path),
+            Cmd::Filter => self.start_edit(EditTarget::Filter),
+            Cmd::Settings => {
+                self.overlay = Overlay::Settings;
+                self.settings_ui = SettingsUi::default();
+                self.invalidate_all();
+            }
+            Cmd::NewTab => self.new_tab_here(),
+            Cmd::CloseTab => self.close_active_tab(),
+            Cmd::SelectAll => self.select_all(),
+            Cmd::ToggleHidden => self.toggle_hidden(),
+            Cmd::Refresh => self.refresh(),
+            Cmd::Properties => self.open_props(),
+            Cmd::ToggleSidebar => {
+                self.cfg.sidebar = match self.cfg.sidebar {
+                    SidebarMode::Expanded => SidebarMode::Rail,
+                    SidebarMode::Rail => SidebarMode::Hidden,
+                    SidebarMode::Hidden => SidebarMode::Expanded,
+                };
+                self.save_config();
+                self.invalidate_all();
+            }
+            Cmd::AddBookmark => self.toggle_bookmark(),
+            Cmd::ToggleDiagnostics => {
+                self.show_metrics = !self.show_metrics;
+                self.cfg.diagnostics = self.show_metrics;
+                self.overlay = if self.show_metrics {
+                    Overlay::Diagnostics
+                } else {
+                    Overlay::None
+                };
+                self.invalidate_all();
+            }
+            Cmd::OpenExternal => self.open_external(),
+            Cmd::Dismiss => self.dismiss(),
+            Cmd::SortName => self.sort_by(SortKey::Name),
+            Cmd::SortSize => self.sort_by(SortKey::Size),
+            Cmd::SortDate => self.sort_by(SortKey::Mtime),
+            Cmd::LayoutSingle => self.set_preset(LayoutPreset::Single),
+            Cmd::LayoutDualH => self.set_preset(LayoutPreset::DualH),
+            Cmd::LayoutDualV => self.set_preset(LayoutPreset::DualV),
+            Cmd::LayoutTriple => self.set_preset(LayoutPreset::Triple),
+            Cmd::LayoutQuad => self.set_preset(LayoutPreset::Quad),
+            Cmd::ToggleFkeys => {
+                self.cfg.fkey_strip = !self.cfg.fkey_strip;
+                self.save_config();
+                self.invalidate_all();
+            }
+            Cmd::Menu => self.open_overlay(Overlay::Menu),
+            Cmd::Rename
+            | Cmd::Edit
+            | Cmd::Copy
+            | Cmd::Move
+            | Cmd::NewFolder
+            | Cmd::Trash
+            | Cmd::Terminal
+            | Cmd::CopyPath => {}
+        }
+    }
+
+    fn save_config(&mut self) {
+        if let Err(e) = self.cfg.save() {
+            self.set_msg(&format!("could not save settings: {e}"), true);
+        }
+    }
+
+    // ------------------------------------------------------------ overlays
+
+    fn open_overlay(&mut self, o: Overlay) {
+        self.overlay = o;
+        self.edit = None;
+        if o != Overlay::Quick {
+            self.quick = None;
+        }
+        if o != Overlay::Props {
+            self.props = None;
+        }
+        self.invalidate_all();
+    }
+
+    fn dismiss(&mut self) {
+        if self.edit.is_some() {
+            let t = self.edit.take().unwrap();
+            if t.target == EditTarget::Filter {
+                if let Some(tab) = self.active_tab_mut() {
+                    tab.filter.clear();
+                    tab.rebuild_view();
+                }
+            }
+            self.invalidate_all();
+            return;
+        }
+        if self.overlay != Overlay::None {
+            self.overlay = Overlay::None;
+            self.quick = None;
+            self.props = None;
+            self.invalidate_all();
+            return;
+        }
+        if let Some(t) = self.active_tab_mut()
+            && !t.filter.is_empty()
+        {
+            t.filter.clear();
+            t.rebuild_view();
+            self.invalidate_all();
+            return;
+        }
+        self.dirty_all = true;
+    }
+
+    fn open_quick(&mut self, viewer: bool) {
+        let (key, entry, ext, is_dir, path, tab_gen) = {
+            let Some(t) = self.active_tab() else { return };
+            if t.len() == 0 {
+                self.set_msg("Nothing is selected", false);
+                return;
+            }
+            let item = t.sel.min(t.len() - 1);
+            (
+                t.key,
+                t.entry(item),
+                t.ext(item).to_ascii_lowercase(),
+                t.is_dir(item),
+                t.path(item),
+                t.generation,
+            )
+        };
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(1);
+        self.quick = Some(QuickState {
+            tab_key: key,
+            entry,
+            viewer,
+            text: None,
+            text_nonce: nonce,
+            open_requested: false,
+        });
+        self.overlay = Overlay::Quick;
+        // Text previews are bounded and off-thread; only for non-media files.
+        if !is_image_ext(&ext) && !is_video_ext(&ext) && !is_dir {
+            let _ = self.work.text(TextReq {
+                key,
+                generation: tab_gen,
+                nonce,
+                path,
+                max_bytes: 64 * 1024,
+            });
+        }
+        self.invalidate_all();
+    }
+
+    fn open_props(&mut self) {
+        let Some(t) = self.active_tab() else { return };
+        if t.len() == 0 {
+            return;
+        }
+        let item = t.sel.min(t.len() - 1);
+        self.props = Some(PropsState {
+            tab_key: t.key,
+            entry: t.entry(item),
+        });
+        self.overlay = Overlay::Props;
+        self.invalidate_all();
+    }
+
+    fn open_palette(&mut self) {
+        self.overlay = Overlay::Palette;
+        self.quick = None;
+        self.palette = PaletteState::default();
+        self.edit = Some(Edit {
+            target: EditTarget::Palette,
+            text: String::new(),
+            cursor: 0,
+            saved: String::new(),
+            select_all: false,
+        });
+        self.refresh_palette();
+        self.invalidate_all();
+    }
+
+    fn refresh_palette(&mut self) {
+        let q = self
+            .edit
+            .as_ref()
+            .filter(|e| e.target == EditTarget::Palette)
+            .map(|e| e.text.to_lowercase())
+            .unwrap_or_default();
+        let mut matches = Vec::new();
+        for (i, c) in commands::COMMANDS.iter().enumerate() {
+            let hay =
+                format!("{} {} {} {}", c.label, c.desc, c.category, c.shortcut).to_lowercase();
+            if q.is_empty() || hay.contains(&q) {
+                matches.push(i);
+            }
+        }
+        // Commands that cannot run in this build sort after available ones.
+        matches.sort_by_key(|&i| self.command_reason(commands::COMMANDS[i].id).is_some());
+        self.palette.matches = matches;
+        self.palette.sel = 0;
+        self.palette.scroll = 0;
+    }
+
+    fn start_edit(&mut self, target: EditTarget) {
+        let saved = match target {
+            EditTarget::Path => self
+                .active_tab()
+                .map(|t| t.cwd.display().to_string())
+                .unwrap_or_default(),
+            EditTarget::Filter => self
+                .active_tab()
+                .map(|t| t.filter.clone())
+                .unwrap_or_default(),
+            EditTarget::Palette => String::new(),
+        };
+        self.edit = Some(Edit {
+            target,
+            cursor: saved.chars().count(),
+            text: saved.clone(),
+            saved,
+            select_all: target == EditTarget::Path,
+        });
+        if target == EditTarget::Filter {
+            self.overlay = Overlay::None;
+        }
+        self.invalidate_all();
+    }
+
+    fn commit_edit(&mut self) {
+        let Some(edit) = self.edit.take() else { return };
+        match edit.target {
+            EditTarget::Path => {
+                let raw = edit.text.trim().to_string();
+                if raw.is_empty() {
+                    self.invalidate_all();
+                    return;
+                }
+                let expanded = if let Some(rest) = raw.strip_prefix("~/") {
+                    std::env::var_os("HOME")
+                        .map(PathBuf::from)
+                        .unwrap_or_default()
+                        .join(rest)
+                } else if raw == "~" {
+                    std::env::var_os("HOME")
+                        .map(PathBuf::from)
+                        .unwrap_or_default()
+                } else {
+                    PathBuf::from(&raw)
+                };
+                let path = if expanded.is_absolute() {
+                    expanded
+                } else {
+                    self.active_tab()
+                        .map(|t| t.cwd.join(&expanded))
+                        .unwrap_or(expanded)
+                };
+                match path.canonicalize() {
+                    Ok(p) if p.is_dir() => self.navigate(p),
+                    _ => self.set_msg(&format!("not a directory: {}", path.display()), true),
+                }
+            }
+            EditTarget::Filter => {
+                if let Some(t) = self.active_tab_mut() {
+                    t.filter = edit.text;
+                    t.rebuild_view();
+                }
+            }
+            EditTarget::Palette => {
+                self.run_palette_selection();
+            }
+        }
+        self.invalidate_all();
+    }
+
+    fn run_palette_selection(&mut self) {
+        let Some(&idx) = self.palette.matches.get(self.palette.sel) else {
+            return;
+        };
+        let cmd = commands::COMMANDS[idx].id;
+        self.overlay = Overlay::None;
+        self.edit = None;
+        self.run_command(cmd);
+        self.invalidate_all();
+    }
+
+    // ------------------------------------------------------------ navigation
+
+    fn active_tab_key(&self) -> Option<TabId> {
+        self.active_tab().map(|t| t.key)
+    }
+
+    pub fn navigate(&mut self, path: PathBuf) {
+        let Some(key) = self.active_tab_key() else {
+            return;
+        };
+        self.load_tab(key, path, true);
+    }
+
+    fn load_tab(&mut self, key: TabId, path: PathBuf, push: bool) {
+        let initial = self.work.gens.current(key) == 0;
+        let tab_gen = self.work.gens.bump(key);
+        if !initial {
+            self.content.bump_generation();
+        }
+        let Some(tab) = self.tab_by_key_mut(key) else {
+            return;
+        };
+        if push {
+            tab.history.push(path.clone());
+        }
+        tab.cwd = path.clone();
+        tab.generation = tab_gen;
+        tab.scanning = true;
+        tab.scroll = 0;
+        tab.sel = 0;
+        tab.selected.clear();
+        tab.anchor = None;
+        tab.err = None;
+        tab.table = Default::default();
+        tab.order.clear();
+        tab.view.clear();
+        tab.meta.clear();
+        tab.thumbs.clear();
+        tab.thumb_img.clear();
+        tab.retry_at.clear();
+        tab.attempts.clear();
+        tab.preview_img = None;
+        tab.preview_entry = None;
+        tab.decode_path.clear();
+        tab.kind.clear();
+        tab.duration_ms.clear();
+        tab.codec.clear();
+        tab.reason.clear();
+        tab.src_dims.clear();
+        tab.full_meta = false;
+        tab.last_preview = 0;
+        tab.last_sel = Instant::now() - Duration::from_millis(300);
+        self.work.scan(key, tab_gen, path);
+        self.nav_t0 = Some(Instant::now());
+        self.first_thumb_ms = None;
+        self.viewport_done_ms = None;
+        self.invalidate_all();
+    }
+
+    fn history_step(&mut self, dir: i32) {
+        let Some(tab) = self.active_tab() else { return };
+        let key = tab.key;
+        let target = if dir < 0 {
+            let mut t = tab.history.clone();
+            let p = t.back();
+            // `back` already moved the copy; mirror it into the tab after load.
+            (p, Some(t.pos))
+        } else {
+            let mut t = tab.history.clone();
+            let p = t.forward();
+            (p, Some(t.pos))
+        };
+        if let (Some(path), Some(pos)) = target {
+            if let Some(tab) = self.tab_by_key_mut(key) {
+                tab.history.pos = pos;
+            }
+            self.load_tab(key, path, false);
+        }
+    }
+
+    fn up(&mut self) {
+        let Some(tab) = self.active_tab() else { return };
+        let mut p = tab.cwd.clone();
+        if !p.pop() {
+            self.set_msg("Already at the filesystem root", false);
+            return;
+        }
+        match p.canonicalize() {
+            Ok(p) => self.navigate(p),
+            Err(e) => self.set_msg(&format!("cannot open parent: {e}"), true),
+        }
+    }
+
+    fn activate_selection(&mut self) {
+        let Some(tab) = self.active_tab() else { return };
+        if tab.len() == 0 {
+            return;
+        }
+        let item = tab.sel.min(tab.len() - 1);
+        if !tab.is_dir(item) {
+            self.open_external();
+            return;
+        }
+        let path = tab.path(item);
+        match path.canonicalize() {
+            Ok(p) => self.navigate(p),
+            Err(e) => self.set_msg(&format!("cannot open {}: {e}", path.display()), true),
+        }
+    }
+
+    fn cycle_pane(&mut self, forward: bool) {
+        let ids = self.visible_panes();
+        if ids.len() < 2 {
+            return;
+        }
+        let pos = ids.iter().position(|&id| id == self.active).unwrap_or(0);
+        let next = if forward {
+            (pos + 1) % ids.len()
+        } else {
+            (pos + ids.len() - 1) % ids.len()
+        };
+        self.focus_pane(ids[next]);
+    }
+
+    pub fn focus_pane(&mut self, id: PaneId) {
+        if self.active == id {
+            return;
+        }
+        let prev = self.active;
+        self.active = id;
+        if self.visible_panes().contains(&prev) && prev != id {
+            self.target = prev;
+        } else if self.target == id {
+            self.target = self
+                .visible_panes()
+                .into_iter()
+                .find(|&p| p != id)
+                .unwrap_or(id);
+        }
+        if let Some(t) = self.tab_by_key(self.active_tab_key().unwrap_or(0)) {
+            let mut t2 = Instant::now();
+            let _ = &mut t2;
+            let _ = t;
+        }
+        self.invalidate_all();
+    }
+
+    fn set_mode(&mut self, mode: Mode) {
+        let Some(tab) = self.active_tab_mut() else {
+            return;
+        };
+        if tab.mode == mode {
+            return;
+        }
+        tab.mode = mode;
+        tab.scroll = 0;
+        let key = tab.key;
+        self.work.gens.bump(key);
+        let Some(tab) = self.tab_by_key_mut(key) else {
+            return;
+        };
+        for s in &mut tab.thumbs {
+            if *s == ThumbState::Queued {
+                *s = ThumbState::None;
+            }
+        }
+        self.content.bump_generation();
+        self.ensure_visible(self.active);
+        self.invalidate_all();
+    }
+
+    fn sort_by(&mut self, key: SortKey) {
+        let Some(tab) = self.active_tab_mut() else {
+            return;
+        };
+        if tab.sort == key {
+            tab.desc = !tab.desc;
+        } else {
+            tab.sort = key;
+            tab.desc = false;
+        }
+        tab.full_meta = false;
+        tab.resort();
+        tab.sel = 0;
+        tab.select_cursor();
+        tab.scroll = 0;
+        self.invalidate_all();
+    }
+
+    fn toggle_hidden(&mut self) {
+        self.cfg.show_hidden = !self.cfg.show_hidden;
+        let show = self.cfg.show_hidden;
+        for p in &mut self.panes {
+            for t in &mut p.tabs {
+                t.show_hidden = show;
+                t.rebuild_view();
+            }
+        }
+        self.save_config();
+        self.set_msg(
+            if show {
+                "Showing hidden files"
+            } else {
+                "Hiding dotfiles"
+            },
+            false,
+        );
+        self.invalidate_all();
+    }
+
+    fn refresh(&mut self) {
+        let Some(tab) = self.active_tab() else { return };
+        let key = tab.key;
+        let path = tab.cwd.clone();
+        self.load_tab(key, path, false);
+        self.set_msg("Refreshed", false);
+    }
+
+    fn new_tab_here(&mut self) {
+        let Some(pane_id) = self
+            .visible_panes()
+            .iter()
+            .copied()
+            .find(|&id| id == self.active)
+        else {
+            return;
+        };
+        let cwd = self
+            .active_tab()
+            .map(|t| t.cwd.clone())
+            .unwrap_or_else(|| PathBuf::from("/"));
+        let tab = self.new_tab(pane_id, cwd);
+        let key = tab.key;
+        if let Some(p) = self.pane_mut(pane_id) {
+            p.tabs.push(tab);
+            p.active = p.tabs.len() - 1;
+        }
+        let tab_gen = self.work.gens.bump(key);
+        if let Some(t) = self.tab_by_key_mut(key) {
+            t.generation = tab_gen;
+            t.scanning = true;
+            let path = t.cwd.clone();
+            self.work.scan(key, tab_gen, path);
+        }
+        self.invalidate_all();
+    }
+
+    fn close_active_tab(&mut self) {
+        let Some(id) = self.pane_idx(self.active).map(|i| self.panes[i].id) else {
+            return;
+        };
+        let removed = {
+            let Some(p) = self.pane_mut(id) else { return };
+            if p.tabs.len() <= 1 {
+                self.set_msg("A pane always keeps one tab", false);
+                return;
+            }
+            let removed = p.tabs.remove(p.active);
+            p.active = p.active.min(p.tabs.len() - 1);
+            removed.key
+        };
+        self.work.gens.remove(removed);
+        self.content.bump_generation();
+        self.invalidate_all();
+    }
+
+    fn select_all(&mut self) {
+        let n = {
+            let Some(tab) = self.active_tab_mut() else {
+                return;
+            };
+            tab.selected = tab.view.iter().copied().collect();
+            tab.anchor = tab.view.first().copied();
+            tab.selected.len()
+        };
+        self.set_msg(&format!("{n} items selected"), false);
+        self.invalidate_all();
+    }
+
+    fn toggle_bookmark(&mut self) {
+        let Some(tab) = self.active_tab() else { return };
+        let path = tab.cwd.clone();
+        if let Some(pos) = self.cfg.bookmarks.iter().position(|b| b == &path) {
+            self.cfg.bookmarks.remove(pos);
+            self.set_msg("Bookmark removed", false);
+        } else {
+            if self.cfg.bookmarks.len() >= 64 {
+                self.set_msg("Bookmark limit reached (64)", true);
+                return;
+            }
+            self.cfg.bookmarks.push(path);
+            self.set_msg("Bookmark added", false);
+        }
+        self.save_config();
+        self.invalidate_all();
+    }
+
+    fn open_external(&mut self) {
+        let Some(tab) = self.active_tab() else { return };
+        if tab.len() == 0 {
+            return;
+        }
+        let item = tab.sel.min(tab.len() - 1);
+        if tab.is_dir(item) {
+            self.set_msg("Open externally is available for files only", false);
+            return;
+        }
+        let path = tab.path(item);
+        match std::process::Command::new("xdg-open")
+            .arg(&path)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+        {
+            Ok(_) => self.set_msg(&format!("Opened {} externally", tab.name(item)), false),
+            Err(e) => self.set_msg(&format!("cannot open externally: {e}"), true),
+        }
+    }
+
+    fn set_preset(&mut self, preset: LayoutPreset) {
+        self.preset = preset;
+        let n = preset.panes();
+        while self.panes.len() < n {
+            let id = self.alloc_pane_id();
+            let cwd = self
+                .active_tab()
+                .map(|t| t.cwd.clone())
+                .unwrap_or_else(|| PathBuf::from("/"));
+            let mut tab = self.new_tab(id, cwd);
+            let tab_gen = self.work.gens.bump(tab.key);
+            tab.generation = tab_gen;
+            tab.scanning = true;
+            let key = tab.key;
+            let path = tab.cwd.clone();
+            self.panes.push(Pane::new(id, tab));
+            self.work.scan(key, tab_gen, path);
+        }
+        let ids: Vec<PaneId> = self.panes.iter().take(n).map(|p| p.id).collect();
+        self.layout = LayoutNode::from_preset(preset, &ids);
+        if !ids.contains(&self.active) {
+            self.active = ids[0];
+        }
+        if !ids.contains(&self.target) || self.target == self.active {
+            self.target = *ids.iter().find(|&&id| id != self.active).unwrap_or(&ids[0]);
+        }
+        self.cfg.layout = preset;
+        self.save_config();
+        self.invalidate_all();
+    }
+
+    // ------------------------------------------------------------ selection
+
+    pub fn ensure_visible(&mut self, id: PaneId) {
+        let Some(idx) = self.pane_idx(id) else { return };
+        let lr = self.list_rect(id);
+        if lr.h <= 0 {
+            return;
+        }
+        let tab = &self.panes[idx].tab();
+        if tab.len() == 0 {
+            return;
+        }
+        let (cols, _, row_h) = self.cell_metrics(tab, lr);
+        let item = tab.sel.min(tab.len() - 1);
+        let (row, _) = (item / cols.max(1) as usize, item % cols.max(1) as usize);
+        let top = (row as i32 * row_h) as i64;
+        let bottom = top + row_h as i64;
+        let cur = tab.scroll;
+        let mut target = cur;
+        if top < cur {
+            target = top;
+        } else if bottom > cur + lr.h as i64 {
+            target = bottom - lr.h as i64;
+        }
+        if target != cur {
+            let d = target - cur;
+            self.scroll_by(id, d);
+        }
+    }
+
+    pub fn scroll_by(&mut self, id: PaneId, d: i64) {
+        let Some(idx) = self.pane_idx(id) else { return };
+        let lr = self.list_rect(id);
+        let tab = &self.panes[idx].tab();
+        let (cols, _, row_h) = self.cell_metrics(tab, lr);
+        let rows = (tab.len() + cols.max(1) as usize - 1) / cols.max(1) as usize;
+        let content = rows as i64 * row_h as i64;
+        let maxs = (content - lr.h as i64).max(0);
+        let old = tab.scroll;
+        let new = (old + d).clamp(0, maxs);
+        if new == old {
+            return;
+        }
+        let delta = (new - old) as i32;
+        self.panes[idx].tab_mut().scroll = new;
+        // Abandon obsolete thumbnail work when the viewport moves far enough.
+        if delta.abs() >= row_h * 2 {
+            let key = self.panes[idx].tab().key;
+            self.work.gens.bump(key);
+            let tab = self.panes[idx].tab_mut();
+            for s in &mut tab.thumbs {
+                if *s == ThumbState::Queued {
+                    *s = ThumbState::None;
+                }
+            }
+        }
+        let shift = delta.abs().min(lr.h);
+        if shift < lr.h && lr.h > 0 {
+            if delta > 0 {
+                self.x
+                    .copy_area(lr.y + delta, lr.y, lr.x, lr.w as u32, (lr.h - delta) as u32);
+                self.dirty
+                    .push(Rect::new(lr.x, lr.y + lr.h - delta, lr.w, delta));
+            } else {
+                self.x
+                    .copy_area(lr.y, lr.y - delta, lr.x, lr.w as u32, (lr.h + delta) as u32);
+                self.dirty.push(Rect::new(lr.x, lr.y, lr.w, -delta));
+            }
+        } else {
+            self.dirty.push(lr);
+        }
+    }
+
+    pub fn move_cursor(&mut self, id: PaneId, delta: i32, extend: bool) {
+        let Some(idx) = self.pane_idx(id) else { return };
+        let lr = self.list_rect(id);
+        let tab = &self.panes[idx].tab();
+        if tab.len() == 0 {
+            return;
+        }
+        let (cols, _, _) = self.cell_metrics(tab, lr);
+        let cols = cols.max(1) as i32;
+        let old = tab.sel.min(tab.len() - 1);
+        let new = (old as i32 + delta).clamp(0, tab.len() as i32 - 1) as usize;
+        if new == old {
+            return;
+        }
+        self.set_cursor(id, new, extend);
+    }
+
+    pub fn set_cursor(&mut self, id: PaneId, item: usize, extend: bool) {
+        let Some(idx) = self.pane_idx(id) else { return };
+        let tab = &self.panes[idx].tab();
+        if tab.len() == 0 {
+            return;
+        }
+        let item = item.min(tab.len() - 1);
+        if item == tab.sel {
+            return;
+        }
+        let anchor = tab.anchor.unwrap_or(tab.entry(tab.sel));
+        let old = tab.sel;
+        let tab = self.panes[idx].tab_mut();
+        tab.sel = item;
+        tab.last_sel = Instant::now();
+        if extend {
+            // Range between the anchor and the new cursor, in display order.
+            let a = tab.view.iter().position(|&e| e == anchor).unwrap_or(old);
+            let (lo, hi) = (a.min(item), a.max(item));
+            tab.selected = tab.view[lo..=hi].iter().copied().collect();
+        } else {
+            let e = tab.entry(item);
+            tab.selected.clear();
+            tab.selected.insert(e);
+            tab.anchor = Some(e);
+        }
+        self.ensure_visible(id);
+        self.dirty_rows(id, old);
+        self.dirty_rows(id, item);
+    }
+
+    fn dirty_rows(&mut self, id: PaneId, item: usize) {
+        let lr = self.list_rect(id);
+        let Some(idx) = self.pane_idx(id) else { return };
+        let tab = &self.panes[idx].tab();
+        if lr.h <= 0 || tab.len() == 0 {
+            return;
+        }
+        let (cols, _, row_h) = self.cell_metrics(tab, lr);
+        let cols = cols.max(1) as usize;
+        let row = item / cols;
+        let y = lr.y + row as i32 * row_h - tab.scroll as i32;
+        if y + row_h <= lr.y || y >= lr.y + lr.h {
+            return;
+        }
+        let y0 = y.max(lr.y);
+        let y1 = (y + row_h).min(lr.y + lr.h);
+        self.dirty.push(Rect::new(lr.x, y0, lr.w, y1 - y0));
+    }
+
+    pub fn invalidate_all(&mut self) {
+        self.dirty_all = true;
+        self.dirty.clear();
+    }
+
+    // ------------------------------------------------------------ geometry
+
+    pub fn chrome(&self) -> Chrome {
+        let w = self.x.w as i32;
+        let h = self.x.h as i32;
+        let fkey_h = if self.cfg.fkey_strip {
+            theme::FKEY_H
+        } else {
+            0
+        };
+        let status_h = theme::STATUS_H;
+        let sidebar_w = match self.cfg.sidebar {
+            SidebarMode::Expanded => theme::SIDEBAR_W,
+            SidebarMode::Rail => theme::SIDEBAR_RAIL_W,
+            SidebarMode::Hidden => 0,
+        };
+        let bottom = h - fkey_h - status_h;
+        Chrome {
+            toolbar: Rect::new(0, 0, w, theme::TOOLBAR_H),
+            sidebar: Rect::new(
+                0,
+                theme::TOOLBAR_H,
+                sidebar_w,
+                (bottom - theme::TOOLBAR_H).max(0),
+            ),
+            workspace: Rect::new(
+                sidebar_w,
+                theme::TOOLBAR_H,
+                (w - sidebar_w).max(0),
+                (bottom - theme::TOOLBAR_H).max(0),
+            ),
+            status: Rect::new(0, h - fkey_h - status_h, w, status_h),
+            fkeys: Rect::new(0, h - fkey_h, w, fkey_h),
+        }
+    }
+
+    pub fn pane_rects(&self) -> (Vec<(PaneId, Rect)>, Vec<(Rect, Vec<u8>)>) {
+        let c = self.chrome();
+        let mut panes = Vec::new();
+        let mut divs = Vec::new();
+        let mut path = Vec::new();
+        let area = c.workspace.inset(theme::GAP / 2);
+        if area.w > 0 && area.h > 0 {
+            self.layout.arrange(area, &mut panes, &mut divs, &mut path);
+        }
+        (panes, divs)
+    }
+
+    pub fn pane_rect(&self, id: PaneId) -> Option<Rect> {
+        self.pane_rects()
+            .0
+            .into_iter()
+            .find(|(p, _)| *p == id)
+            .map(|(_, r)| r)
+    }
+
+    pub fn tab_strip_rect(&self, pr: Rect) -> Rect {
+        Rect::new(pr.x, pr.y, pr.w, theme::TAB_H)
+    }
+    pub fn crumb_rect(&self, pr: Rect) -> Rect {
+        Rect::new(pr.x, pr.y + theme::TAB_H, pr.w, theme::CRUMB_H)
+    }
+    pub fn footer_h(&self) -> i32 {
+        22
+    }
+    /// Content area: below tabs and breadcrumbs, above the pane footer.
+    pub fn list_rect(&self, id: PaneId) -> Rect {
+        let Some(pr) = self.pane_rect(id) else {
+            return Rect::ZERO;
+        };
+        let top = theme::TAB_H + theme::CRUMB_H;
+        let f = self.footer_h();
+        Rect::new(pr.x + 1, pr.y + top, pr.w - 2, pr.h - top - f - 1)
+    }
+
+    pub fn pane_footer_rect(&self, id: PaneId) -> Rect {
+        let Some(pr) = self.pane_rect(id) else {
+            return Rect::ZERO;
+        };
+        Rect::new(pr.x, pr.bottom() - self.footer_h(), pr.w, self.footer_h())
+    }
+
+    /// Columns, cell width and row height for the pane's current mode.
+    pub fn cell_metrics(&self, tab: &Tab, lr: Rect) -> (usize, i32, i32) {
+        match tab.mode {
+            Mode::Detailed => (1, lr.w.max(1), self.metrics.row_h),
+            Mode::Thumbs => {
+                let (base_w, _) = self.metrics.thumb.cell();
+                let cols = (lr.w / base_w).max(1) as usize;
+                let cell_w = lr.w / cols as i32;
+                let cell_h = self.metrics.thumb.image_h() + 44;
+                (cols, cell_w, cell_h)
+            }
+        }
+    }
+
+    pub fn total_rows(&self, tab: &Tab, lr: Rect) -> usize {
+        let (cols, _, _) = self.cell_metrics(tab, lr);
+        (tab.len() + cols.max(1) - 1) / cols.max(1)
+    }
+
+    pub fn max_scroll(&self, tab: &Tab, lr: Rect) -> i64 {
+        let (_, _, row_h) = self.cell_metrics(tab, lr);
+        let rows = self.total_rows(tab, lr) as i64;
+        (rows * row_h as i64 - lr.h as i64).max(0)
+    }
+
+    // ------------------------------------------------------------ events
+
+    pub fn handle_event(&mut self, ev: x11rb::protocol::Event) {
+        use x11rb::protocol::Event;
+        use x11rb::protocol::xproto::*;
+        match ev {
+            Event::Expose(_) => self.invalidate_all(),
+            Event::ConfigureNotify(c) => {
+                if c.width != self.x.w || c.height != self.x.h {
+                    self.x.w = c.width;
+                    self.x.h = c.height;
+                    self.invalidate_all();
+                }
+            }
+            Event::ClientMessage(c) => {
+                if c.type_ == self.x.atoms.wm_protocols
+                    && c.data.as_data32()[0] == self.x.atoms.wm_delete
+                {
+                    self.running = false;
+                }
+            }
+            Event::KeyPress(k) => {
+                if std::env::var_os("MILLSCALE_DEBUG_INPUT").is_some() {
+                    eprintln!("key press code={} state={:?}", k.detail, k.state);
+                }
+                let st = k.state;
+                let shift = st.contains(KeyButMask::SHIFT);
+                let ctrl = st.contains(KeyButMask::CONTROL);
+                let alt = st.contains(KeyButMask::MOD1);
+                if let Some(sym) = self.x.keys.lookup(k.detail, shift) {
+                    self.key(sym, shift, ctrl, alt);
+                }
+            }
+            Event::ButtonPress(b) => {
+                let (x, y) = (b.event_x as i32, b.event_y as i32);
+                if std::env::var_os("MILLSCALE_DEBUG_INPUT").is_some() {
+                    eprintln!("button {} at {x},{y} state={:?}", b.detail, b.state);
+                }
+                let ctrl = b.state.contains(KeyButMask::CONTROL);
+                let shift = b.state.contains(KeyButMask::SHIFT);
+                match b.detail {
+                    4 => self.wheel(x, y, -1),
+                    5 => self.wheel(x, y, 1),
+                    1 => self.click(x, y, ctrl, shift),
+                    _ => {}
+                }
+            }
+            Event::ButtonRelease(_) => {
+                if self.drag.take().is_some() {
+                    self.invalidate_all();
+                }
+            }
+            Event::MotionNotify(m) => self.motion(m.event_x as i32, m.event_y as i32),
+            _ => {}
+        }
+    }
+
+    fn hover_change(&mut self, h: Hover) {
+        if self.hover != h {
+            self.hover = h;
+            self.invalidate_all();
+        }
+    }
+
+    fn motion(&mut self, x: i32, y: i32) {
+        if let Some(Drag::Divider { path }) = &self.drag {
+            let c = self.chrome();
+            let path = path.clone();
+            let area = c.workspace.inset(theme::GAP / 2);
+            self.layout.drag(&path, area, (x, y));
+            self.invalidate_all();
+            return;
+        }
+        let h = self.hit_test(x, y);
+        self.hover_change(h);
+    }
+
+    fn hit_test(&mut self, x: i32, y: i32) -> Hover {
+        if self.overlay != Overlay::None {
+            return self.overlay_hover(x, y);
+        }
+        let c = self.chrome();
+        if c.toolbar.contains(x, y) {
+            if let Some(t) = self.toolbar_tool_at(x, y) {
+                return Hover::Tool(t);
+            }
+            return Hover::None;
+        }
+        if c.fkeys.contains(x, y) && self.cfg.fkey_strip {
+            let n = 10usize;
+            let w = c.fkeys.w / n as i32;
+            return Hover::Fkey(((x - c.fkeys.x) / w.max(1)).clamp(0, 9) as u8);
+        }
+        if c.status.contains(x, y) {
+            return Hover::Diagnostics;
+        }
+        if c.sidebar.contains(x, y) && c.sidebar.w > 0 {
+            for (i, (r, _)) in self.sidebar_layout().iter().enumerate() {
+                if r.contains(x, y) {
+                    return Hover::Sidebar(i);
+                }
+            }
+            return Hover::None;
+        }
+        let (rects, divs) = self.pane_rects();
+        for (dr, _) in &divs {
+            if dr.contains(x, y) {
+                return Hover::None;
+            }
+        }
+        for (id, pr) in rects {
+            if !pr.contains(x, y) {
+                continue;
+            }
+            // Validate the pane is visible.
+            if self.pane(id).is_none() {
+                continue;
+            }
+            let strip = self.tab_strip_rect(pr);
+            if strip.contains(x, y) {
+                let (tabs, plus) = self.tab_layout(id);
+                for (i, (_, close)) in tabs.iter().enumerate() {
+                    if close.contains(x, y) {
+                        return Hover::TabClose(id, i);
+                    }
+                }
+                if plus.contains(x, y) {
+                    return Hover::NewTab(id);
+                }
+                for (i, (r, _)) in tabs.iter().enumerate() {
+                    if r.contains(x, y) {
+                        return Hover::Tab(id, i);
+                    }
+                }
+                return Hover::None;
+            }
+            let crumb = self.crumb_rect(pr);
+            if crumb.contains(x, y) {
+                let (refresh, sort) = self.crumb_buttons(id, crumb);
+                if refresh.contains(x, y) {
+                    return Hover::Refresh(id);
+                }
+                if sort.contains(x, y) {
+                    return Hover::SortLabel(id);
+                }
+                for (i, r) in self.crumb_hit_rects(id, crumb) {
+                    if r.contains(x, y) {
+                        return Hover::Crumb(id, i);
+                    }
+                }
+                return Hover::None;
+            }
+            let lr = self.list_rect(id);
+            if lr.contains(x, y) {
+                if let Some(item) = self.item_at(id, x, y) {
+                    let tab = self.pane(id).map(|p| p.tab());
+                    if let Some(t) = tab {
+                        return match t.mode {
+                            Mode::Detailed => Hover::Row(t.key, item),
+                            Mode::Thumbs => Hover::Cell(t.key, item),
+                        };
+                    }
+                }
+                // Column headers are clickable in detailed mode.
+                let Some(tab) = self.pane(id).map(|p| p.tab()) else {
+                    return Hover::None;
+                };
+                if tab.mode == Mode::Detailed && y < lr.y + theme::COLHDR_H {
+                    return Hover::None;
+                }
+            }
+            return Hover::None;
+        }
+        Hover::None
+    }
+
+    fn overlay_hover(&mut self, x: i32, y: i32) -> Hover {
+        match self.overlay {
+            Overlay::Palette => {
+                let r = self.dialog_rect(0.42, 0.62);
+                for (i, rr) in self.palette_row_rects(r).iter().enumerate() {
+                    if rr.contains(x, y) {
+                        return Hover::PaletteRow(i);
+                    }
+                }
+                Hover::None
+            }
+            Overlay::Settings => {
+                let r = self.dialog_rect(0.62, 0.72);
+                let (_, rows, _) = self.settings_geometry(r);
+                for (i, rr) in rows.iter().enumerate() {
+                    if rr.contains(x, y) {
+                        return Hover::SettingsRow(i);
+                    }
+                }
+                Hover::None
+            }
+            Overlay::Menu => {
+                let r = self.menu_rect();
+                for (i, rr) in self.menu_rows(r).iter().enumerate() {
+                    if rr.contains(x, y) {
+                        return Hover::MenuRow(i);
+                    }
+                }
+                Hover::None
+            }
+            _ => Hover::None,
+        }
+    }
+
+    fn wheel(&mut self, x: i32, y: i32, dir: i32) {
+        if self.overlay != Overlay::None {
+            match self.overlay {
+                Overlay::Palette => {
+                    let n = self.palette.matches.len();
+                    if n > 0 {
+                        let cur = self.palette.sel as i32 + dir;
+                        self.palette.sel = cur.clamp(0, n as i32 - 1) as usize;
+                        self.invalidate_all();
+                    }
+                }
+                Overlay::Quick => {
+                    self.quick_step(dir);
+                }
+                _ => {}
+            }
+            return;
+        }
+        let (rects, _) = self.pane_rects();
+        for (id, pr) in rects {
+            if pr.contains(x, y) {
+                let lr = self.list_rect(id);
+                let Some(idx) = self.pane_idx(id) else { return };
+                let tab = &self.panes[idx].tab();
+                let (cols, _, row_h) = self.cell_metrics(tab, lr);
+                let _ = cols;
+                self.scroll_by(id, dir as i64 * row_h as i64 * 2);
+                break;
+            }
+        }
+    }
+
+    fn click(&mut self, x: i32, y: i32, ctrl: bool, shift: bool) {
+        if self.edit.is_some() {
+            let toolbar = self.chrome().toolbar;
+            if !toolbar.contains(x, y) {
+                self.commit_edit();
+                return;
+            }
+        }
+        if self.overlay != Overlay::None {
+            self.overlay_click(x, y, ctrl);
+            return;
+        }
+        let c = self.chrome();
+        if c.toolbar.contains(x, y) {
+            if let Some(t) = self.toolbar_tool_at(x, y) {
+                self.tool_action(t);
+            }
+            return;
+        }
+        if c.fkeys.contains(x, y) && self.cfg.fkey_strip {
+            let n = 10usize;
+            let w = c.fkeys.w / n as i32;
+            let i = ((x - c.fkeys.x) / w.max(1)).clamp(0, 9) as u8 + 1;
+            if let Some(cmd) = commands::by_fkey(i) {
+                self.run_command(cmd);
+            }
+            return;
+        }
+        if c.status.contains(x, y) {
+            self.run_command(Cmd::ToggleDiagnostics);
+            return;
+        }
+        if c.sidebar.contains(x, y) && c.sidebar.w > 0 {
+            let items = self.sidebar_layout();
+            for (r, item) in items {
+                if r.contains(x, y) && !item.header {
+                    self.navigate(item.path.clone());
+                    break;
+                }
+            }
+            return;
+        }
+        let (rects, divs) = self.pane_rects();
+        for (dr, path) in &divs {
+            if dr.contains(x, y) {
+                self.drag = Some(Drag::Divider { path: path.clone() });
+                return;
+            }
+        }
+        for (id, pr) in rects {
+            if !pr.contains(x, y) {
+                continue;
+            }
+            self.focus_pane(id);
+            let strip = self.tab_strip_rect(pr);
+            if strip.contains(x, y) {
+                self.tab_click(id, x, y);
+                return;
+            }
+            let crumb = self.crumb_rect(pr);
+            if crumb.contains(x, y) {
+                self.crumb_click(id, crumb, x, y);
+                return;
+            }
+            let lr = self.list_rect(id);
+            if !lr.contains(x, y) {
+                return;
+            }
+            // Column header sorting.
+            if let Some(tab) = self.pane(id).map(|p| p.tab())
+                && tab.mode == Mode::Detailed
+                && y < lr.y + theme::COLHDR_H
+            {
+                let sort = self.detail_col_at(lr, x);
+                match sort {
+                    0 => self.sort_by(SortKey::Name),
+                    1 => self.sort_by(SortKey::Size),
+                    3 => self.sort_by(SortKey::Mtime),
+                    _ => {}
+                }
+                return;
+            }
+            let Some(item) = self.item_at(id, x, y) else {
+                return;
+            };
+            let key = self.pane(id).map(|p| p.tab().key).unwrap_or(0);
+            if ctrl {
+                let Some(tab) = self.tab_by_key_mut(key) else {
+                    return;
+                };
+                let e = tab.entry(item);
+                if !tab.selected.remove(&e) {
+                    tab.selected.insert(e);
+                }
+                tab.sel = item;
+                tab.anchor = Some(e);
+                tab.last_sel = Instant::now();
+                self.invalidate_all();
+                return;
+            }
+            if shift {
+                self.set_cursor(id, item, true);
+                self.invalidate_all();
+                return;
+            }
+            let dbl = matches!(self.last_click, Some((t, lx, ly, lid, li))
+                if lid == id && li == item && lx == x && ly == y && t.elapsed() < Duration::from_millis(420));
+            self.last_click = Some((Instant::now(), x, y, id, item));
+            self.set_cursor(id, item, false);
+            if dbl {
+                self.activate_selection();
+            }
+            self.invalidate_all();
+        }
+    }
+
+    fn tab_click(&mut self, id: PaneId, x: i32, y: i32) {
+        let (tabs, plus) = self.tab_layout(id);
+        if plus.contains(x, y) {
+            self.focus_pane(id);
+            self.new_tab_here();
+            return;
+        }
+        for (i, (r, close)) in tabs.iter().enumerate() {
+            if close.contains(x, y) {
+                let removed = {
+                    let Some(p) = self.pane_mut(id) else { return };
+                    if p.tabs.len() <= 1 {
+                        self.set_msg("A pane always keeps one tab", false);
+                        return;
+                    }
+                    let removed = p.tabs.remove(i);
+                    p.active = p.active.min(p.tabs.len() - 1);
+                    removed.key
+                };
+                self.work.gens.remove(removed);
+                self.content.bump_generation();
+                self.focus_pane(id);
+                self.invalidate_all();
+                return;
+            }
+            if r.contains(x, y) {
+                if let Some(p) = self.pane_mut(id) {
+                    p.active = i;
+                }
+                self.focus_pane(id);
+                self.invalidate_all();
+                return;
+            }
+        }
+    }
+
+    fn crumb_click(&mut self, id: PaneId, crumb: Rect, x: i32, y: i32) {
+        let (refresh, sort) = self.crumb_buttons(id, crumb);
+        if refresh.contains(x, y) {
+            self.focus_pane(id);
+            self.refresh();
+            return;
+        }
+        if sort.contains(x, y) {
+            self.focus_pane(id);
+            let next = self
+                .pane(id)
+                .map(|p| p.tab().sort.next())
+                .unwrap_or(SortKey::Name);
+            self.sort_by(next);
+            return;
+        }
+        for (i, r) in self.crumb_hit_rects(id, crumb) {
+            if r.contains(x, y) {
+                self.focus_pane(id);
+                if let Some(p) = self.pane(id) {
+                    let t = p.tab();
+                    if i == usize::MAX {
+                        self.start_edit(EditTarget::Path);
+                    } else {
+                        let segs = crumbs(t);
+                        if let Some((_, path)) = segs.get(i) {
+                            if i + 1 == segs.len() {
+                                self.start_edit(EditTarget::Path);
+                            } else {
+                                let path = path.clone();
+                                self.navigate(path);
+                            }
+                        }
+                    }
+                }
+                return;
+            }
+        }
+        // Empty tail: edit the path.
+        self.focus_pane(id);
+        self.start_edit(EditTarget::Path);
+    }
+
+    fn item_at(&mut self, id: PaneId, x: i32, y: i32) -> Option<usize> {
+        let lr = self.list_rect(id);
+        if !lr.contains(x, y) {
+            return None;
+        }
+        let Some(idx) = self.pane_idx(id) else {
+            return None;
+        };
+        let tab = &self.panes[idx].tab();
+        if tab.len() == 0 {
+            return None;
+        }
+        let (cols, cell_w, row_h) = self.cell_metrics(tab, lr);
+        let mut y0 = lr.y;
+        if tab.mode == Mode::Detailed {
+            y0 += theme::COLHDR_H;
+        }
+        if y < y0 {
+            return None;
+        }
+        let row = ((y - y0) as i64 + tab.scroll) / row_h.max(1) as i64;
+        let col = ((x - lr.x) / cell_w.max(1)).clamp(0, cols.max(1) as i32 - 1);
+        let item = row as usize * cols + col as usize;
+        if item < tab.len() { Some(item) } else { None }
+    }
+
+    fn detail_col_at(&self, lr: Rect, x: i32) -> u8 {
+        let size_x = lr.right() - 300;
+        let type_x = lr.right() - 200;
+        let date_x = lr.right() - 100;
+        if x >= size_x && x < type_x {
+            1
+        } else if x >= type_x && x < date_x {
+            2
+        } else if x >= date_x {
+            3
+        } else {
+            0
+        }
+    }
+
+    pub fn activate_tab_at(&mut self, id: PaneId, index: usize) {
+        if let Some(p) = self.pane_mut(id) {
+            if index < p.tabs.len() {
+                p.active = index;
+            }
+        }
+        self.invalidate_all();
+    }
+
+    // ------------------------------------------------------------ keyboard
+
+    pub fn key(&mut self, sym: u32, shift: bool, ctrl: bool, alt: bool) {
+        if self.edit.is_some() {
+            self.edit_key(sym, shift, ctrl);
+            return;
+        }
+        if self.overlay != Overlay::None {
+            self.overlay_key(sym, shift, ctrl);
+            return;
+        }
+        // Function keys.
+        if let Some(n) = fkey_number(sym)
+            && let Some(cmd) = commands::by_fkey(n)
+        {
+            self.run_command(cmd);
+            return;
+        }
+        match (sym, ctrl, alt) {
+            (KEY_TAB, false, false) => self.cycle_pane(!shift),
+            (KEY_UP, false, false) => {
+                let id = self.active;
+                self.move_cursor(id, if shift { -1 } else { -1 }, shift);
+            }
+            (KEY_DOWN, false, false) => {
+                let id = self.active;
+                self.move_cursor(id, 1, shift);
+            }
+            (KEY_LEFT, false, false) => {
+                let Some(id) = Some(self.active) else { return };
+                let (cols, _, _) = self.metrics_for_active();
+                let d = if self.active_tab().map(|t| t.mode) == Some(Mode::Thumbs) {
+                    -1
+                } else {
+                    let _ = cols;
+                    -1
+                };
+                self.move_cursor(id, d, shift);
+            }
+            (KEY_RIGHT, false, false) => {
+                let id = self.active;
+                self.move_cursor(id, 1, shift);
+            }
+            (KEY_PRIOR, false, false) => {
+                let id = self.active;
+                let (cols, _, _) = self.metrics_for_active();
+                let rows = (self.list_rect(id).h / self.metrics.row_h.max(1)).max(1);
+                self.move_cursor(id, -(rows * cols as i32), shift);
+            }
+            (KEY_NEXT, false, false) => {
+                let id = self.active;
+                let (cols, _, _) = self.metrics_for_active();
+                let rows = (self.list_rect(id).h / self.metrics.row_h.max(1)).max(1);
+                self.move_cursor(id, rows * cols as i32, shift);
+            }
+            (KEY_HOME, false, false) => {
+                let id = self.active;
+                self.set_cursor(id, 0, shift);
+            }
+            (KEY_END, false, false) => {
+                let id = self.active;
+                let n = self.active_tab().map(|t| t.len()).unwrap_or(0);
+                if n > 0 {
+                    self.set_cursor(id, n - 1, shift);
+                }
+            }
+            (KEY_RETURN, false, false) => self.activate_selection(),
+            (KEY_SPACE, false, false) => self.run_command(Cmd::QuickLook),
+            (KEY_BACKSPACE, false, false) => self.up(),
+            (KEY_ESCAPE, false, false) => self.dismiss(),
+            (KEY_UP, false, true) => self.up(),
+            (KEY_LEFT, false, true) => self.history_step(-1),
+            (KEY_RIGHT, false, true) => self.history_step(1),
+            (0x71, true, false) => self.running = false, // Ctrl+Q
+            (0x6b, true, false) => self.run_command(Cmd::Palette),
+            (0x6c, true, false) => self.run_command(Cmd::PathEdit),
+            (0x66, true, false) => self.run_command(Cmd::Filter),
+            (0x2c, true, false) => self.run_command(Cmd::Settings),
+            (0x74, true, false) => self.run_command(Cmd::NewTab),
+            (0x77, true, false) => self.run_command(Cmd::CloseTab),
+            (0x61, true, false) => self.run_command(Cmd::SelectAll),
+            (0x68, true, false) => self.run_command(Cmd::ToggleHidden),
+            (0x72, true, false) => self.run_command(Cmd::Refresh),
+            (0x69, true, false) => self.run_command(Cmd::Properties),
+            (0x62, true, false) => self.run_command(Cmd::ToggleSidebar),
+            (0x64, true, false) => self.run_command(Cmd::AddBookmark),
+            (0x31, true, false) => self.run_command(Cmd::ViewList),
+            (0x32, true, false) => self.run_command(Cmd::ViewGrid),
+            (0x44, true, _) if shift => self.run_command(Cmd::ToggleDiagnostics),
+            (0x71, false, false) if !shift => {
+                // Plain q is deliberately not a quit key in the product shell.
+            }
+            _ => {}
+        }
+    }
+
+    fn metrics_for_active(&self) -> (usize, i32, i32) {
+        let Some(tab) = self.active_tab() else {
+            return (1, 1, 1);
+        };
+        let lr = self.list_rect(self.active);
+        self.cell_metrics(tab, lr)
+    }
+
+    fn edit_key(&mut self, sym: u32, shift: bool, ctrl: bool) {
+        let _ = (shift, ctrl);
+        let Some(mut edit) = self.edit.take() else {
+            return;
+        };
+        let mut changed = false;
+        match sym {
+            KEY_ESCAPE => {
+                let target = edit.target;
+                let saved = edit.saved;
+                if target == EditTarget::Filter {
+                    if let Some(t) = self.active_tab_mut() {
+                        t.filter = saved;
+                        t.rebuild_view();
+                    }
+                } else if target == EditTarget::Palette {
+                    self.overlay = Overlay::None;
+                }
+                self.edit = None;
+                self.invalidate_all();
+                return;
+            }
+            KEY_RETURN => {
+                self.edit = Some(edit);
+                self.commit_edit();
+                return;
+            }
+            KEY_BACKSPACE => {
+                if edit.select_all {
+                    edit.text.clear();
+                    edit.cursor = 0;
+                    edit.select_all = false;
+                    changed = true;
+                } else if edit.cursor > 0 {
+                    let byte = char_to_byte(&edit.text, edit.cursor - 1);
+                    edit.text.remove(byte);
+                    edit.cursor -= 1;
+                    changed = true;
+                }
+            }
+            KEY_DELETE => {
+                if edit.cursor < edit.text.chars().count() {
+                    let byte = char_to_byte(&edit.text, edit.cursor);
+                    edit.text.remove(byte);
+                    changed = true;
+                }
+            }
+            KEY_LEFT => {
+                edit.cursor = edit.cursor.saturating_sub(1);
+                edit.select_all = false;
+            }
+            KEY_RIGHT => {
+                edit.cursor = (edit.cursor + 1).min(edit.text.chars().count());
+                edit.select_all = false;
+            }
+            KEY_HOME => {
+                edit.cursor = 0;
+                edit.select_all = false;
+            }
+            KEY_END => {
+                edit.cursor = edit.text.chars().count();
+                edit.select_all = false;
+            }
+            KEY_UP if edit.target == EditTarget::Palette => {
+                if self.palette.sel > 0 {
+                    self.palette.sel -= 1;
+                    self.invalidate_all();
+                }
+            }
+            KEY_DOWN if edit.target == EditTarget::Palette => {
+                if self.palette.sel + 1 < self.palette.matches.len() {
+                    self.palette.sel += 1;
+                    self.invalidate_all();
+                }
+            }
+            _ => {
+                if (0x20..0x7f).contains(&sym) || (0xa0..0x100).contains(&sym) {
+                    if let Some(ch) = char::from_u32(sym) {
+                        if edit.select_all {
+                            edit.text.clear();
+                            edit.cursor = 0;
+                            edit.select_all = false;
+                        }
+                        let byte = char_to_byte(&edit.text, edit.cursor);
+                        edit.text.insert(byte, ch);
+                        edit.cursor += 1;
+                        changed = true;
+                    }
+                }
+            }
+        }
+        let target = edit.target;
+        let text = edit.text.clone();
+        self.edit = Some(edit);
+        if changed {
+            if target == EditTarget::Filter {
+                if let Some(t) = self.active_tab_mut() {
+                    t.filter = text;
+                    t.rebuild_view();
+                }
+            } else if target == EditTarget::Palette {
+                self.refresh_palette();
+            }
+        }
+        self.invalidate_all();
+    }
+
+    fn overlay_key(&mut self, sym: u32, shift: bool, ctrl: bool) {
+        match self.overlay {
+            Overlay::Palette => match sym {
+                KEY_ESCAPE => {
+                    self.overlay = Overlay::None;
+                }
+                _ => {}
+            },
+            Overlay::Settings => match sym {
+                KEY_ESCAPE => self.overlay = Overlay::None,
+                KEY_TAB => {
+                    let cats = settings_categories();
+                    self.settings_ui.cat = if shift {
+                        (self.settings_ui.cat + cats.len() - 1) % cats.len()
+                    } else {
+                        (self.settings_ui.cat + 1) % cats.len()
+                    };
+                    self.settings_ui.focus = 0;
+                }
+                KEY_UP => self.settings_ui.focus = self.settings_ui.focus.saturating_sub(1),
+                KEY_DOWN => self.settings_ui.focus += 1,
+                KEY_LEFT | KEY_RIGHT | KEY_RETURN | KEY_SPACE => {
+                    let i = self.settings_ui.focus;
+                    self.settings_adjust(self.settings_ui.cat, i, matches!(sym, KEY_LEFT));
+                }
+                _ => {}
+            },
+            Overlay::Quick => match sym {
+                KEY_ESCAPE | KEY_SPACE => {
+                    self.overlay = Overlay::None;
+                    self.quick = None;
+                }
+                KEY_LEFT => self.quick_step(-1),
+                KEY_RIGHT => self.quick_step(1),
+                KEY_RETURN => self.run_command(Cmd::OpenExternal),
+                _ => {}
+            },
+            Overlay::Props | Overlay::Help | Overlay::Diagnostics => {
+                if sym == KEY_ESCAPE || sym == KEY_SPACE {
+                    self.overlay = Overlay::None;
+                    self.props = None;
+                }
+            }
+            Overlay::Menu => match sym {
+                KEY_ESCAPE | KEY_F10 => self.overlay = Overlay::None,
+                KEY_UP => self.menu.sel = self.menu.sel.saturating_sub(1),
+                KEY_DOWN => self.menu.sel += 1,
+                KEY_RETURN => {
+                    let cmd = menu_items()[self.menu.sel.min(menu_items().len() - 1)].0;
+                    self.overlay = Overlay::None;
+                    self.run_command(cmd);
+                }
+                _ => {}
+            },
+            Overlay::None => {
+                let _ = (shift, ctrl);
+            }
+        }
+        self.invalidate_all();
+    }
+
+    fn quick_step(&mut self, d: i32) {
+        let Some(q) = &self.quick else { return };
+        let key = q.tab_key;
+        let Some(tab) = self.tab_by_key(key) else {
+            return;
+        };
+        if tab.len() == 0 {
+            return;
+        }
+        let cur = tab
+            .view
+            .iter()
+            .position(|&e| e == q.entry)
+            .unwrap_or(tab.sel);
+        let next = (cur as i32 + d).clamp(0, tab.len() as i32 - 1) as usize;
+        let entry = tab.entry(next);
+        if let Some(pane_id) = self.pane_of_tab(key) {
+            self.focus_pane(pane_id);
+            self.set_cursor(pane_id, next, false);
+        }
+        let text_nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(1);
+        if let Some(q) = &mut self.quick {
+            q.entry = entry;
+            q.text = None;
+            q.text_nonce = text_nonce;
+        }
+        self.request_quick_text();
+        self.invalidate_all();
+    }
+
+    fn request_quick_text(&mut self) {
+        let Some(q) = &self.quick else { return };
+        let key = q.tab_key;
+        let entry = q.entry;
+        let nonce = q.text_nonce;
+        let Some(tab) = self.tab_by_key(key) else {
+            return;
+        };
+        if tab.len() == 0 {
+            return;
+        }
+        let pos = tab.view.iter().position(|&e| e == entry).unwrap_or(tab.sel);
+        let ext = tab.ext(pos).to_ascii_lowercase();
+        if is_image_ext(&ext) || is_video_ext(&ext) || tab.is_dir(pos) {
+            return;
+        }
+        let path = tab.cwd.join(tab.name(pos));
+        let tab_gen = tab.generation;
+        let _ = self.work.text(TextReq {
+            key,
+            generation: tab_gen,
+            nonce,
+            path,
+            max_bytes: 64 * 1024,
+        });
+    }
+
+    fn overlay_click(&mut self, x: i32, y: i32, _ctrl: bool) {
+        match self.overlay {
+            Overlay::Palette => {
+                if self.point_in_close(x, y) {
+                    self.overlay = Overlay::None;
+                    self.edit = None;
+                    self.invalidate_all();
+                    return;
+                }
+                let r = self.dialog_rect(0.42, 0.62);
+                for (i, rr) in self.palette_row_rects(r).iter().enumerate() {
+                    if rr.contains(x, y) {
+                        self.palette.sel = self.palette.scroll + i;
+                        self.run_palette_selection();
+                        self.invalidate_all();
+                        return;
+                    }
+                }
+            }
+            Overlay::Settings => self.settings_click(x, y),
+            Overlay::Quick => self.quick_click(x, y),
+            Overlay::Props | Overlay::Help | Overlay::Diagnostics => {
+                if self.point_in_close(x, y) {
+                    self.overlay = Overlay::None;
+                    self.props = None;
+                    self.invalidate_all();
+                }
+            }
+            Overlay::Menu => {
+                let r = self.menu_rect();
+                for (i, rr) in self.menu_rows(r).iter().enumerate() {
+                    if rr.contains(x, y) {
+                        let cmd = menu_items()[i].0;
+                        self.overlay = Overlay::None;
+                        self.run_command(cmd);
+                        self.invalidate_all();
+                        return;
+                    }
+                }
+                if !r.contains(x, y) {
+                    self.overlay = Overlay::None;
+                    self.invalidate_all();
+                }
+            }
+            Overlay::None => {}
+        }
+    }
+
+    fn point_in_close(&self, x: i32, y: i32) -> bool {
+        let r = match self.overlay {
+            Overlay::Palette => self.dialog_rect(0.42, 0.62),
+            Overlay::Settings => self.dialog_rect(0.62, 0.72),
+            Overlay::Quick => self.quick_rect(),
+            Overlay::Props => self.dialog_rect(0.4, 0.5),
+            Overlay::Help => self.dialog_rect(0.5, 0.7),
+            Overlay::Diagnostics => self.dialog_rect(0.42, 0.5),
+            Overlay::Menu => return false,
+            Overlay::None => return false,
+        };
+        let close = Rect::new(r.right() - 40, r.y + 8, 28, 28);
+        close.contains(x, y)
+    }
+
+    fn quick_click(&mut self, x: i32, y: i32) {
+        if self.point_in_close(x, y) {
+            self.overlay = Overlay::None;
+            self.quick = None;
+            self.invalidate_all();
+            return;
+        }
+        let r = self.quick_rect();
+        let footer = Rect::new(r.x + 16, r.bottom() - 54, r.w - 32, 38);
+        let bw = footer.w / 4;
+        let buttons = [
+            (Rect::new(footer.x, footer.y, bw - 8, footer.h), 0u8),
+            (Rect::new(footer.x + bw, footer.y, bw - 8, footer.h), 1),
+            (Rect::new(footer.x + 2 * bw, footer.y, bw - 8, footer.h), 2),
+            (Rect::new(footer.x + 3 * bw, footer.y, bw - 8, footer.h), 3),
+        ];
+        for (rr, id) in buttons {
+            if rr.contains(x, y) {
+                match id {
+                    0 => self.quick_step(-1),
+                    1 => self.quick_step(1),
+                    2 => self.run_command(Cmd::OpenExternal),
+                    _ => {
+                        self.overlay = Overlay::None;
+                        self.quick = None;
+                    }
+                }
+                self.invalidate_all();
+                return;
+            }
+        }
+    }
+
+    fn toolbar_tool_at(&mut self, x: i32, y: i32) -> Option<Tool> {
+        let r = self.toolbar_rects();
+        for (tool, rr) in [
+            (Tool::Back, r.back),
+            (Tool::Forward, r.fwd),
+            (Tool::Up, r.up),
+            (Tool::Home, r.home),
+            (Tool::Filter, r.filter),
+            (Tool::ViewList, r.view_list),
+            (Tool::ViewGrid, r.view_grid),
+            (Tool::Layout, r.layout),
+            (Tool::Palette, r.palette),
+            (Tool::Settings, r.settings),
+            (Tool::Menu, r.menu),
+        ] {
+            if let Some(rr) = rr
+                && rr.contains(x, y)
+            {
+                return Some(tool);
+            }
+        }
+        None
+    }
+
+    fn tool_action(&mut self, t: Tool) {
+        match t {
+            Tool::Back => self.history_step(-1),
+            Tool::Forward => self.history_step(1),
+            Tool::Up => self.up(),
+            Tool::Home => {
+                let home = std::env::var_os("HOME")
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| PathBuf::from("/"));
+                self.navigate(home);
+            }
+            Tool::Filter => self.start_edit(EditTarget::Filter),
+            Tool::ViewList => self.set_mode(Mode::Detailed),
+            Tool::ViewGrid => self.set_mode(Mode::Thumbs),
+            Tool::Layout => {
+                self.overlay = Overlay::Menu;
+                self.menu = MenuState::default();
+                self.invalidate_all();
+            }
+            Tool::Palette => self.run_command(Cmd::Palette),
+            Tool::Settings => self.run_command(Cmd::Settings),
+            Tool::Menu => self.run_command(Cmd::Menu),
+        }
+    }
+
+    // ------------------------------------------------------------ toolbar geometry
+
+    pub fn toolbar_rects(&self) -> ToolbarRects {
+        let w = self.x.w as i32;
+        let y = 8;
+        let h = theme::TOOLBAR_H - 16;
+        let bs = 38;
+        let mut x = 252;
+        let mut r = ToolbarRects::default();
+        r.back = Some(Rect::new(x, y, bs, h));
+        x += bs + 2;
+        r.fwd = Some(Rect::new(x, y, bs, h));
+        x += bs + 2;
+        r.up = Some(Rect::new(x, y, bs, h));
+        x += bs + 2;
+        r.home = Some(Rect::new(x, y, bs, h));
+        x += bs + 14;
+        // Right side, outermost first.
+        let mut rx = w - 8;
+        r.menu = Some(Rect::new(rx - bs, y, bs, h));
+        rx -= bs + 4;
+        r.settings = Some(Rect::new(rx - bs, y, bs, h));
+        rx -= bs + 4;
+        let pal_w = 118;
+        r.palette = if rx - pal_w > x + 260 {
+            Some(Rect::new(rx - pal_w, y, pal_w, h))
+        } else {
+            Some(Rect::new(rx - bs, y, bs, h))
+        };
+        rx -= pal_w.min(rx - x).max(bs) + 8;
+        r.layout = Some(Rect::new(rx - bs, y, bs, h));
+        rx -= bs + 2;
+        r.view_grid = Some(Rect::new(rx - bs, y, bs, h));
+        rx -= bs + 2;
+        r.view_list = Some(Rect::new(rx - bs, y, bs, h));
+        rx -= 10;
+        r.filter = if rx - 220 > x + 180 {
+            Some(Rect::new(rx - 220, y, 220, h))
+        } else {
+            None
+        };
+        if let Some(f) = r.filter {
+            rx = f.x - 8;
+        }
+        r.crumb = Rect::new(x, y, (rx - x).max(80), h);
+        r
+    }
+
+    pub fn tab_layout(&mut self, id: PaneId) -> (Vec<(Rect, Rect)>, Rect) {
+        let mut fonts = self.fonts.take().expect("fonts");
+        let r = self.tab_layout_with(id, &mut fonts);
+        self.fonts = Some(fonts);
+        r
+    }
+
+    pub fn tab_layout_with(&self, id: PaneId, fonts: &mut Fonts) -> (Vec<(Rect, Rect)>, Rect) {
+        let Some(pr) = self.pane_rect(id) else {
+            return (Vec::new(), Rect::ZERO);
+        };
+        let strip = self.tab_strip_rect(pr);
+        let Some(p) = self.pane(id) else {
+            return (Vec::new(), Rect::ZERO);
+        };
+        let mut x = strip.x + 6;
+        let mut out = Vec::new();
+        let max_w = ((strip.w - 60) / p.tabs.len().max(1) as i32).clamp(120, 240);
+        for t in &p.tabs {
+            let title = tab_title(t);
+            let tw = fonts.width(self.metrics.type_.body, &title) as i32 + 48;
+            let w = tw.clamp(148, max_w);
+            let r = Rect::new(x, strip.y + 4, w, strip.h - 4);
+            let close = Rect::new(r.right() - 24, r.y + 8, 16, 16);
+            out.push((r, close));
+            x += w + 2;
+            if x > strip.right() - 40 {
+                break;
+            }
+        }
+        let plus = Rect::new(x + 2, strip.y + 6, 26, strip.h - 8);
+        (out.into_iter().take(p.tabs.len()).collect(), plus)
+    }
+
+    pub fn crumb_buttons(&self, _id: PaneId, crumb: Rect) -> (Rect, Rect) {
+        let sort = Rect::new(crumb.right() - 92, crumb.y + 6, 84, crumb.h - 12);
+        let refresh = Rect::new(sort.x - 40, crumb.y + 6, 34, crumb.h - 12);
+        (refresh, sort)
+    }
+
+    pub fn crumb_hit_rects(&mut self, id: PaneId, crumb: Rect) -> Vec<(usize, Rect)> {
+        let mut fonts = self.fonts.take().expect("fonts");
+        let plan = self.crumb_plan_with(id, crumb, &mut fonts);
+        self.fonts = Some(fonts);
+        plan.items
+    }
+
+    /// Breadcrumb layout shared by drawing and hit-testing. Overflowing leading
+    /// segments collapse into a single "…" control (`usize::MAX`) that opens the
+    /// path editor.
+    pub fn crumb_plan_with(&self, id: PaneId, crumb: Rect, fonts: &mut Fonts) -> CrumbPlan {
+        let Some(tab) = self.pane(id).map(|p| p.tab()) else {
+            return CrumbPlan {
+                segs: Vec::new(),
+                items: Vec::new(),
+            };
+        };
+        let segs = crumbs(tab);
+        let (refresh, _) = self.crumb_buttons(id, crumb);
+        let max_right = refresh.x - 8;
+        let sizes: Vec<i32> = segs
+            .iter()
+            .map(|(s, _)| fonts.width(self.metrics.type_.small, s) as i32 + 16)
+            .collect();
+        let total: i32 = sizes.iter().map(|w| w + 14).sum::<i32>() + 48;
+        let avail = max_right - (crumb.x + 8);
+        let mut items = Vec::new();
+        let mut x = crumb.x + 36;
+        if total > avail {
+            items.push((usize::MAX, Rect::new(x, crumb.y + 6, 30, crumb.h - 12)));
+            x += 34;
+            let mut start = segs.len();
+            let mut used = 0i32;
+            while start > 0 {
+                let w = sizes[start - 1] + 14;
+                if x + used + w > max_right {
+                    break;
+                }
+                used += w;
+                start -= 1;
+            }
+            for i in start..segs.len() {
+                let w = sizes[i];
+                items.push((i, Rect::new(x, crumb.y + 6, w, crumb.h - 12)));
+                x += w + 14;
+            }
+        } else {
+            for i in 0..segs.len() {
+                let w = sizes[i];
+                items.push((i, Rect::new(x, crumb.y + 6, w, crumb.h - 12)));
+                x += w + 14;
+            }
+        }
+        CrumbPlan { segs, items }
+    }
+
+    // ------------------------------------------------------------ overlays geometry
+
+    pub fn dialog_rect(&self, wf: f32, hf: f32) -> Rect {
+        let w = ((self.x.w as f32 * wf) as i32).clamp(420, self.x.w as i32 - 40);
+        let h = ((self.x.h as f32 * hf) as i32).clamp(280, self.x.h as i32 - 40);
+        Rect::new((self.x.w as i32 - w) / 2, (self.x.h as i32 - h) / 2, w, h)
+    }
+
+    pub fn quick_rect(&self) -> Rect {
+        self.dialog_rect(0.56, 0.68)
+    }
+
+    pub fn palette_row_rects(&self, r: Rect) -> Vec<Rect> {
+        let top = r.y + 104;
+        let row_h = 52;
+        let max_rows = ((r.bottom() - 16 - top) / row_h).max(1) as usize;
+        let total = self.palette.matches.len();
+        let start = self.palette.scroll.min(total.saturating_sub(max_rows));
+        (0..(total - start).min(max_rows))
+            .map(|i| Rect::new(r.x + 12, top + i as i32 * row_h, r.w - 24, row_h - 2))
+            .collect()
+    }
+
+    pub fn menu_rect(&self) -> Rect {
+        let w = 300;
+        let h = 26 + menu_items().len() as i32 * 34 + 10;
+        let tb = self.chrome().toolbar;
+        Rect::new(tb.right() - w - 8, tb.bottom() + 6, w, h)
+    }
+
+    pub fn menu_rows(&self, r: Rect) -> Vec<Rect> {
+        menu_items()
+            .iter()
+            .enumerate()
+            .map(|(i, _)| Rect::new(r.x + 6, r.y + 8 + i as i32 * 34, r.w - 12, 32))
+            .collect()
+    }
+
+    // ------------------------------------------------------------ sidebar
+
+    pub fn sidebar_layout(&self) -> Vec<(Rect, SidebarItem)> {
+        let c = self.chrome();
+        let mut items: Vec<SidebarItem> = Vec::new();
+        let mut out = Vec::new();
+        if c.sidebar.w == 0 {
+            return out;
+        }
+        let mut y = c.sidebar.y + 10;
+        let row = 28;
+        let mut push = |item: SidebarItem, y: &mut i32| {
+            let h = if item.header { 22 } else { row };
+            out.push((Rect::new(c.sidebar.x + 6, *y, c.sidebar.w - 12, h), item));
+            *y += h;
+        };
+        if c.sidebar.w <= theme::SIDEBAR_RAIL_W + 8 {
+            // Icon rail: no section headers, just the destination icons.
+            for item in self.places.iter().chain(self.devices.iter()).take(10) {
+                let mut it = SidebarItem {
+                    label: item.label.clone(),
+                    path: item.path.clone(),
+                    icon: item.icon,
+                    header: false,
+                    bookmark: None,
+                    exists: item.exists,
+                };
+                it.label = String::new();
+                push(it, &mut y);
+            }
+            return out;
+        }
+        let mut first = true;
+        for item in self.places.clone() {
+            if first {
+                push(
+                    SidebarItem {
+                        label: "PLACES".into(),
+                        path: PathBuf::new(),
+                        icon: Icon::Folder,
+                        header: true,
+                        bookmark: None,
+                        exists: true,
+                    },
+                    &mut y,
+                );
+                first = false;
+            }
+            push(item, &mut y);
+        }
+        if !self.cfg.bookmarks.is_empty() {
+            push(
+                SidebarItem {
+                    label: "BOOKMARKS".into(),
+                    path: PathBuf::new(),
+                    icon: Icon::Bookmark,
+                    header: true,
+                    bookmark: None,
+                    exists: true,
+                },
+                &mut y,
+            );
+            let bookmarks: Vec<(usize, PathBuf)> = self
+                .cfg
+                .bookmarks
+                .iter()
+                .enumerate()
+                .map(|(i, p)| (i, p.clone()))
+                .collect();
+            for (i, p) in bookmarks {
+                let label = p
+                    .file_name()
+                    .map(|s| s.to_string_lossy().to_string())
+                    .unwrap_or_else(|| p.display().to_string());
+                push(
+                    SidebarItem {
+                        label,
+                        path: p.clone(),
+                        icon: Icon::Bookmark,
+                        header: false,
+                        bookmark: Some(i),
+                        exists: p.is_dir(),
+                    },
+                    &mut y,
+                );
+            }
+        }
+        if !self.devices.is_empty() {
+            push(
+                SidebarItem {
+                    label: "DEVICES".into(),
+                    path: PathBuf::new(),
+                    icon: Icon::Drive,
+                    header: true,
+                    bookmark: None,
+                    exists: true,
+                },
+                &mut y,
+            );
+            for d in self.devices.clone() {
+                push(d, &mut y);
+            }
+        }
+        if !c.sidebar.contains(0, 0) {
+            return out;
+        }
+        out.retain(|(r, _)| r.y + r.h <= c.sidebar.bottom());
+        out
+    }
+
+    // ------------------------------------------------------------ scheduling
+
+    pub fn has_work(&self) -> bool {
+        self.content.queue_len() > 0
+            || self.work.pending() > 0
+            || self.panes.iter().any(|p| p.tabs.iter().any(|t| t.scanning))
+    }
+
+    fn tab_rects(&self) -> Vec<(PaneId, Rect)> {
+        self.pane_rects().0
+    }
+
+    pub fn schedule_work(&mut self) -> bool {
+        let mut did = false;
+        let now = Instant::now();
+        let cgen = self.content.generation();
+        let leaves = self.visible_panes();
+        let mut active_tabs: Vec<TabId> = Vec::new();
+        for id in &leaves {
+            if let Some(p) = self.pane(*id) {
+                active_tabs.push(p.tab().key);
+            }
+        }
+
+        // ---- metadata for visible rows; full pass for size/date sorting.
+        for id in &leaves {
+            let mut vis = Vec::new();
+            self.visible_items(*id, &mut vis);
+            let Some(idx) = self.pane_idx(*id) else {
+                continue;
+            };
+            let request = {
+                let t = self.panes[idx].tab_mut();
+                if t.scanning
+                    || t.len() == 0
+                    || t.last_meta_tick.elapsed() < Duration::from_millis(12)
+                {
+                    None
+                } else if t.sort != SortKey::Name && !t.full_meta {
+                    let mut batch: Vec<(u32, Box<[u8]>)> = Vec::new();
+                    for e in 0..t.table.ents.len() {
+                        if !t.meta[e].loaded {
+                            let name = t.table.ents[e].name(&t.table);
+                            let mut b = name.to_vec();
+                            b.push(0);
+                            batch.push((e as u32, b.into_boxed_slice()));
+                            if batch.len() >= 4096 {
+                                break;
+                            }
+                        }
+                    }
+                    if batch.is_empty() {
+                        t.full_meta = true;
+                        None
+                    } else {
+                        t.last_meta_tick = now;
+                        Some((t.key, t.generation, Arc::new(t.cwd.clone()), batch))
+                    }
+                } else {
+                    let mut batch: Vec<(u32, Box<[u8]>)> = Vec::new();
+                    for &item in &vis {
+                        let e = t.entry(item) as usize;
+                        if !t.meta[e].loaded {
+                            let name = t.table.ents[e].name(&t.table);
+                            let mut b = name.to_vec();
+                            b.push(0);
+                            batch.push((e as u32, b.into_boxed_slice()));
+                            if batch.len() >= 128 {
+                                break;
+                            }
+                        }
+                    }
+                    if batch.is_empty() {
+                        None
+                    } else {
+                        t.last_meta_tick = now;
+                        Some((t.key, t.generation, Arc::new(t.cwd.clone()), batch))
+                    }
+                }
+            };
+            if let Some((key, generation, dir, items)) = request {
+                if self.work.meta(MetaReq {
+                    key,
+                    generation,
+                    dir,
+                    items,
+                }) {
+                    did = true;
+                }
+            }
+        }
+
+        // ---- declare wanted ids before submitting (workers filter on them).
+        let mut wanted: Vec<u64> = Vec::with_capacity(1024);
+        let mut windows: HashMap<TabId, Vec<usize>> = HashMap::new();
+        for id in &leaves {
+            let lr = self.list_rect(*id);
+            let Some(idx) = self.pane_idx(*id) else {
+                continue;
+            };
+            let t = &self.panes[idx].tab();
+            if t.scanning || t.len() == 0 {
+                continue;
+            }
+            if self.overlay == Overlay::Quick {
+                continue;
+            }
+            match t.mode {
+                Mode::Detailed => {}
+                Mode::Thumbs => {
+                    let mut v = Vec::new();
+                    self.window_items(*id, &mut v);
+                    for &item in &v {
+                        let e = t.entry(item);
+                        wanted.push(content_id(t.key, e as u64, false));
+                    }
+                    windows.insert(t.key, v);
+                }
+            }
+        }
+        if let Some(q) = &self.quick
+            && let Some(tab) = self.tab_by_key(q.tab_key)
+            && let Some(pos) = tab.view.iter().position(|&e| e == q.entry as u32)
+            && media_kind(&tab.ext(pos).to_ascii_lowercase()).is_some()
+        {
+            wanted.push(content_id(q.tab_key, q.entry as u64, true));
+        }
+        self.content.set_wanted(wanted);
+
+        // ---- submit thumbnail work for the viewport and bounded prefetch.
+        // A Quick Look / viewer request takes priority: pause gallery work so the
+        // preview is not queued behind dozens of thumbnails.
+        let mut requests: Vec<(TabId, usize, ContentRequest)> = Vec::new();
+        for id in leaves.iter().filter(|_| self.overlay != Overlay::Quick) {
+            let lr = self.list_rect(*id);
+            let Some(idx) = self.pane_idx(*id) else {
+                continue;
+            };
+            let t = &self.panes[idx].tab();
+            if t.mode != Mode::Thumbs || t.scanning {
+                continue;
+            }
+            let Some(items) = windows.get(&t.key) else {
+                continue;
+            };
+            let (mut cols, cell_w, _) = self.cell_metrics(t, lr);
+            cols = cols.max(1);
+            let tw = (cell_w - 16).max(32) as u32;
+            let th = (self.metrics.thumb.image_h() - 8).max(24) as u32;
+            let visible = self.visible_items_len(*id);
+            for (pos, &item) in items.iter().enumerate() {
+                if requests.len() >= 40 || self.content.queue_len() > 160 {
+                    break;
+                }
+                let e = t.entry(item) as usize;
+                if t.table.ents[e].dtype == millscale_io::DT_DIR {
+                    continue;
+                }
+                let ext = t.ext(item).to_ascii_lowercase();
+                let Some(kind) = media_kind(&ext) else {
+                    continue;
+                };
+                if (kind == 0 && !self.cfg.images) || (kind == 1 && !self.cfg.videos) {
+                    continue;
+                }
+                if !t.meta[e].loaded || t.thumbs[e] != ThumbState::None {
+                    continue;
+                }
+                if let Some(at) = t.retry_at[e]
+                    && at > now
+                {
+                    continue;
+                }
+                let path = t.path(item);
+                requests.push((
+                    t.key,
+                    e,
+                    ContentRequest {
+                        id: content_id(t.key, e as u64, false),
+                        generation: cgen,
+                        path,
+                        src_size: t.meta[e].size,
+                        src_mtime: t.meta[e].mtime,
+                        tw,
+                        th,
+                        quality: Quality::Thumb,
+                        priority: if pos < visible { 0 } else { 1 },
+                    },
+                ));
+            }
+        }
+        for (key, e, req) in requests {
+            if let Some(t) = self.tab_by_key_mut(key) {
+                if t.thumbs.get(e) == Some(&ThumbState::None) {
+                    t.thumbs[e] = ThumbState::Queued;
+                }
+            }
+            if self.content.submit(req) {
+                did = true;
+            } else if let Some(t) = self.tab_by_key_mut(key)
+                && t.thumbs.get(e) == Some(&ThumbState::Queued)
+            {
+                t.thumbs[e] = ThumbState::None;
+            }
+        }
+
+        // ---- preview (Quick Look / viewer) through the same scheduler.
+        if let Some(q) = &self.quick {
+            let key = q.tab_key;
+            let entry = q.entry;
+            if let Some(tab) = self.tab_by_key(key) {
+                let fresh = tab.preview_entry != Some(entry as usize) && q.text.is_none();
+                let debounce = tab.last_sel.elapsed() >= Duration::from_millis(60);
+                let is_media = tab
+                    .view
+                    .iter()
+                    .position(|&e| e == entry as u32)
+                    .map(|pos| media_kind(&tab.ext(pos).to_ascii_lowercase()).is_some())
+                    .unwrap_or(false);
+                if fresh && debounce && is_media {
+                    let size = self.quick_image_size();
+                    let id = content_id(key, entry as u64, true);
+                    if tab.last_preview != id || tab.preview_entry != Some(entry as usize) {
+                        let pos = tab.view.iter().position(|&e| e == entry as u32);
+                        if let Some(pos) = pos {
+                            let path = tab.path(pos);
+                            let src_size =
+                                tab.meta.get(entry as usize).map(|m| m.size).unwrap_or(0);
+                            let src_mtime =
+                                tab.meta.get(entry as usize).map(|m| m.mtime).unwrap_or(0);
+                            if tab
+                                .meta
+                                .get(entry as usize)
+                                .map(|m| m.loaded)
+                                .unwrap_or(false)
+                            {
+                                if let Some(t) = self.tab_by_key_mut(key) {
+                                    t.last_preview = id;
+                                    t.preview_entry = Some(entry as usize);
+                                    t.preview_img = None;
+                                }
+                                self.pending_preview.insert(key, id);
+                                if self.content.submit(ContentRequest {
+                                    id,
+                                    generation: cgen,
+                                    path,
+                                    src_size,
+                                    src_mtime,
+                                    tw: size.0,
+                                    th: size.1,
+                                    quality: Quality::Preview,
+                                    priority: 0,
+                                }) {
+                                    did = true;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        did
+    }
+
+    fn active_tabs_present(&self) -> Vec<TabId> {
+        self.visible_panes()
+            .into_iter()
+            .filter_map(|id| self.pane(id).map(|p| p.tab().key))
+            .collect()
+    }
+
+    fn visible_items_len(&self, id: PaneId) -> usize {
+        let lr = self.list_rect(id);
+        let Some(tab) = self.pane(id).map(|p| p.tab()) else {
+            return 0;
+        };
+        let (cols, _, row_h) = self.cell_metrics(tab, lr);
+        let rows = (lr.h / row_h.max(1)).max(1) as usize;
+        rows * cols.max(1)
+    }
+
+    fn visible_items(&self, id: PaneId, out: &mut Vec<usize>) {
+        out.clear();
+        let lr = self.list_rect(id);
+        let Some(tab) = self.pane(id).map(|p| p.tab()) else {
+            return;
+        };
+        if tab.len() == 0 {
+            return;
+        }
+        let (cols, _, row_h) = self.cell_metrics(tab, lr);
+        let first = (tab.scroll / row_h.max(1) as i64).max(0) as usize;
+        let rows = (lr.h / row_h.max(1)).max(1) as usize + 1;
+        let start = first * cols;
+        let end = ((first + rows) * cols).min(tab.len());
+        out.extend(start..end);
+    }
+
+    fn window_items(&self, id: PaneId, out: &mut Vec<usize>) {
+        out.clear();
+        let lr = self.list_rect(id);
+        let Some(tab) = self.pane(id).map(|p| p.tab()) else {
+            return;
+        };
+        if tab.len() == 0 {
+            return;
+        }
+        let (cols, _, row_h) = self.cell_metrics(tab, lr);
+        let prefetch = self.cfg.prefetch_rows as usize;
+        let first = (tab.scroll / row_h.max(1) as i64).max(0) as usize;
+        let rows = (lr.h / row_h.max(1)).max(1) as usize + prefetch + 1;
+        let start = first.saturating_sub(prefetch) * cols;
+        let end = ((first + rows) * cols).min(tab.len());
+        out.extend(start..end);
+    }
+
+    fn quick_image_size(&self) -> (u32, u32) {
+        let r = self.quick_rect();
+        let (viewer, _) = self
+            .quick
+            .as_ref()
+            .map(|q| (q.viewer, ()))
+            .unwrap_or((false, ()));
+        if viewer {
+            ((r.w - 300).max(320) as u32, (r.h - 150).max(200) as u32)
+        } else {
+            (
+                (r.w * 6 / 10 - 40).max(240) as u32,
+                (r.h - 190).max(160) as u32,
+            )
+        }
+    }
+
+    // ------------------------------------------------------------ messages
+
+    pub fn handle_msg(&mut self, m: Msg) {
+        match m {
+            Msg::Scanned {
+                key,
+                generation,
+                table,
+                order,
+                enum_ms,
+                err,
+            } => {
+                if !self.work.gens.is_current(key, generation) {
+                    return;
+                }
+                self.tel.enum_ms.push(enum_ms);
+                self.tel.enum_last_ms = enum_ms;
+                let Some(tab) = self.tab_by_key_mut(key) else {
+                    return;
+                };
+                tab.install(table, order);
+                if tab.sort != SortKey::Name || tab.desc {
+                    tab.resort();
+                }
+                tab.err = err;
+                tab.scanning = false;
+                tab.sel = tab.sel.min(tab.len().saturating_sub(1));
+                if tab.len() > 0 {
+                    tab.select_cursor();
+                }
+                self.invalidate_all();
+                if let Some(p) = self.pane_of_tab(key)
+                    && let Some(idx) = self.pane_idx(p)
+                {
+                    self.tel.content_paint_ms[idx.min(1)] = None;
+                }
+            }
+            Msg::Meta {
+                key,
+                generation,
+                items,
+                meta_ms,
+            } => {
+                if !self.work.gens.is_current(key, generation) {
+                    return;
+                }
+                if !items.is_empty() {
+                    self.tel.meta_ms.push(meta_ms);
+                    self.tel
+                        .meta_per_entry_us
+                        .push(meta_ms * 1000.0 / items.len() as f64);
+                }
+                let Some(tab) = self.tab_by_key_mut(key) else {
+                    return;
+                };
+                for (idx, size, mtime, mode, uid, gid) in items {
+                    if let Some(m) = tab.meta.get_mut(idx as usize) {
+                        m.size = size;
+                        m.mtime = mtime;
+                        m.mode = mode;
+                        m.uid = uid;
+                        m.gid = gid;
+                        m.loaded = true;
+                    }
+                }
+                if tab.sort != SortKey::Name {
+                    tab.resort();
+                    self.invalidate_all();
+                } else {
+                    self.dirty_list_for(key);
+                }
+            }
+            Msg::Text {
+                key,
+                generation,
+                nonce,
+                path,
+                result,
+            } => {
+                if !self.work.gens.is_current(key, generation) {
+                    return;
+                }
+                let qe = self
+                    .quick
+                    .as_ref()
+                    .filter(|q| q.tab_key == key && q.text_nonce == nonce)
+                    .map(|q| q.entry);
+                if let Some(entry) = qe {
+                    let ok = {
+                        let Some(tab) = self.tab_by_key(key) else {
+                            return;
+                        };
+                        if tab.len() == 0 {
+                            false
+                        } else {
+                            let pos = tab.view.iter().position(|&e| e == entry).unwrap_or(tab.sel);
+                            tab.path(pos) == path
+                        }
+                    };
+                    if ok {
+                        if let Some(q) = &mut self.quick {
+                            q.text = Some(result);
+                        }
+                        self.invalidate_all();
+                    }
+                }
+            }
+        }
+    }
+
+    fn dirty_list_for(&mut self, key: TabId) {
+        if let Some(p) = self.pane_of_tab(key)
+            && let Some(r) = self.list_rect_checked(p)
+        {
+            self.dirty.push(r);
+        }
+    }
+
+    fn list_rect_checked(&self, id: PaneId) -> Option<Rect> {
+        let r = self.list_rect(id);
+        if r.is_empty() { None } else { Some(r) }
+    }
+
+    pub fn handle_content(&mut self, m: millscale_content::Msg) {
+        if m.generation != self.content.generation() {
+            return;
+        }
+        let key = m.id >> 33;
+        let is_preview = (m.id >> 32) & 1 == 1;
+        let entry = (m.id & 0xFFFF_FFFF) as usize;
+        match m.outcome {
+            Outcome::Ready {
+                w,
+                h,
+                px,
+                path,
+                from_cache,
+                decode_ms,
+                total_ms,
+                src_w,
+                src_h,
+                kind,
+                duration_ms,
+                codec,
+                ..
+            } => {
+                self.tel.decode_ms.push(decode_ms);
+                if !from_cache {
+                    self.tel.probe_ms.push((total_ms - decode_ms).max(0.0));
+                }
+                let first = self.first_thumb_ms.is_none();
+                let src_dims = if src_w > 0 && src_h > 0 {
+                    Some((src_w, src_h))
+                } else {
+                    None
+                };
+                if let Some(tab) = self.tab_by_key_mut(key) {
+                    if entry < tab.thumbs.len() {
+                        if is_preview {
+                            tab.preview_img = Some((px.clone(), w, h));
+                            tab.preview_entry = Some(entry);
+                            if let Some(d) = src_dims {
+                                tab.src_dims[entry] = d;
+                            }
+                            tab.decode_path[entry] = path.label();
+                            tab.kind[entry] = kind;
+                            tab.duration_ms[entry] = duration_ms;
+                            tab.codec[entry] = codec.clone();
+                            tab.reason[entry] = 0;
+                        } else {
+                            tab.thumb_img[entry] = Some((px, w, h));
+                            tab.thumbs[entry] = ThumbState::Ready;
+                            tab.decode_path[entry] = path.label();
+                            if let Some(d) = src_dims {
+                                tab.src_dims[entry] = d;
+                            }
+                            tab.attempts[entry] = 0;
+                            tab.retry_at[entry] = None;
+                            tab.kind[entry] = kind;
+                            tab.duration_ms[entry] = duration_ms;
+                            tab.codec[entry] = codec;
+                            tab.reason[entry] = 0;
+                        }
+                    }
+                }
+                if first && let Some(t0) = self.nav_t0 {
+                    self.first_thumb_ms = Some(t0.elapsed().as_secs_f64() * 1e3);
+                }
+                if is_preview {
+                    self.pending_preview.remove(&key);
+                }
+                self.dirty_tab_entry(key, entry);
+                self.invalidate_all();
+            }
+            Outcome::Retry {
+                reason,
+                after,
+                attempts_hint,
+            } => {
+                let rid = self.intern_reason(&reason);
+                let mut delay = after;
+                if let Some(tab) = self.tab_by_key_mut(key) {
+                    if entry < tab.thumbs.len() {
+                        tab.reason[entry] = rid;
+                        tab.thumbs[entry] = ThumbState::None;
+                        tab.attempts[entry] =
+                            tab.attempts[entry].saturating_add(attempts_hint.max(1));
+                        let mult = 1u32 << (tab.attempts[entry].min(4) as u32);
+                        delay = after.mul_f32(mult as f32);
+                        if tab.attempts[entry] >= 6 {
+                            delay = delay.max(Duration::from_secs(120));
+                        }
+                        tab.retry_at[entry] = Some(Instant::now() + delay);
+                    }
+                    if is_preview {
+                        tab.preview_img = None;
+                        tab.preview_entry = None;
+                    }
+                }
+                self.pending_preview.remove(&key);
+                self.last_failure = Some((reason, Instant::now() + delay));
+                self.dirty_tab_entry(key, entry);
+                self.invalidate_all();
+            }
+        }
+    }
+
+    fn dirty_tab_entry(&mut self, key: TabId, entry: usize) {
+        let Some(tab) = self.tab_by_key(key) else {
+            return;
+        };
+        if let Some(item) = tab.view.iter().position(|&e| e as usize == entry)
+            && let Some(p) = self.pane_of_tab(key)
+        {
+            self.dirty_rows(p, item);
+        }
+    }
+
+    fn intern_reason(&mut self, s: &str) -> u16 {
+        let key: String = s.chars().take(72).collect();
+        if let Some(i) = self.reasons.iter().position(|r| *r == key) {
+            return i as u16;
+        }
+        self.reasons.push(key);
+        (self.reasons.len() - 1) as u16
+    }
+
+    pub fn reason_text(&self, idx: u16) -> &str {
+        self.reasons
+            .get(idx as usize)
+            .map(|s| s.as_str())
+            .unwrap_or("")
+    }
+
+    // ------------------------------------------------------------ tick
+
+    pub fn present_pending(&mut self) {
+        let t0 = Instant::now();
+        let mut rects: Vec<Rect> = Vec::new();
+        if self.dirty_all || self.dirty.len() > 12 {
+            rects.push(Rect::new(0, 0, self.x.w as i32, self.x.h as i32));
+        } else {
+            for r in self.dirty.drain(..) {
+                if !r.is_empty() {
+                    rects.push(r);
+                }
+            }
+        }
+        self.dirty.clear();
+        self.dirty_all = false;
+        if rects.is_empty() {
+            return;
+        }
+        for r in rects {
+            let r = r.intersect(Rect::new(0, 0, self.x.w as i32, self.x.h as i32));
+            if r.is_empty() {
+                continue;
+            }
+            self.canvas.resize(r.w as u32, r.h as u32);
+            self.canvas.fill(theme::WINDOW);
+            self.draw_at(r.x, r.y);
+            let px = std::mem::take(&mut self.canvas.px);
+            self.x.put_image(r.x, r.y, r.w as u32, r.h as u32, &px);
+            self.canvas.px = px;
+        }
+        self.x.flush();
+        let app_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        let interval = self.last_present.elapsed().as_secs_f64() * 1000.0;
+        self.last_present = Instant::now();
+        self.tel.frame(app_ms, interval);
+        self.tel.paints += 1;
+        if !self.startup_painted {
+            self.startup_painted = true;
+            self.tel.first_paint_ms = Some(self.startup.elapsed().as_secs_f64() * 1000.0);
+        }
+        if let (Some(t), true) = (self.nav_t0, self.viewport_done_ms.is_none()) {
+            let all_ready = self.all_visible_thumbs_ready();
+            if all_ready {
+                self.viewport_done_ms = Some(t.elapsed().as_secs_f64() * 1e3);
+            }
+        }
+    }
+
+    fn all_visible_thumbs_ready(&self) -> bool {
+        let mut any = false;
+        for id in self.visible_panes() {
+            let Some(p) = self.pane(id) else { continue };
+            let t = p.tab();
+            if t.mode != Mode::Thumbs || t.len() == 0 || t.scanning {
+                continue;
+            }
+            let mut v = Vec::new();
+            self.visible_items(id, &mut v);
+            for item in v {
+                let e = t.entry(item) as usize;
+                if t.table.ents[e].dtype == millscale_io::DT_DIR {
+                    continue;
+                }
+                let ext = t.ext(item).to_ascii_lowercase();
+                if media_kind(&ext).is_none() {
+                    continue;
+                }
+                any = true;
+                if t.thumbs.get(e) != Some(&ThumbState::Ready) {
+                    return false;
+                }
+            }
+        }
+        any
+    }
+
+    fn draw_at(&mut self, ox: i32, oy: i32) {
+        let mut fonts = self.fonts.take().expect("fonts");
+        let mut cv = std::mem::take(&mut self.canvas);
+        {
+            let mut pen = crate::render::Pen {
+                cv: &mut cv,
+                f: &mut fonts,
+                ox,
+                oy,
+                m: self.metrics,
+            };
+            crate::render::scene(self, &mut pen);
+        }
+        self.canvas = cv;
+        self.fonts = Some(fonts);
+    }
+
+    pub fn tick(&mut self) {
+        if self.tel_tick.elapsed().as_millis() >= 400 {
+            self.tel_tick = Instant::now();
+            self.tel.sample_system();
+            if let Some(c) = &self.cache {
+                let st = c.stats();
+                self.cache_snap = st;
+                self.tel.thumb_count = st.entries;
+                self.tel.thumb_bytes = st.bytes;
+                let t = st.hits + st.misses;
+                self.tel.thumb_hit_rate = if t > 0 {
+                    st.hits as f64 / t as f64
+                } else {
+                    0.0
+                };
+            }
+            self.content_snap = self.content.snapshot();
+            self.tel.pending = self.content.queue_len();
+            self.tel.set_content(
+                self.content_snap,
+                self.cache_snap,
+                self.first_thumb_ms,
+                self.viewport_done_ms,
+            );
+            self.dirty.push(self.chrome().status);
+            if self.overlay == Overlay::Diagnostics {
+                self.dirty_all = true;
+            }
+        }
+    }
+
+    pub fn autopilot(&mut self) {
+        if let Some(t0) = self.scroll_start {
+            if let Some(d) = self.args.scroll_bench
+                && t0.elapsed().as_secs_f64() >= d
+            {
+                self.running = false;
+                return;
+            }
+            if self.scroll_tick.elapsed().as_millis() >= 10 {
+                self.scroll_tick = Instant::now();
+                let id = self.active;
+                let lr = self.list_rect(id);
+                let (row_h, maxs, scroll) = {
+                    let Some(tab) = self.active_tab() else { return };
+                    let (_, _, row_h) = self.cell_metrics(tab, lr);
+                    let maxs = self.max_scroll(tab, lr);
+                    (row_h, maxs, tab.scroll)
+                };
+                if scroll >= maxs {
+                    self.scroll_dir = false;
+                }
+                if scroll <= 0 {
+                    self.scroll_dir = true;
+                }
+                let d = if self.scroll_dir {
+                    row_h as i64
+                } else {
+                    -(row_h as i64)
+                };
+                self.scroll_by(id, d);
+            }
+        }
+        if let Some(ms) = self.args.rescan_every
+            && self.last_rescan.elapsed().as_millis() as u64 >= ms
+        {
+            self.last_rescan = Instant::now();
+            let id = self.active;
+            if let Some(p) = self.pane(id) {
+                let key = p.tab().key;
+                let path = p.tab().cwd.clone();
+                self.load_tab(key, path, false);
+            }
+        }
+        if let Some(d) = self.args.exit_after
+            && self.startup.elapsed().as_secs_f64() >= d
+        {
+            self.running = false;
+        }
+    }
+
+    pub fn shutdown(&mut self) {
+        self.save_session();
+        if let Err(e) = self.cfg.save() {
+            eprintln!("millscale: settings not saved: {e}");
+        }
+        self.tel.sample_system();
+        self.content_snap = self.content.snapshot();
+        if let Some(c) = &self.cache {
+            self.cache_snap = c.stats();
+        }
+        self.tel.set_content(
+            self.content_snap,
+            self.cache_snap,
+            self.first_thumb_ms,
+            self.viewport_done_ms,
+        );
+        if let Some(path) = &self.args.dump {
+            let _ = self.tel.dump_json(path);
+            eprintln!("telemetry written to {path}");
+        }
+    }
+
+    fn save_session(&mut self) {
+        if !self.cfg.restore_session {
+            return;
+        }
+        let leaves = self.visible_panes();
+        let mut panes = Vec::new();
+        for id in &leaves {
+            let Some(p) = self.pane(*id) else { continue };
+            let mut tabs = Vec::new();
+            for t in &p.tabs {
+                tabs.push(SessionTab {
+                    path: t.cwd.clone(),
+                    history: t.history.entries.clone(),
+                    hist_pos: t.history.pos,
+                    sort: t.sort.as_u8(),
+                    desc: t.desc,
+                    mode: t.mode.as_u8(),
+                    filter: t.filter.clone(),
+                    scroll: t.scroll,
+                });
+            }
+            panes.push(SessionPane {
+                tabs,
+                active_tab: p.active,
+            });
+        }
+        let mut ratios = Vec::new();
+        self.layout.collect_ratios(&mut ratios);
+        let s = Session {
+            preset: self.preset,
+            ratios,
+            active: leaves.iter().position(|&id| id == self.active).unwrap_or(0),
+            target: leaves.iter().position(|&id| id == self.target).unwrap_or(0),
+            panes,
+        };
+        if let Err(e) = s.save()
+            && !self.session_warned
+        {
+            self.session_warned = true;
+            eprintln!("millscale: session not saved: {e}");
+        }
+    }
+
+    pub fn run(mut self) {
+        while self.running {
+            let mut busy = false;
+            while let Some(ev) = self.x.poll_event() {
+                self.handle_event(ev);
+                busy = true;
+            }
+            let mut n = 0;
+            while let Ok(m) = self.content_rx.try_recv() {
+                self.handle_content(m);
+                busy = true;
+                n += 1;
+                if n > 2000 {
+                    break;
+                }
+            }
+            let mut n = 0;
+            while let Ok(m) = self.rx.try_recv() {
+                self.handle_msg(m);
+                busy = true;
+                n += 1;
+                if n > 2000 {
+                    break;
+                }
+            }
+            if self.schedule_work() {
+                busy = true;
+            }
+            self.tick();
+            if self.dirty_all || !self.dirty.is_empty() {
+                self.present_pending();
+                busy = true;
+            }
+            self.autopilot();
+            if !self.running {
+                break;
+            }
+            if !busy {
+                let timeout = if self.has_work() { 4 } else { 30 };
+                crate::x11::wait_readable(self.x.fd(), timeout);
+            }
+        }
+        self.shutdown();
+    }
+}
+
+fn app_show_metrics(cfg: &Config) -> bool {
+    cfg.diagnostics
+}
+
+// ---------------------------------------------------------------- helpers
+
+pub fn tab_title(t: &Tab) -> String {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    if home.as_ref() == Some(&t.cwd) {
+        return "Home".into();
+    }
+    match t.cwd.file_name() {
+        Some(n) => n.to_string_lossy().to_string(),
+        None => t.cwd.display().to_string(),
+    }
+}
+
+pub fn crumbs(t: &Tab) -> Vec<(String, PathBuf)> {
+    let mut segs = Vec::new();
+    let mut acc = PathBuf::new();
+    for c in t.cwd.components() {
+        acc.push(c);
+        let label = match c {
+            std::path::Component::RootDir => "/".to_string(),
+            _ => c.as_os_str().to_string_lossy().to_string(),
+        };
+        segs.push((label, acc.clone()));
+    }
+    if segs.is_empty() {
+        segs.push(("/".into(), PathBuf::from("/")));
+    }
+    segs
+}
+
+pub fn content_id(key: TabId, entry: u64, preview: bool) -> u64 {
+    (key << 33) | ((preview as u64) << 32) | (entry & 0xFFFF_FFFF)
+}
+
+pub fn media_kind(ext: &str) -> Option<u8> {
+    if is_image_ext(ext) {
+        Some(0)
+    } else if is_video_ext(ext) {
+        Some(1)
+    } else {
+        None
+    }
+}
+
+pub fn is_image_ext(ext: &str) -> bool {
+    matches!(
+        ext,
+        "jpg" | "jpeg" | "png" | "gif" | "bmp" | "webp" | "tif" | "tiff"
+    )
+}
+
+pub fn is_video_ext(ext: &str) -> bool {
+    matches!(
+        ext,
+        "mp4" | "m4v" | "wmv" | "avi" | "mkv" | "webm" | "mov" | "mpg" | "mpeg"
+    )
+}
+
+fn char_to_byte(s: &str, char_idx: usize) -> usize {
+    s.char_indices()
+        .nth(char_idx)
+        .map(|(i, _)| i)
+        .unwrap_or(s.len())
+}
+
+fn fkey_number(sym: u32) -> Option<u8> {
+    const F: [u32; 10] = [
+        0xffbe, 0xffbf, 0xffc0, 0xffc1, 0xffc2, 0xffc3, 0xffc4, 0xffc5, 0xffc6, 0xffc7,
+    ];
+    F.iter().position(|&s| s == sym).map(|i| i as u8 + 1)
+}
+
+pub fn menu_items() -> &'static [(Cmd, &'static str)] {
+    &[
+        (Cmd::NewTab, "New tab"),
+        (Cmd::Refresh, "Refresh"),
+        (Cmd::PathEdit, "Go to path"),
+        (Cmd::Filter, "Filter"),
+        (Cmd::ToggleHidden, "Toggle hidden files"),
+        (Cmd::AddBookmark, "Bookmark this folder"),
+        (Cmd::Properties, "Properties"),
+        (Cmd::ToggleSidebar, "Toggle sidebar"),
+        (Cmd::Settings, "Settings"),
+        (Cmd::ToggleDiagnostics, "Diagnostics"),
+        (Cmd::Help, "Help"),
+    ]
+}
+
+pub struct ToolbarRects {
+    pub back: Option<Rect>,
+    pub fwd: Option<Rect>,
+    pub up: Option<Rect>,
+    pub home: Option<Rect>,
+    pub filter: Option<Rect>,
+    pub view_list: Option<Rect>,
+    pub view_grid: Option<Rect>,
+    pub layout: Option<Rect>,
+    pub palette: Option<Rect>,
+    pub settings: Option<Rect>,
+    pub menu: Option<Rect>,
+    pub crumb: Rect,
+}
+
+impl Default for ToolbarRects {
+    fn default() -> Self {
+        Self {
+            back: None,
+            fwd: None,
+            up: None,
+            home: None,
+            filter: None,
+            view_list: None,
+            view_grid: None,
+            layout: None,
+            palette: None,
+            settings: None,
+            menu: None,
+            crumb: Rect::ZERO,
+        }
+    }
+}
+
+pub struct CrumbPlan {
+    pub segs: Vec<(String, PathBuf)>,
+    pub items: Vec<(usize, Rect)>,
+}
+
+pub struct Chrome {
+    pub toolbar: Rect,
+    pub sidebar: Rect,
+    pub workspace: Rect,
+    pub status: Rect,
+    pub fkeys: Rect,
+}
+
+// ---------------------------------------------------------------- places
+
+fn build_places(home: &Path) -> Vec<SidebarItem> {
+    let mut out = Vec::new();
+    let mut add = |label: &str, path: PathBuf, icon: Icon| {
+        let exists = path.is_dir();
+        out.push(SidebarItem {
+            label: label.into(),
+            path,
+            icon,
+            header: false,
+            bookmark: None,
+            exists,
+        });
+    };
+    add("Home", home.to_path_buf(), Icon::Home);
+    for (label, name) in [
+        ("Desktop", "Desktop"),
+        ("Documents", "Documents"),
+        ("Downloads", "Downloads"),
+        ("Music", "Music"),
+        ("Pictures", "Pictures"),
+        ("Videos", "Videos"),
+    ] {
+        add(label, home.join(name), Icon::Folder);
+    }
+    out
+}
+
+fn build_devices() -> Vec<SidebarItem> {
+    let mut out = Vec::new();
+    let Ok(mounts) = std::fs::read_to_string("/proc/self/mounts") else {
+        return out;
+    };
+    let mut seen = std::collections::HashSet::new();
+    for line in mounts.lines() {
+        let mut it = line.split_whitespace();
+        let Some(dev) = it.next() else { continue };
+        let Some(mount) = it.next() else { continue };
+        let Some(fs) = it.next() else { continue };
+        if !matches!(
+            fs,
+            "ext4" | "xfs" | "btrfs" | "vfat" | "exfat" | "ntfs" | "ntfs3" | "f2fs" | "zfs"
+        ) {
+            continue;
+        }
+        let path = PathBuf::from(unescape_mount(mount));
+        if !seen.insert(path.clone()) {
+            continue;
+        }
+        let label = if path == Path::new("/") {
+            "/ (root)".to_string()
+        } else if dev.starts_with("/dev/") {
+            let base = dev.rsplit('/').next().unwrap_or(dev);
+            format!(
+                "{} ({})",
+                path.file_name().unwrap_or_default().to_string_lossy(),
+                base
+            )
+        } else {
+            path.to_string_lossy().to_string()
+        };
+        out.push(SidebarItem {
+            label,
+            exists: path.is_dir(),
+            path,
+            icon: Icon::Drive,
+            header: false,
+            bookmark: None,
+        });
+        if out.len() >= 8 {
+            break;
+        }
+    }
+    out
+}
+
+fn unescape_mount(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let b = s.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'\\' && i + 3 < b.len() {
+            let d = |c: u8| (c as char).to_digit(8);
+            if let (Some(a), Some(c), Some(e)) = (d(b[i + 1]), d(b[i + 2]), d(b[i + 3])) {
+                out.push((a * 64 + c * 8 + e) as u8 as char);
+                i += 4;
+                continue;
+            }
+        }
+        out.push(b[i] as char);
+        i += 1;
+    }
+    out
+}
+
+// ---------------------------------------------------------------- settings model
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum SettingKey {
+    StartLocation,
+    RestoreSession,
+    ShowHidden,
+    Sidebar,
+    FkeyStrip,
+    Density,
+    TextScale,
+    ThumbSize,
+    Layout,
+    Images,
+    Videos,
+    FramePct,
+    Prefetch,
+    Workers,
+    MetaWorkers,
+    CacheMb,
+    Diagnostics,
+    KeyboardHelp,
+    ResetLayout,
+}
+
+pub struct SettingRow {
+    pub key: SettingKey,
+    pub label: &'static str,
+    pub desc: &'static str,
+}
+
+pub fn settings_categories() -> &'static [&'static str] {
+    &[
+        "General",
+        "Appearance",
+        "Panes",
+        "Keyboard",
+        "Media",
+        "Performance",
+    ]
+}
+
+pub fn settings_rows(cat: usize) -> &'static [SettingRow] {
+    const GENERAL: &[SettingRow] = &[
+        SettingRow {
+            key: SettingKey::StartLocation,
+            label: "Start location",
+            desc: "Where new windows open",
+        },
+        SettingRow {
+            key: SettingKey::RestoreSession,
+            label: "Restore session",
+            desc: "Reopen tabs, panes and layout on launch",
+        },
+        SettingRow {
+            key: SettingKey::ShowHidden,
+            label: "Show hidden files",
+            desc: "Include dotfiles in listings",
+        },
+        SettingRow {
+            key: SettingKey::Sidebar,
+            label: "Sidebar",
+            desc: "Expanded, icon rail or hidden",
+        },
+        SettingRow {
+            key: SettingKey::FkeyStrip,
+            label: "F-key strip",
+            desc: "Show the clickable function-key strip",
+        },
+    ];
+    const APPEARANCE: &[SettingRow] = &[
+        SettingRow {
+            key: SettingKey::Density,
+            label: "Density",
+            desc: "Row height in detailed listings",
+        },
+        SettingRow {
+            key: SettingKey::TextScale,
+            label: "Text size",
+            desc: "UI text scale",
+        },
+        SettingRow {
+            key: SettingKey::ThumbSize,
+            label: "Thumbnail size",
+            desc: "Grid cell and image size",
+        },
+    ];
+    const PANES: &[SettingRow] = &[
+        SettingRow {
+            key: SettingKey::Layout,
+            label: "Default layout",
+            desc: "Layout used for new sessions",
+        },
+        SettingRow {
+            key: SettingKey::ResetLayout,
+            label: "Reset divider positions",
+            desc: "Restore equal splits",
+        },
+    ];
+    const KEYBOARD: &[SettingRow] = &[SettingRow {
+        key: SettingKey::KeyboardHelp,
+        label: "Shortcut reference",
+        desc: "Editable bindings are not implemented in this build",
+    }];
+    const MEDIA: &[SettingRow] = &[
+        SettingRow {
+            key: SettingKey::Images,
+            label: "Image thumbnails",
+            desc: "Decode still images in galleries and Quick Look",
+        },
+        SettingRow {
+            key: SettingKey::Videos,
+            label: "Video thumbnails",
+            desc: "Decode one representative frame per video",
+        },
+        SettingRow {
+            key: SettingKey::FramePct,
+            label: "Representative frame",
+            desc: "Position sampled from the video timeline",
+        },
+        SettingRow {
+            key: SettingKey::Prefetch,
+            label: "Prefetch rows",
+            desc: "Rows decoded outside the viewport",
+        },
+    ];
+    const PERFORMANCE: &[SettingRow] = &[
+        SettingRow {
+            key: SettingKey::Workers,
+            label: "Decoder workers",
+            desc: "Applies after restart",
+        },
+        SettingRow {
+            key: SettingKey::MetaWorkers,
+            label: "Metadata workers",
+            desc: "Applies after restart",
+        },
+        SettingRow {
+            key: SettingKey::CacheMb,
+            label: "Thumbnail cache",
+            desc: "Disk budget in MiB; applies after restart",
+        },
+        SettingRow {
+            key: SettingKey::Diagnostics,
+            label: "Diagnostics panel",
+            desc: "Show measured engine activity",
+        },
+    ];
+    match cat {
+        0 => GENERAL,
+        1 => APPEARANCE,
+        2 => PANES,
+        3 => KEYBOARD,
+        4 => MEDIA,
+        _ => PERFORMANCE,
+    }
+}
+
+impl App {
+    pub fn setting_value(&self, key: SettingKey) -> String {
+        match key {
+            SettingKey::StartLocation => self.cfg.start_location.label().into(),
+            SettingKey::RestoreSession => on_off(self.cfg.restore_session),
+            SettingKey::ShowHidden => on_off(self.cfg.show_hidden),
+            SettingKey::Sidebar => self.cfg.sidebar.label().into(),
+            SettingKey::FkeyStrip => on_off(self.cfg.fkey_strip),
+            SettingKey::Density => self.cfg.density.label().into(),
+            SettingKey::TextScale => self.cfg.text_scale.label().into(),
+            SettingKey::ThumbSize => self.cfg.thumb_size.label().into(),
+            SettingKey::Layout => self.cfg.layout.short().into(),
+            SettingKey::Images => on_off(self.cfg.images),
+            SettingKey::Videos => on_off(self.cfg.videos),
+            SettingKey::FramePct => format!("{}%", self.cfg.frame_pct),
+            SettingKey::Prefetch => format!("{} rows", self.cfg.prefetch_rows),
+            SettingKey::Workers => self.cfg.workers.to_string(),
+            SettingKey::MetaWorkers => self.cfg.meta_workers.to_string(),
+            SettingKey::CacheMb => format!("{} MiB", self.cfg.cache_mb),
+            SettingKey::Diagnostics => on_off(self.show_metrics),
+            SettingKey::KeyboardHelp => "Reference".into(),
+            SettingKey::ResetLayout => "Reset".into(),
+        }
+    }
+
+    pub fn settings_adjust(&mut self, cat: usize, row: usize, back: bool) {
+        let rows = settings_rows(cat);
+        let Some(r) = rows.get(row) else { return };
+        let step = if back { -1 } else { 1 };
+        match r.key {
+            SettingKey::StartLocation => {
+                self.cfg.start_location = match self.cfg.start_location {
+                    StartLocation::Home => StartLocation::LastSession,
+                    StartLocation::LastSession => StartLocation::CurrentDir,
+                    StartLocation::CurrentDir => StartLocation::Home,
+                };
+            }
+            SettingKey::RestoreSession => self.cfg.restore_session = !self.cfg.restore_session,
+            SettingKey::ShowHidden => self.toggle_hidden(),
+            SettingKey::Sidebar => {
+                self.cfg.sidebar = match self.cfg.sidebar {
+                    SidebarMode::Expanded => SidebarMode::Rail,
+                    SidebarMode::Rail => SidebarMode::Hidden,
+                    SidebarMode::Hidden => SidebarMode::Expanded,
+                };
+            }
+            SettingKey::FkeyStrip => self.cfg.fkey_strip = !self.cfg.fkey_strip,
+            SettingKey::Density => {
+                self.cfg.density = match self.cfg.density {
+                    crate::theme::Density::Compact => crate::theme::Density::Comfortable,
+                    crate::theme::Density::Comfortable => crate::theme::Density::Compact,
+                };
+            }
+            SettingKey::TextScale => {
+                self.cfg.text_scale = match self.cfg.text_scale {
+                    crate::theme::TextScale::Small => crate::theme::TextScale::Normal,
+                    crate::theme::TextScale::Normal => crate::theme::TextScale::Large,
+                    crate::theme::TextScale::Large => crate::theme::TextScale::Small,
+                };
+            }
+            SettingKey::ThumbSize => self.cfg.thumb_size = self.cfg.thumb_size.next(),
+            SettingKey::Layout => {
+                let all = LayoutPreset::ALL;
+                let i = all.iter().position(|&p| p == self.cfg.layout).unwrap_or(1);
+                let next = ((i as i32 + step).rem_euclid(all.len() as i32)) as usize;
+                self.cfg.layout = all[next];
+            }
+            SettingKey::Images => self.cfg.images = !self.cfg.images,
+            SettingKey::Videos => self.cfg.videos = !self.cfg.videos,
+            SettingKey::FramePct => {
+                self.cfg.frame_pct = (self.cfg.frame_pct as i32 + step * 5).clamp(5, 90) as u8;
+            }
+            SettingKey::Prefetch => {
+                self.cfg.prefetch_rows = (self.cfg.prefetch_rows as i32 + step).clamp(0, 12) as u8;
+            }
+            SettingKey::Workers => {
+                self.cfg.workers = (self.cfg.workers as i32 + step).clamp(1, 8) as u8
+            }
+            SettingKey::MetaWorkers => {
+                self.cfg.meta_workers = (self.cfg.meta_workers as i32 + step).clamp(1, 16) as u8
+            }
+            SettingKey::CacheMb => {
+                self.cfg.cache_mb =
+                    (self.cfg.cache_mb as i64 + step as i64 * 32).clamp(16, 4096) as u32;
+            }
+            SettingKey::Diagnostics => {
+                self.show_metrics = !self.show_metrics;
+                self.overlay = if self.show_metrics {
+                    Overlay::Diagnostics
+                } else {
+                    Overlay::Settings
+                };
+            }
+            SettingKey::KeyboardHelp => {
+                self.overlay = Overlay::Help;
+            }
+            SettingKey::ResetLayout => {
+                let ids: Vec<PaneId> = self
+                    .panes
+                    .iter()
+                    .take(self.preset.panes())
+                    .map(|p| p.id)
+                    .collect();
+                self.layout = LayoutNode::from_preset(self.preset, &ids);
+            }
+        }
+        self.apply_live_settings();
+        self.save_config();
+        self.invalidate_all();
+    }
+
+    fn apply_live_settings(&mut self) {
+        self.metrics = Metrics::new(self.cfg.density, self.cfg.text_scale, self.cfg.thumb_size);
+        for p in &mut self.panes {
+            for t in &mut p.tabs {
+                if t.thumb != self.cfg.thumb_size {
+                    t.thumb = self.cfg.thumb_size;
+                    t.thumb_img.iter_mut().for_each(|i| *i = None);
+                    t.thumbs.iter_mut().for_each(|s| *s = ThumbState::None);
+                    t.preview_img = None;
+                    t.preview_entry = None;
+                }
+                t.show_hidden = self.cfg.show_hidden;
+                t.rebuild_view();
+            }
+        }
+        self.content.bump_generation();
+    }
+
+    pub fn settings_click(&mut self, x: i32, y: i32) {
+        if self.point_in_close(x, y) {
+            self.overlay = Overlay::None;
+            self.invalidate_all();
+            return;
+        }
+        let r = self.dialog_rect(0.62, 0.72);
+        let (cats, rows, _) = self.settings_geometry(r);
+        for (i, rr) in cats.iter().enumerate() {
+            if rr.contains(x, y) {
+                self.settings_ui.cat = i;
+                self.settings_ui.focus = 0;
+                self.invalidate_all();
+                return;
+            }
+        }
+        for (i, rr) in rows.iter().enumerate() {
+            if rr.contains(x, y) {
+                self.settings_ui.focus = i;
+                let back = x < rr.x + rr.w / 2;
+                self.settings_adjust(self.settings_ui.cat, i, back);
+                return;
+            }
+        }
+    }
+
+    pub fn settings_geometry(&self, r: Rect) -> (Vec<Rect>, Vec<Rect>, Rect) {
+        let nav = Rect::new(r.x + 16, r.y + 76, 180, r.h - 92);
+        let body = Rect::new(
+            nav.right() + 16,
+            r.y + 76,
+            r.right() - nav.right() - 32,
+            r.h - 92,
+        );
+        let cats = settings_categories()
+            .iter()
+            .enumerate()
+            .map(|(i, _)| Rect::new(nav.x, nav.y + i as i32 * 34, nav.w, 30))
+            .collect();
+        let rows = settings_rows(self.settings_ui.cat)
+            .iter()
+            .enumerate()
+            .map(|(i, _)| Rect::new(body.x, body.y + i as i32 * 58, body.w, 52))
+            .collect();
+        (cats, rows, body)
+    }
+}
+
+fn on_off(v: bool) -> String {
+    if v { "On".into() } else { "Off".into() }
+}
+
+pub fn fmt_size_short(b: u64) -> String {
+    fmt_size(b)
+}
+
+pub fn fmt_mtime(secs: i64) -> String {
+    fmt_time(secs)
+}
+
+pub const _UNUSED_PX: Px = 0;
