@@ -127,5 +127,7 @@ application + worker RSS separately.
 
 ## Clipboard
 
-Clipboard integration is not implemented in this build. “Copy path” is disabled
-with that reason rather than pretending to work.
+File URI copy/cut and path copy are implemented through the X11 CLIPBOARD
+selection (`text/uri-list`, GNOME and KDE markers, and UTF-8/plain text). Paste
+remains M3-gated and is disabled with that reason. Cross-application paste and
+drag-and-drop are not verified in this build.
