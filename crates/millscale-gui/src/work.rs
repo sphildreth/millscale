@@ -42,6 +42,31 @@ pub enum Msg {
         path: PathBuf,
         result: Result<(String, bool), String>,
     },
+    Bookmarks {
+        generation: u64,
+        items: Vec<(usize, bool)>,
+    },
+    BookmarkImport {
+        generation: u64,
+        result: Result<Vec<crate::config::Bookmark>, String>,
+    },
+    Terminal {
+        result: Result<crate::terminal::Launch, String>,
+    },
+}
+
+enum AuxReq {
+    Probe {
+        generation: u64,
+        paths: Vec<PathBuf>,
+    },
+    Import {
+        generation: u64,
+    },
+    Terminal {
+        dir: PathBuf,
+        program: Option<PathBuf>,
+    },
 }
 
 pub struct ScanReq {
@@ -99,10 +124,12 @@ pub struct Work {
     scan_tx: mpsc::Sender<ScanReq>,
     meta_tx: mpsc::Sender<MetaReq>,
     text_tx: mpsc::Sender<TextReq>,
+    aux_tx: mpsc::Sender<AuxReq>,
     pub gens: Arc<Generations>,
     pending_scan: Arc<AtomicUsize>,
     pending_meta: Arc<AtomicUsize>,
     pending_text: Arc<AtomicUsize>,
+    pending_probe: Arc<AtomicUsize>,
     pub scan_cap: usize,
     pub meta_cap: usize,
 }
@@ -240,15 +267,67 @@ impl Work {
                 .expect("spawn text worker");
         }
 
+        let pending_probe = Arc::new(AtomicUsize::new(0));
+        let (aux_tx, aux_rx) = mpsc::channel::<AuxReq>();
+        let aux_rx = Arc::new(Mutex::new(aux_rx));
+        for i in 0..2 {
+            let rx = aux_rx.clone();
+            let tx = tx.clone();
+            std::thread::Builder::new()
+                .name(format!("ms-aux-{i}"))
+                .spawn(move || {
+                    loop {
+                        let req = match rx.lock().unwrap().recv() {
+                            Ok(r) => r,
+                            Err(_) => return,
+                        };
+                        match req {
+                            AuxReq::Probe { generation, paths } => {
+                                let items = paths
+                                    .iter()
+                                    .enumerate()
+                                    .map(|(i, p)| {
+                                        (
+                                            i,
+                                            std::fs::metadata(p)
+                                                .map(|m| m.is_dir())
+                                                .unwrap_or(false),
+                                        )
+                                    })
+                                    .collect();
+                                if tx.send(Msg::Bookmarks { generation, items }).is_err() {
+                                    return;
+                                }
+                            }
+                            AuxReq::Import { generation } => {
+                                let result = import_bookmarks();
+                                if tx.send(Msg::BookmarkImport { generation, result }).is_err() {
+                                    return;
+                                }
+                            }
+                            AuxReq::Terminal { dir, program } => {
+                                let result = crate::terminal::spawn_in(&dir, program.as_deref());
+                                if tx.send(Msg::Terminal { result }).is_err() {
+                                    return;
+                                }
+                            }
+                        }
+                    }
+                })
+                .expect("spawn aux worker");
+        }
+
         (
             Work {
                 scan_tx,
                 meta_tx,
                 text_tx,
+                aux_tx,
                 gens,
                 pending_scan,
                 pending_meta,
                 pending_text,
+                pending_probe,
                 scan_cap,
                 meta_cap,
             },
@@ -301,10 +380,42 @@ impl Work {
         true
     }
 
+    /// Resolve bookmark availability on the aux workers. At most one probe is
+    /// queued; a dead network mount therefore occupies one worker and cannot
+    /// block terminal launch or import on the other.
+    pub fn probe_bookmarks(&self, generation: u64, paths: Vec<PathBuf>) -> bool {
+        if self.pending_probe.load(Ordering::Relaxed) > 0 {
+            return false;
+        }
+        self.pending_probe.fetch_add(1, Ordering::Relaxed);
+        if self
+            .aux_tx
+            .send(AuxReq::Probe { generation, paths })
+            .is_err()
+        {
+            self.pending_probe.fetch_sub(1, Ordering::Relaxed);
+            return false;
+        }
+        true
+    }
+
+    pub fn mark_probe_done(&self) {
+        self.pending_probe.fetch_sub(1, Ordering::Relaxed);
+    }
+
+    pub fn import_bookmarks(&self, generation: u64) -> bool {
+        self.aux_tx.send(AuxReq::Import { generation }).is_ok()
+    }
+
+    pub fn open_terminal(&self, dir: PathBuf, program: Option<PathBuf>) -> bool {
+        self.aux_tx.send(AuxReq::Terminal { dir, program }).is_ok()
+    }
+
     pub fn pending(&self) -> usize {
         self.pending_scan.load(Ordering::Relaxed)
             + self.pending_meta.load(Ordering::Relaxed)
             + self.pending_text.load(Ordering::Relaxed)
+            + self.pending_probe.load(Ordering::Relaxed)
     }
 }
 
@@ -417,6 +528,64 @@ fn encode_dev(major: u32, minor: u32) -> u64 {
         | (((major & !0xfff) as u64) << 32)
 }
 
+/// Read documented GTK/Nemo bookmark files on a worker. Import is explicit and
+/// read-only; the caller applies deduplication and the 64-entry cap. A missing
+/// candidate file is not an error.
+fn import_bookmarks() -> Result<Vec<crate::config::Bookmark>, String> {
+    const MAX_BYTES: u64 = 1 << 20;
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/"));
+    let config_home = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .unwrap_or_else(|| home.join(".config"));
+    let candidates = [
+        config_home.join("gtk-3.0/bookmarks"),
+        config_home.join("gtk-4.0/bookmarks"),
+        config_home.join("nemo/bookmarks"),
+        home.join(".local/share/gtk-3.0/bookmarks"),
+    ];
+    let mut out = Vec::new();
+    let mut found_any = false;
+    for path in candidates {
+        let Ok(md) = std::fs::metadata(&path) else {
+            continue;
+        };
+        if !md.is_file() || md.len() > MAX_BYTES {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        found_any = true;
+        out.extend(parse_gtk_bookmarks(&text));
+    }
+    if !found_any {
+        return Ok(out);
+    }
+    Ok(out)
+}
+
+/// Parse the documented GTK/Nemo line format: `file:///path Label`.
+fn parse_gtk_bookmarks(text: &str) -> Vec<crate::config::Bookmark> {
+    let mut out = Vec::new();
+    for line in text.lines().take(256) {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let (uri, label) = match line.split_once(' ') {
+            Some((u, l)) => (u, Some(l.trim().to_string()).filter(|l| !l.is_empty())),
+            None => (line, None),
+        };
+        if let Some(p) = crate::x11::uri_to_path(uri) {
+            out.push(crate::config::Bookmark::new(label, p));
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -455,5 +624,17 @@ mod tests {
         assert!(read_text_preview(&bin, 100).is_err());
         assert!(read_text_preview(&dir, 100).is_err());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn gtk_bookmark_import_parses_labels_and_percent_encoding() {
+        let got = parse_gtk_bookmarks(
+            "# comment\nfile:///tmp/a%20b Work\nfile:///tmp/plain\nhttps://example.com no\nfile://host/remote no\n",
+        );
+        assert_eq!(got.len(), 2);
+        assert_eq!(got[0].path, PathBuf::from("/tmp/a b"));
+        assert_eq!(got[0].display_label(), "Work");
+        assert_eq!(got[1].path, PathBuf::from("/tmp/plain"));
+        assert_eq!(got[1].display_label(), "plain");
     }
 }

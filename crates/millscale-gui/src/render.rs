@@ -166,7 +166,7 @@ pub fn scene(app: &App, p: &mut Pen) {
         draw_fkeys(app, p);
     }
     draw_status(app, p);
-    if app.overlay == Overlay::None {
+    if app.overlay == Overlay::None && app.edit.is_none() {
         draw_tooltip(app, p);
     }
     match app.overlay {
@@ -179,6 +179,90 @@ pub fn scene(app: &App, p: &mut Pen) {
         Overlay::Help => draw_help(app, p),
         Overlay::Diagnostics => draw_diagnostics(app, p),
     }
+    if let Some(edit) = &app.edit
+        && matches!(
+            edit.target,
+            EditTarget::BookmarkLabel(_) | EditTarget::ThumbPreset(_) | EditTarget::TerminalPath
+        )
+    {
+        draw_edit_prompt(app, p, edit);
+    }
+}
+
+/// Small modal input used by bookmark labels, preset dimensions and the
+/// terminal override. The text field is keyboard-driven and clicking outside
+/// commits, matching the existing path-edit convention.
+fn draw_edit_prompt(app: &App, p: &mut Pen, edit: &Edit) {
+    let w = 560.min(app.x.w as i32 - 48);
+    let h = 168;
+    let r = Rect::new((app.x.w as i32 - w) / 2, (app.x.h as i32 - h) / 2, w, h);
+    p.blend(0, 0, app.x.w as i32, app.x.h as i32, 0, 110);
+    p.round(r, th::RADIUS, th::ELEVATED);
+    p.stroke_round(r, th::RADIUS, th::BORDER_STRONG, 1);
+    let (title, hint) = match edit.target {
+        EditTarget::BookmarkLabel(_) => (
+            "Rename bookmark label",
+            "This changes the label only; the folder is never modified.",
+        ),
+        EditTarget::ThumbPreset(preset) => (
+            "Thumbnail preset dimensions",
+            match preset {
+                crate::theme::ThumbSize::Small => "Small preset, width×height in logical pixels",
+                crate::theme::ThumbSize::Medium => "Medium preset, width×height",
+                crate::theme::ThumbSize::Large => "Large preset, width×height",
+                crate::theme::ThumbSize::ExtraLarge => "Extra-large preset, width×height",
+                crate::theme::ThumbSize::Xxl => "XXL preset, width×height",
+            },
+        ),
+        EditTarget::TerminalPath => (
+            "Terminal executable",
+            "Absolute path. Leave empty for automatic detection.",
+        ),
+        _ => ("Edit", ""),
+    };
+    p.text(p.m.type_.dialog, true, r.x + 20, r.y + 34, title, th::TEXT);
+    p.text_fit(
+        p.m.type_.small,
+        false,
+        r.x + 20,
+        r.y + 58,
+        hint,
+        r.w - 40,
+        th::TEXT_DIM,
+    );
+    let field = Rect::new(r.x + 20, r.y + 78, r.w - 40, 38);
+    p.round(field, th::RADIUS_SMALL, th::WINDOW);
+    p.stroke_round(field, th::RADIUS_SMALL, th::FOCUS, 1);
+    let shown = if edit.text.is_empty() {
+        "".to_string()
+    } else {
+        edit.text.clone()
+    };
+    p.text_fit(
+        p.m.type_.body,
+        false,
+        field.x + 10,
+        p.base(field, p.m.type_.body),
+        &shown,
+        field.w - 20,
+        th::TEXT,
+    );
+    let caret_x = field.x
+        + 10
+        + p.width(
+            p.m.type_.body,
+            false,
+            &edit.text.chars().take(edit.cursor).collect::<String>(),
+        );
+    p.fill(caret_x, field.y + 9, 1, field.h - 18, th::ORANGE);
+    p.text_right(
+        p.m.type_.tiny,
+        false,
+        r.right() - 20,
+        r.bottom() - 18,
+        "Enter saves · Esc cancels",
+        th::TEXT_FAINT,
+    );
 }
 
 // ---------------------------------------------------------------- tooltip
@@ -272,7 +356,7 @@ fn draw_tooltip(app: &App, p: &mut Pen) {
         }
         Hover::ThumbSlider(id) => {
             if let Some(t) = app.pane(id).map(|p| p.tab()) {
-                label = Some(format!("Thumbnail size: {}", t.thumb.label()));
+                label = Some(format!("Thumbnail size: {}×{}", t.thumb_w, t.thumb_h));
                 hint = "drag to resize".into();
             }
         }
@@ -281,8 +365,19 @@ fn draw_tooltip(app: &App, p: &mut Pen) {
             hint = app.shortcut_text(commands::Cmd::Refresh);
         }
         Hover::SortLabel(_) => {
-            label = Some("Sort column".into());
-            hint = "click to change".into();
+            label = Some("Sort field".into());
+            hint = "click to choose name, size, type or modified".into();
+        }
+        Hover::SortDir(_) => {
+            label = Some(
+                if app.active_tab().map(|t| t.desc).unwrap_or(false) {
+                    "Descending"
+                } else {
+                    "Ascending"
+                }
+                .into(),
+            );
+            hint = "click to reverse".into();
         }
         Hover::Diagnostics => {
             label = Some("Diagnostics".into());
@@ -292,9 +387,15 @@ fn draw_tooltip(app: &App, p: &mut Pen) {
         Hover::Sidebar(i) => {
             if let Some((_, item)) = app.sidebar_layout().get(i) {
                 label = Some(item.label.clone());
-                hint = item.path.display().to_string();
+                hint = if item.action.is_some() {
+                    "add the active directory to bookmarks".into()
+                } else if item.path.as_os_str().is_empty() {
+                    String::new()
+                } else {
+                    item.path.display().to_string()
+                };
                 if !item.exists {
-                    reason = Some("This folder does not exist".into());
+                    reason = Some("This location is unavailable".into());
                 }
             }
         }
@@ -752,6 +853,7 @@ fn draw_crumbs(app: &App, p: &mut Pen, crumb: Rect, id: PaneId) {
     // Per-pane view selector, refresh and sort controls.
     let (list, grid) = app.pane_view_buttons(id, crumb);
     let (refresh, sort) = app.crumb_buttons(id, crumb);
+    let dir = app.crumb_dir_button(id, crumb);
     if let Some(t) = app.pane(id).map(|p| p.tab()) {
         for (btn, icon, on, hover) in [
             (
@@ -793,21 +895,37 @@ fn draw_crumbs(app: &App, p: &mut Pen, crumb: Rect, id: PaneId) {
         if app.hover == Hover::SortLabel(id) {
             p.round(sort, th::RADIUS_SMALL, th::HOVER);
         }
-        let label = format!("{} {}", t.sort.label(), if t.desc { "↓" } else { "↑" });
-        p.text(
+        let label = t.sort.label();
+        p.text_fit(
             p.m.type_.small,
             false,
             sort.x + 6,
             p.base(sort, p.m.type_.small),
-            &label,
+            label,
+            sort.w - 24,
             th::TEXT_DIM,
         );
         p.icon(
             Icon::ChevronDown,
-            sort.right() - 18,
+            sort.right() - 16,
             sort.y + (sort.h - 12) / 2,
             12,
             th::TEXT_FAINT,
+        );
+        let hot_dir = app.hover == Hover::SortDir(id);
+        if hot_dir {
+            p.round(dir, th::RADIUS_SMALL, th::ORANGE_SOFT);
+        }
+        p.icon(
+            if t.desc { Icon::ChevronDown } else { Icon::Up },
+            dir.x + (dir.w - 14) / 2,
+            dir.y + (dir.h - 14) / 2,
+            14,
+            if hot_dir {
+                th::ORANGE_TEXT
+            } else {
+                th::TEXT_DIM
+            },
         );
     }
 }
@@ -1264,7 +1382,7 @@ fn draw_grid(app: &App, p: &mut Pen, id: PaneId, lr: Rect) {
         return;
     };
     let (cols, cell_w, cell_h) = app.cell_metrics(tab, lr);
-    let img_h = tab.thumb.image_h();
+    let img_h = tab.thumb_h;
     let first = (tab.scroll / cell_h.max(1) as i64).max(0) as i32;
     let rows = (lr.h / cell_h.max(1)) + 2;
     p.rect(lr, th::PANE);
@@ -1319,9 +1437,19 @@ fn draw_grid(app: &App, p: &mut Pen, id: PaneId, lr: Rect) {
             };
             match thumb {
                 Some((px, w, h)) => {
-                    let bx = img.x + (img.w - *w as i32) / 2;
-                    let by = img.y + (img.h - *h as i32) / 2;
-                    p.blit(bx, by, px, *w, *h);
+                    // The decode may be larger than the logical box when the
+                    // display scale requires extra pixels. Fit it down into the
+                    // slot rather than clipping or ignoring the scale.
+                    let sw = *w as i32;
+                    let sh = *h as i32;
+                    let scale = (img.w as f32 / sw.max(1) as f32)
+                        .min(img.h as f32 / sh.max(1) as f32)
+                        .min(1.0);
+                    let dw = (sw as f32 * scale).round().max(1.0) as i32;
+                    let dh = (sh as f32 * scale).round().max(1.0) as i32;
+                    let bx = img.x + (img.w - dw) / 2;
+                    let by = img.y + (img.h - dh) / 2;
+                    p.blit_scaled(bx, by, dw, dh, px, *w, *h);
                 }
                 None => {
                     let (label, col) = if is_link {
@@ -1524,7 +1652,6 @@ fn draw_pane_footer(app: &App, p: &mut Pen, id: PaneId, pr: Rect) {
     if tab.mode == Mode::Thumbs {
         let track = app.thumb_slider_rect(id);
         let label = tab.thumb.short();
-        let lw = p.width(p.m.type_.tiny, true, label);
         p.text(
             p.m.type_.tiny,
             true,
@@ -1537,23 +1664,19 @@ fn draw_pane_footer(app: &App, p: &mut Pen, id: PaneId, pr: Rect) {
                 th::TEXT_DIM
             },
         );
-        let _ = lw;
         p.round(track, th::RADIUS, th::PANE);
         p.stroke_round(track, th::RADIUS, th::BORDER, 1);
-        for i in 0..4 {
-            let x = track.x + 8 + (track.w - 16) * i / 3;
-            p.circle(
-                x,
-                track.y + track.h / 2,
-                if i == tab.thumb.as_u8() as i32 { 3 } else { 2 },
-                if i == tab.thumb.as_u8() as i32 {
-                    th::ORANGE
-                } else {
-                    th::TEXT_FAINT
-                },
-            );
-        }
-        let kx = track.x + 8 + (track.w - 16) * tab.thumb.as_u8() as i32 / 3;
+        let f = ((tab.thumb_h - th::THUMB_MIN) as f32
+            / (th::THUMB_MAX - th::THUMB_MIN).max(1) as f32)
+            .clamp(0.0, 1.0);
+        let kx = track.x + 8 + ((track.w - 16) as f32 * f) as i32;
+        p.fill(
+            track.x + 8,
+            track.y + track.h / 2,
+            (kx - track.x - 8).max(0),
+            2,
+            th::ORANGE,
+        );
         p.circle(kx, track.y + track.h / 2, 6, th::TEXT);
         let _ = pr;
     }
@@ -1759,9 +1882,16 @@ fn command_icon(cmd: commands::Cmd) -> Icon {
         Refresh => Icon::Refresh,
         Properties | ToggleDiagnostics => Icon::Info,
         ToggleSidebar => Icon::Columns,
-        AddBookmark => Icon::Star,
+        AddBookmark | BookmarkSelection | BookmarkImport => Icon::Star,
+        BookmarkRename => Icon::Edit,
+        BookmarkRemove => Icon::Trash,
+        BookmarkMoveUp => Icon::Up,
+        BookmarkMoveDown => Icon::ChevronDown,
+        BookmarkOpenTab => Icon::FolderOpen,
         OpenExternal => Icon::Move,
-        SortName | SortSize | SortDate => Icon::Sort,
+        SortName | SortSize | SortType | SortDate | ToggleSortDirection | ToggleFoldersFirst => {
+            Icon::Sort
+        }
         LayoutSingle => Icon::Columns,
         LayoutDualV | LayoutTriple => Icon::SplitV,
         ToggleFkeys => Icon::Menu,
@@ -1769,6 +1899,7 @@ fn command_icon(cmd: commands::Cmd) -> Icon {
         PermanentDelete => Icon::Trash,
         Undo => Icon::Back,
         Redo => Icon::Forward,
+        CopyFilename | CopyParent | CopyDirectory => Icon::Copy,
         CopyFiles => Icon::Copy,
         CutFiles => Icon::Move,
         PasteFiles => Icon::Copy,
@@ -2133,6 +2264,7 @@ fn draw_settings(app: &App, p: &mut Pen) {
                 | SettingKey::Images
                 | SettingKey::Videos
                 | SettingKey::Diagnostics
+                | SettingKey::FoldersFirst
         );
         let is_action = matches!(item.key, SettingKey::KeyboardHelp | SettingKey::ResetLayout);
         if is_toggle {
@@ -3427,7 +3559,8 @@ fn draw_menu(app: &App, p: &mut Pen) {
     let rows = app.menu_rows(r);
     let entries = app.menu_entries();
     for (i, rr) in rows.iter().enumerate() {
-        let (cmd, label) = entries[i];
+        let (cmd, label) = &entries[i];
+        let cmd = *cmd;
         let hot = i == app.menu.sel || app.hover == Hover::MenuRow(i);
         if hot {
             p.round(*rr, th::RADIUS_SMALL, th::ORANGE_SOFT);
@@ -3444,13 +3577,22 @@ fn draw_menu(app: &App, p: &mut Pen) {
                 th::TEXT_DIM
             },
         );
+        if app.menu_checked(cmd) {
+            p.icon(
+                Icon::Check,
+                rr.x + 28,
+                rr.y + (rr.h - 12) / 2,
+                12,
+                th::ORANGE_TEXT,
+            );
+        }
         p.text_fit(
             p.m.type_.body,
             false,
-            rr.x + 36,
+            rr.x + 46,
             p.base(*rr, p.m.type_.body),
             label,
-            rr.w - 100,
+            rr.w - 126,
             if disabled { th::TEXT_FAINT } else { th::TEXT },
         );
         let shortcut = app.shortcut_text(cmd);
@@ -3465,7 +3607,7 @@ fn draw_menu(app: &App, p: &mut Pen) {
             );
         }
     }
-    if app.menu.context {
+    if app.menu.kind != crate::app::MenuKind::Application {
         p.text(
             p.m.type_.tiny,
             false,

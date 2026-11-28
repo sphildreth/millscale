@@ -11,16 +11,23 @@ use std::os::unix::io::AsRawFd;
 
 use x11rb::connection::Connection;
 use x11rb::protocol::Event;
+use x11rb::protocol::randr;
 use x11rb::protocol::xproto::*;
 use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
 
+use crate::config::WindowPlacement;
 use crate::gfx::{self, Px};
+use crate::window::{Monitor, WindowRecord, WindowState};
 
 #[derive(Clone, Copy, Debug)]
 pub struct WmAtoms {
     pub wm_delete: Atom,
     pub wm_protocols: Atom,
+    pub net_wm_state: Atom,
+    pub max_vert: Atom,
+    pub max_horz: Atom,
+    pub fullscreen: Atom,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -64,6 +71,7 @@ impl KeyMap {
 pub struct X11 {
     pub conn: RustConnection,
     pub win: Window,
+    pub root: Window,
     pub gc: Gcontext,
     pub depth: u8,
     pub w: u16,
@@ -71,14 +79,31 @@ pub struct X11 {
     pub atoms: WmAtoms,
     pub clipboard_atoms: ClipboardAtoms,
     pub keys: KeyMap,
+    /// Monitors reported by RandR at startup; empty when the extension is
+    /// unavailable (the caller then uses a synthetic screen-sized monitor).
+    pub monitors: Vec<Monitor>,
+    pub initial_state: WindowState,
     max_request_bytes: usize,
     wire: Vec<u8>,
 }
 
 impl X11 {
-    pub fn open(width: u16, height: u16, title: &str) -> Result<Self, Box<dyn std::error::Error>> {
+    pub fn open(
+        width: u16,
+        height: u16,
+        title: &str,
+        placement: WindowPlacement,
+        record: Option<&WindowRecord>,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
         let (conn, screen_num) = x11rb::connect(None)?;
         let screen = conn.setup().roots[screen_num].clone();
+        let monitors = query_monitors(
+            &conn,
+            screen.root,
+            screen.width_in_pixels,
+            screen.height_in_pixels,
+        );
+        let start = crate::window::compute_start(placement, record, &monitors, (width, height));
 
         // Locate the root visual so we know the real channel masks; guessing
         // 0x00RRGGBB works on almost every server, but "almost" is how you get a
@@ -107,32 +132,29 @@ impl X11 {
                 | EventMask::STRUCTURE_NOTIFY
                 | EventMask::FOCUS_CHANGE,
         );
-        // Centre the window on the screen, clamped so a small display still
-        // shows the whole frame.
-        let sw = screen.width_in_pixels;
-        let sh = screen.height_in_pixels;
-        let ww = width.min(sw);
-        let wh = height.min(sh);
-        // Top-left placement is predictable on multi-monitor desktops; centring
-        // on the combined screen can land in a seam between displays.
-        let wx = 48i16;
-        let wy = 48i16;
+        // Position and size come from the validated placement record. The
+        // window manager remains free to adjust either; the application saves
+        // what it observes, not what it requested.
         conn.create_window(
             depth,
             win,
             screen.root,
-            wx,
-            wy,
-            ww,
-            wh,
+            start.x as i16,
+            start.y as i16,
+            start.w,
+            start.h,
             0,
             WindowClass::INPUT_OUTPUT,
             screen.root_visual,
             &aux,
         )?;
 
-        // Minimum usable size for window managers that honour hints.
         let hints = x11rb::properties::WmSizeHints {
+            position: Some((
+                x11rb::properties::WmSizeHintsSpecification::UserSpecified,
+                start.x,
+                start.y,
+            )),
             min_size: Some((900, 600)),
             ..Default::default()
         };
@@ -143,6 +165,10 @@ impl X11 {
         };
         let wm_delete = atom("WM_DELETE_WINDOW")?;
         let wm_protocols = atom("WM_PROTOCOLS")?;
+        let net_wm_state = atom("_NET_WM_STATE")?;
+        let max_vert = atom("_NET_WM_STATE_MAXIMIZED_VERT")?;
+        let max_horz = atom("_NET_WM_STATE_MAXIMIZED_HORZ")?;
+        let fullscreen = atom("_NET_WM_STATE_FULLSCREEN")?;
         let net_wm_name = atom("_NET_WM_NAME")?;
         let utf8 = atom("UTF8_STRING")?;
         let net_wm_pid = atom("_NET_WM_PID")?;
@@ -200,6 +226,28 @@ impl X11 {
             );
         }
 
+        match start.state {
+            WindowState::Normal => {}
+            WindowState::Maximized => {
+                let _ = conn.change_property32(
+                    PropMode::REPLACE,
+                    win,
+                    net_wm_state,
+                    AtomEnum::ATOM,
+                    &[max_vert, max_horz],
+                );
+            }
+            WindowState::Fullscreen => {
+                let _ = conn.change_property32(
+                    PropMode::REPLACE,
+                    win,
+                    net_wm_state,
+                    AtomEnum::ATOM,
+                    &[fullscreen],
+                );
+            }
+        }
+
         let gc = conn.generate_id()?;
         conn.create_gc(gc, win, &CreateGCAux::new())?;
 
@@ -224,6 +272,7 @@ impl X11 {
         Ok(Self {
             conn,
             win,
+            root: screen.root,
             gc,
             depth,
             w: width,
@@ -231,6 +280,10 @@ impl X11 {
             atoms: WmAtoms {
                 wm_delete,
                 wm_protocols,
+                net_wm_state,
+                max_vert,
+                max_horz,
+                fullscreen,
             },
             clipboard_atoms: ClipboardAtoms {
                 clipboard,
@@ -242,9 +295,81 @@ impl X11 {
                 kde_cut,
             },
             keys,
+            monitors,
+            initial_state: start.state,
             max_request_bytes,
             wire: Vec::new(),
         })
+    }
+
+    /// Current client geometry translated to root coordinates. The window
+    /// manager's frame may add decorations; we persist the client rectangle,
+    /// which is what a later `WM_NORMAL_HINTS` request can reproduce.
+    pub fn window_geometry(&self) -> Option<(i32, i32, u16, u16)> {
+        let geo = self.conn.get_geometry(self.win).ok()?.reply().ok()?;
+        let tr = self
+            .conn
+            .translate_coordinates(self.win, self.root, 0, 0)
+            .ok()?
+            .reply()
+            .ok()?;
+        Some((tr.dst_x as i32, tr.dst_y as i32, geo.width, geo.height))
+    }
+
+    /// Observed EWMH state. Maximised wins over fullscreen when both are set by
+    /// a confused window manager; the state is only used for restore.
+    pub fn window_state(&self) -> WindowState {
+        let Ok(cookie) = self.conn.get_property(
+            false,
+            self.win,
+            self.atoms.net_wm_state,
+            AtomEnum::ATOM,
+            0,
+            32,
+        ) else {
+            return WindowState::Normal;
+        };
+        let Ok(reply) = cookie.reply() else {
+            return WindowState::Normal;
+        };
+        let atoms: Vec<Atom> = reply.value32().map(|it| it.collect()).unwrap_or_default();
+        if atoms.contains(&self.atoms.max_vert) || atoms.contains(&self.atoms.max_horz) {
+            WindowState::Maximized
+        } else if atoms.contains(&self.atoms.fullscreen) {
+            WindowState::Fullscreen
+        } else {
+            WindowState::Normal
+        }
+    }
+
+    /// Xft.dpi from the root resource database, if the desktop publishes it.
+    /// This is a bounded property read at startup, not a per-frame operation.
+    pub fn xft_dpi(&self) -> Option<f32> {
+        let cookie = self
+            .conn
+            .get_property(
+                false,
+                self.root,
+                AtomEnum::RESOURCE_MANAGER,
+                AtomEnum::STRING,
+                0,
+                1 << 20,
+            )
+            .ok()?;
+        let reply = cookie.reply().ok()?;
+        let text = String::from_utf8_lossy(&reply.value);
+        for line in text.lines() {
+            let line = line.trim();
+            let Some(rest) = line.strip_prefix("Xft.dpi:") else {
+                continue;
+            };
+            if let Ok(v) = rest.trim().parse::<f32>()
+                && (48.0..=768.0).contains(&v)
+            {
+                return Some(v);
+            }
+        }
+        None
     }
 
     /// Become the CLIPBOARD owner. The text itself is held by the application;
@@ -462,6 +587,46 @@ impl X11 {
     pub fn flush(&self) {
         let _ = self.conn.flush();
     }
+}
+
+fn query_monitors(
+    conn: &RustConnection,
+    root: Window,
+    screen_w: u16,
+    screen_h: u16,
+) -> Vec<Monitor> {
+    if let Ok(cookie) = randr::get_monitors(conn, root, true)
+        && let Ok(reply) = cookie.reply()
+    {
+        let mut out = Vec::new();
+        for m in reply.monitors {
+            let name = conn
+                .get_atom_name(m.name)
+                .ok()
+                .and_then(|c| c.reply().ok())
+                .map(|r| String::from_utf8_lossy(&r.name).to_string())
+                .unwrap_or_default();
+            out.push(Monitor {
+                name,
+                x: m.x as i32,
+                y: m.y as i32,
+                w: m.width as i32,
+                h: m.height as i32,
+                primary: m.primary,
+            });
+        }
+        if !out.is_empty() {
+            return out;
+        }
+    }
+    vec![Monitor {
+        name: String::new(),
+        x: 0,
+        y: 0,
+        w: screen_w as i32,
+        h: screen_h as i32,
+        primary: true,
+    }]
 }
 
 /// Block until `fd` is readable or `timeout_ms` elapses. Used to sleep instead of

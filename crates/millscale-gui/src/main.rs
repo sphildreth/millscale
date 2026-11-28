@@ -15,7 +15,9 @@ mod keymap;
 mod model;
 mod render;
 mod telemetry;
+mod terminal;
 mod theme;
+mod window;
 mod work;
 mod x11;
 

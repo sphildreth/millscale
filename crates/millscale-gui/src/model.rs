@@ -36,14 +36,6 @@ impl SortKey {
             SortKey::Type => "type",
         }
     }
-    pub fn next(self) -> Self {
-        match self {
-            SortKey::Name => SortKey::Size,
-            SortKey::Size => SortKey::Mtime,
-            SortKey::Mtime => SortKey::Type,
-            SortKey::Type => SortKey::Name,
-        }
-    }
     pub fn from_u8(v: u8) -> Self {
         match v {
             1 => SortKey::Size,
@@ -183,6 +175,7 @@ pub struct Tab {
 
     pub sort: SortKey,
     pub desc: bool,
+    pub folders_first: bool,
     pub mode: Mode,
     pub show_hidden: bool,
     pub filter: String,
@@ -201,7 +194,11 @@ pub struct Tab {
     pub err: Option<String>,
     pub scanning: bool,
     pub full_meta: bool,
+    /// Nearest preset label for the footer and menus. The authoritative size
+    /// is `thumb_w` × `thumb_h` in logical pixels.
     pub thumb: ThumbSize,
+    pub thumb_w: i32,
+    pub thumb_h: i32,
     /// Selection debounce for preview requests.
     pub last_sel: Instant,
     /// Last preview request id, to avoid re-submitting every tick.
@@ -237,6 +234,7 @@ impl Tab {
             src_dims: Vec::new(),
             sort: SortKey::Name,
             desc: false,
+            folders_first: true,
             mode: Mode::Detailed,
             show_hidden,
             filter: String::new(),
@@ -251,6 +249,8 @@ impl Tab {
             scanning: false,
             full_meta: false,
             thumb,
+            thumb_w: thumb.default_box().0,
+            thumb_h: thumb.default_box().1,
             last_sel: Instant::now() - std::time::Duration::from_secs(1),
             last_preview: 0,
             last_meta_tick: Instant::now() - std::time::Duration::from_secs(1),
@@ -281,6 +281,25 @@ impl Tab {
     #[inline]
     pub fn name(&self, item: usize) -> &str {
         std::str::from_utf8(self.raw_name(item)).unwrap_or("�")
+    }
+
+    /// Path for an entry index (the identity stored in `selected`).
+    pub fn path_of_entry(&self, e: u32) -> PathBuf {
+        use std::os::unix::ffi::OsStrExt;
+        match self.table.ents.get(e as usize) {
+            Some(ent) => self
+                .cwd
+                .join(std::ffi::OsStr::from_bytes(ent.name(&self.table))),
+            None => self.cwd.clone(),
+        }
+    }
+
+    pub fn name_of_entry(&self, e: u32) -> &[u8] {
+        self.table
+            .ents
+            .get(e as usize)
+            .map(|ent| ent.name(&self.table))
+            .unwrap_or(b"")
     }
 
     /// Path built from the raw entry bytes. Display text is never identity.
@@ -329,12 +348,20 @@ impl Tab {
         self.dtype(item) == millscale_io::DT_DIR
     }
 
-    /// Install a fresh scan. Selection is preserved by entry name.
+    /// Install a fresh scan. Selection is preserved by raw entry name, so a
+    /// refresh cannot silently drop a multi-selection (and a later clipboard
+    /// copy cannot act on a stale subset).
     pub fn install(&mut self, table: NameTable, order: Vec<u32>) {
-        let selected_name = self
+        let cursor_name = self
             .view
             .get(self.sel)
             .map(|&e| self.table.ents[e as usize].name(&self.table).to_vec());
+        let selected_names: std::collections::HashSet<Vec<u8>> = self
+            .selected
+            .iter()
+            .filter(|&&e| (e as usize) < self.table.ents.len())
+            .map(|&e| self.table.ents[e as usize].name(&self.table).to_vec())
+            .collect();
         let n = table.len();
         self.table = table;
         self.order = order;
@@ -364,16 +391,25 @@ impl Tab {
         self.anchor = None;
         self.scanning = false;
         self.rebuild_view();
-        if let Some(name) = selected_name
+        self.selected.clear();
+        for pos in 0..self.view.len() {
+            let name = self.table.ents[self.view[pos] as usize].name(&self.table);
+            if selected_names.contains(name) {
+                self.selected.insert(self.entry(pos));
+            }
+        }
+        if let Some(name) = cursor_name
             && let Some(pos) = (0..self.view.len()).find(|&i| {
                 self.table.ents[self.view[i] as usize].name(&self.table) == name.as_slice()
             })
         {
             self.sel = pos;
-            self.selected.insert(self.entry(pos));
-            self.anchor = Some(self.entry(pos));
         }
         self.sel = self.sel.min(self.len().saturating_sub(1));
+        if self.len() > 0 {
+            self.selected.insert(self.entry(self.sel));
+            self.anchor = Some(self.entry(self.sel));
+        }
     }
 
     /// Rebuild the filtered/sorted display order. The sort pass runs over
@@ -392,13 +428,14 @@ impl Tab {
             .collect();
         let key = self.sort;
         let desc = self.desc;
+        let folders_first = self.folders_first;
         let meta = &self.meta;
         let table = &self.table;
         let order = &mut self.order;
         order.sort_unstable_by(|&a, &b| {
             let da = dirs[a as usize];
             let db = dirs[b as usize];
-            if da != db {
+            if folders_first && da != db {
                 return db.cmp(&da);
             }
             let ord = match key {
@@ -505,6 +542,26 @@ impl Tab {
             .iter()
             .map(|&e| self.meta.get(e as usize).map(|m| m.size).unwrap_or(0))
             .sum()
+    }
+
+    /// Set the exact logical image box. The nearest preset is only a label.
+    pub fn set_thumb_box(&mut self, w: i32, h: i32, preset: ThumbSize) {
+        let w = w.clamp(crate::theme::THUMB_MIN, crate::theme::THUMB_MAX);
+        let h = h.clamp(crate::theme::THUMB_MIN, crate::theme::THUMB_MAX);
+        if self.thumb_w != w || self.thumb_h != h {
+            self.thumb_w = w;
+            self.thumb_h = h;
+            self.last_thumb_w = 0;
+            self.thumb_img.iter_mut().for_each(|i| *i = None);
+            self.thumbs.iter_mut().for_each(|s| *s = ThumbState::None);
+            self.retry_at.iter_mut().for_each(|r| *r = None);
+            self.attempts.iter_mut().for_each(|a| *a = 0);
+        }
+        self.thumb = preset;
+    }
+
+    pub fn thumb_cell(&self) -> (i32, i32) {
+        ThumbSize::cell_for(self.thumb_w, self.thumb_h)
     }
 
     pub fn thumb_px(&self, e: usize) -> Option<&ThumbPx> {
@@ -997,5 +1054,75 @@ mod tests {
         t.desc = true;
         t.resort();
         assert_eq!(t.entry(t.sel), selected);
+    }
+
+    fn table_of(names: &[&str]) -> NameTable {
+        use millscale_io::dirent::Ent;
+        let mut table = NameTable::default();
+        let mut off = 0u32;
+        for n in names {
+            table.names.extend_from_slice(n.as_bytes());
+            table.names.push(0);
+            table.ents.push(Ent {
+                off,
+                len: n.len() as u32,
+                dtype: millscale_io::DT_REG,
+            });
+            off += n.len() as u32 + 1;
+        }
+        table
+    }
+
+    #[test]
+    fn folders_first_can_be_disabled_and_is_part_of_sorting() {
+        let mut t = Tab::new(1, PathBuf::from("/"), false, ThumbSize::Medium);
+        use millscale_io::dirent::Ent;
+        let mut table = NameTable::default();
+        let mut off = 0u32;
+        for (name, dtype) in [
+            ("dir", millscale_io::DT_DIR),
+            ("file", millscale_io::DT_REG),
+        ] {
+            table.names.extend_from_slice(name.as_bytes());
+            table.names.push(0);
+            table.ents.push(Ent {
+                off,
+                len: name.len() as u32,
+                dtype,
+            });
+            off += name.len() as u32 + 1;
+        }
+        t.install(table, vec![0, 1]);
+        t.folders_first = true;
+        t.sort = SortKey::Name;
+        t.desc = false;
+        t.resort();
+        assert_eq!(t.name(0), "dir");
+        t.folders_first = false;
+        t.resort();
+        assert_eq!(t.name(0), "dir"); // name order still puts dir first
+        t.desc = true;
+        t.resort();
+        assert_eq!(t.name(0), "file");
+    }
+
+    #[test]
+    fn install_preserves_multi_selection_by_raw_name() {
+        let mut t = Tab::new(1, PathBuf::from("/"), false, ThumbSize::Medium);
+        t.install(table_of(&["a", "b", "c"]), vec![0, 1, 2]);
+        // Select b and c by entry identity.
+        t.selected.clear();
+        t.selected.insert(1);
+        t.selected.insert(2);
+        // A refresh with a different physical entry order must keep both.
+        t.install(table_of(&["c", "a", "b"]), vec![0, 1, 2]);
+        let mut names: Vec<String> = t
+            .selected
+            .iter()
+            .map(|&e| String::from_utf8_lossy(t.name_of_entry(e)).to_string())
+            .collect();
+        names.sort();
+        assert!(names.contains(&"b".to_string()));
+        assert!(names.contains(&"c".to_string()));
     }
 }

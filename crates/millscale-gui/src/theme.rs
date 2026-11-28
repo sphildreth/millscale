@@ -134,32 +134,49 @@ impl TextScale {
     }
 }
 
-/// Grid cell and image-box sizes. The image box is 4:3 so portrait and
-/// landscape sources letterbox without changing the caption baseline.
+/// Named thumbnail presets. The stored size is a logical image box in
+/// device-independent pixels; the preset is only a label and a source of
+/// default dimensions. Users can edit every preset.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ThumbSize {
     Small,
     Medium,
     Large,
     ExtraLarge,
+    Xxl,
 }
 
+/// Logical thumbnail box bounds. Physical decode requests multiply this by
+/// the display scale and are separately clamped by the content worker.
+pub const THUMB_MIN: i32 = 48;
+pub const THUMB_MAX: i32 = 512;
+
 impl ThumbSize {
-    pub fn cell(self) -> (i32, i32) {
+    pub const ALL: [ThumbSize; 5] = [
+        ThumbSize::Small,
+        ThumbSize::Medium,
+        ThumbSize::Large,
+        ThumbSize::ExtraLarge,
+        ThumbSize::Xxl,
+    ];
+
+    /// Default logical image box (width, height), 4:3.
+    pub fn default_box(self) -> (i32, i32) {
         match self {
-            ThumbSize::Small => (144, 132),
-            ThumbSize::Medium => (184, 170),
-            ThumbSize::Large => (232, 202),
-            ThumbSize::ExtraLarge => (288, 240),
+            ThumbSize::Small => (112, 84),
+            ThumbSize::Medium => (150, 112),
+            ThumbSize::Large => (186, 140),
+            ThumbSize::ExtraLarge => (221, 166),
+            ThumbSize::Xxl => (320, 240),
         }
     }
-    pub fn image_h(self) -> i32 {
-        match self {
-            ThumbSize::Small => 84,
-            ThumbSize::Medium => 112,
-            ThumbSize::Large => 140,
-            ThumbSize::ExtraLarge => 166,
-        }
+    /// Gallery cell dimensions for a logical image box. The 32 px width and
+    /// 48 px height allowances cover padding and the two caption lines.
+    pub fn cell_for(box_w: i32, box_h: i32) -> (i32, i32) {
+        (
+            box_w.clamp(THUMB_MIN, THUMB_MAX) + 32,
+            box_h.clamp(THUMB_MIN, THUMB_MAX) + 48,
+        )
     }
     pub fn label(self) -> &'static str {
         match self {
@@ -167,6 +184,7 @@ impl ThumbSize {
             ThumbSize::Medium => "Medium",
             ThumbSize::Large => "Large",
             ThumbSize::ExtraLarge => "Extra large",
+            ThumbSize::Xxl => "XXL",
         }
     }
     pub fn short(self) -> &'static str {
@@ -175,6 +193,7 @@ impl ThumbSize {
             ThumbSize::Medium => "M",
             ThumbSize::Large => "L",
             ThumbSize::ExtraLarge => "XL",
+            ThumbSize::Xxl => "XXL",
         }
     }
     pub fn next(self) -> Self {
@@ -182,32 +201,49 @@ impl ThumbSize {
             ThumbSize::Small => ThumbSize::Medium,
             ThumbSize::Medium => ThumbSize::Large,
             ThumbSize::Large => ThumbSize::ExtraLarge,
-            ThumbSize::ExtraLarge => ThumbSize::Small,
+            ThumbSize::ExtraLarge => ThumbSize::Xxl,
+            ThumbSize::Xxl => ThumbSize::Small,
         }
     }
-    pub fn as_u8(self) -> u8 {
+    pub fn index(self) -> usize {
         match self {
             ThumbSize::Small => 0,
             ThumbSize::Medium => 1,
             ThumbSize::Large => 2,
             ThumbSize::ExtraLarge => 3,
+            ThumbSize::Xxl => 4,
         }
     }
+    pub fn as_u8(self) -> u8 {
+        self.index() as u8
+    }
+    /// Legacy session value (0..=3) maps small/medium/large/extra-large.
     pub fn from_u8(v: u8) -> Self {
         match v {
             0 => ThumbSize::Small,
             2 => ThumbSize::Large,
             3 => ThumbSize::ExtraLarge,
+            4 => ThumbSize::Xxl,
             _ => ThumbSize::Medium,
         }
     }
-    /// Fractional stop for the per-pane slider (0..=3).
-    pub fn from_stop(stop: f32) -> Self {
-        match stop.round().clamp(0.0, 3.0) as u8 {
-            0 => ThumbSize::Small,
-            1 => ThumbSize::Medium,
-            2 => ThumbSize::Large,
-            _ => ThumbSize::ExtraLarge,
+    pub fn key(self) -> &'static str {
+        match self {
+            ThumbSize::Small => "small",
+            ThumbSize::Medium => "medium",
+            ThumbSize::Large => "large",
+            ThumbSize::ExtraLarge => "x-large",
+            ThumbSize::Xxl => "xx-large",
+        }
+    }
+    pub fn from_key(v: &str) -> Option<Self> {
+        match v {
+            "small" => Some(ThumbSize::Small),
+            "medium" => Some(ThumbSize::Medium),
+            "large" => Some(ThumbSize::Large),
+            "extra-large" | "xlarge" | "x-large" => Some(ThumbSize::ExtraLarge),
+            "xxl" | "xx-large" => Some(ThumbSize::Xxl),
+            _ => None,
         }
     }
 }

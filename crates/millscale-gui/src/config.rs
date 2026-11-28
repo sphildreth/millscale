@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 
 use crate::commands::{self, Cmd};
 use crate::keymap::{self, Builtin, Chord, Keymap, Profile};
-use crate::theme::{Density, TextScale, ThumbSize};
+use crate::theme::{Density, THUMB_MAX, THUMB_MIN, TextScale, ThumbSize};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum StartLocation {
@@ -107,6 +107,73 @@ impl LayoutPreset {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum WindowPlacement {
+    Restore,
+    Primary,
+    Manager,
+}
+
+impl WindowPlacement {
+    pub fn label(self) -> &'static str {
+        match self {
+            WindowPlacement::Restore => "Restore previous",
+            WindowPlacement::Primary => "Primary display",
+            WindowPlacement::Manager => "Window manager",
+        }
+    }
+    pub fn key(self) -> &'static str {
+        match self {
+            WindowPlacement::Restore => "restore",
+            WindowPlacement::Primary => "primary",
+            WindowPlacement::Manager => "manager",
+        }
+    }
+    pub fn from_key(v: &str) -> Option<Self> {
+        match v {
+            "restore" => Some(WindowPlacement::Restore),
+            "primary" => Some(WindowPlacement::Primary),
+            "manager" => Some(WindowPlacement::Manager),
+            _ => None,
+        }
+    }
+    pub fn next(self) -> Self {
+        match self {
+            WindowPlacement::Restore => WindowPlacement::Primary,
+            WindowPlacement::Primary => WindowPlacement::Manager,
+            WindowPlacement::Manager => WindowPlacement::Restore,
+        }
+    }
+}
+
+/// A user-managed bookmark. The path is the only navigation operand; the
+/// label is display text and never participates in a file operation. An empty
+/// label means "derive the last path component".
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Bookmark {
+    pub label: Option<String>,
+    pub path: PathBuf,
+}
+
+impl Bookmark {
+    pub fn new(label: Option<String>, path: PathBuf) -> Self {
+        Self { label, path }
+    }
+    pub fn with_path(path: PathBuf) -> Self {
+        Self { label: None, path }
+    }
+    pub fn display_label(&self) -> String {
+        if let Some(l) = self.label.as_ref().filter(|l| !l.trim().is_empty()) {
+            return l.clone();
+        }
+        self.path
+            .file_name()
+            .map(|s| s.to_string_lossy().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| self.path.display().to_string())
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Config {
     pub start_location: StartLocation,
@@ -117,6 +184,10 @@ pub struct Config {
     pub density: Density,
     pub text_scale: TextScale,
     pub thumb_size: ThumbSize,
+    /// Editable logical image boxes for the five presets.
+    pub thumb_presets: [[i32; 2]; 5],
+    /// `None` derives the display scale from Xft.dpi.
+    pub ui_scale: Option<f32>,
     pub layout: LayoutPreset,
     pub images: bool,
     pub videos: bool,
@@ -126,7 +197,10 @@ pub struct Config {
     pub meta_workers: u8,
     pub cache_mb: u32,
     pub diagnostics: bool,
-    pub bookmarks: Vec<PathBuf>,
+    pub folders_first: bool,
+    pub window_placement: WindowPlacement,
+    pub terminal: Option<PathBuf>,
+    pub bookmarks: Vec<Bookmark>,
     /// Active keyboard profile and user overrides. Built-in definitions are in
     /// `commands.rs`; only the active profile and explicit overrides persist.
     pub keyboard_profile: Profile,
@@ -145,6 +219,8 @@ impl Default for Config {
             density: Density::Normal,
             text_scale: TextScale::Normal,
             thumb_size: ThumbSize::Medium,
+            thumb_presets: [[112, 84], [150, 112], [186, 140], [221, 166], [320, 240]],
+            ui_scale: None,
             layout: LayoutPreset::DualH,
             images: true,
             videos: true,
@@ -154,6 +230,9 @@ impl Default for Config {
             meta_workers: 4,
             cache_mb: 256,
             diagnostics: false,
+            folders_first: true,
+            window_placement: WindowPlacement::Restore,
+            terminal: None,
             bookmarks: Vec::new(),
             keyboard_profile: Profile::Millscale,
             keyboard_base: Builtin::Millscale,
@@ -163,6 +242,23 @@ impl Default for Config {
 }
 
 impl Config {
+    pub fn preset_box(&self, preset: ThumbSize) -> (i32, i32) {
+        let b = self.thumb_presets[preset.index()];
+        (
+            b[0].clamp(THUMB_MIN, THUMB_MAX),
+            b[1].clamp(THUMB_MIN, THUMB_MAX),
+        )
+    }
+
+    pub fn set_preset_box(&mut self, preset: ThumbSize, w: i32, h: i32) {
+        self.thumb_presets[preset.index()] =
+            [w.clamp(THUMB_MIN, THUMB_MAX), h.clamp(THUMB_MIN, THUMB_MAX)];
+    }
+
+    pub fn nearest_preset(&self, w: i32, h: i32) -> ThumbSize {
+        nearest_preset_of(&self.thumb_presets, w, h)
+    }
+
     pub fn keymap(&self) -> Keymap {
         Keymap::new(
             self.keyboard_profile,
@@ -211,7 +307,7 @@ impl Config {
             };
             match k {
                 "version" => match v.parse::<u32>() {
-                    Ok(ver) if ver <= 2 => {}
+                    Ok(ver) if ver <= 3 => {}
                     Ok(ver) => warnings.push(format!(
                         "line {}: unsupported config version {ver}; known fields still apply",
                         n + 1
@@ -265,18 +361,10 @@ impl Config {
                         }
                     }
                 }
-                "thumbnail_size" => {
-                    cfg.thumb_size = match v {
-                        "small" => ThumbSize::Small,
-                        "medium" => ThumbSize::Medium,
-                        "large" => ThumbSize::Large,
-                        "extra-large" | "xlarge" => ThumbSize::ExtraLarge,
-                        _ => {
-                            bad(&mut warnings);
-                            continue;
-                        }
-                    }
-                }
+                "thumbnail_size" => match ThumbSize::from_key(v) {
+                    Some(p) => cfg.thumb_size = p,
+                    None => bad(&mut warnings),
+                },
                 "default_layout" => {
                     cfg.layout = match v {
                         "single" => LayoutPreset::Single,
@@ -313,10 +401,56 @@ impl Config {
                     Err(_) => bad(&mut warnings),
                 },
                 "diagnostics" => cfg.diagnostics = v == "true" || v == "1",
-                "bookmark" => match unescape_path(v) {
-                    Some(p) => cfg.bookmarks.push(p),
+                "bookmark" => {
+                    // Version 3: `<label> <escaped path>`. The path is always
+                    // the final token (spaces inside it are escaped), so a
+                    // hand-written label may contain literal spaces while the
+                    // writer still emits `%20`. A single token is a version 2
+                    // path with a derived label.
+                    let parsed = match v.rsplit_once(' ') {
+                        Some((label, path)) => unescape_text(label.trim()).and_then(|label| {
+                            unescape_path(path.trim()).map(|p| {
+                                let label = label.trim();
+                                Bookmark::new((!label.is_empty()).then(|| label.to_string()), p)
+                            })
+                        }),
+                        None => unescape_path(v).map(Bookmark::with_path),
+                    };
+                    match parsed {
+                        Some(b) if b.path.is_absolute() => cfg.bookmarks.push(b),
+                        _ => bad(&mut warnings),
+                    }
+                }
+                "folders_first" => cfg.folders_first = v != "false" && v != "0",
+                "window_placement" => match WindowPlacement::from_key(v) {
+                    Some(p) => cfg.window_placement = p,
                     None => bad(&mut warnings),
                 },
+                "ui_scale" => {
+                    if v == "auto" {
+                        cfg.ui_scale = None;
+                    } else {
+                        match v.parse::<f32>() {
+                            Ok(n) if (0.5..=4.0).contains(&n) => cfg.ui_scale = Some(n),
+                            _ => bad(&mut warnings),
+                        }
+                    }
+                }
+                "terminal" => match unescape_path(v) {
+                    Some(p) if p.is_absolute() => cfg.terminal = Some(p),
+                    _ => bad(&mut warnings),
+                },
+                k if k.starts_with("thumbnail_preset.") => {
+                    let name = &k["thumbnail_preset.".len()..];
+                    let Some(preset) = ThumbSize::from_key(name) else {
+                        warnings.push(format!("line {}: unknown thumbnail preset {name}", n + 1));
+                        continue;
+                    };
+                    match parse_box(v) {
+                        Some((w, h)) => cfg.set_preset_box(preset, w, h),
+                        None => bad(&mut warnings),
+                    }
+                }
                 "keyboard_profile" => match Profile::from_key(v) {
                     Some(p) => cfg.keyboard_profile = p,
                     None => {
@@ -362,7 +496,7 @@ impl Config {
         // limit; duplicates are dropped.
         let mut seen = std::collections::HashSet::new();
         cfg.bookmarks
-            .retain(|b| seen.insert(b.clone()) && b.is_absolute());
+            .retain(|b| b.path.is_absolute() && seen.insert(b.path.clone()));
         cfg.bookmarks.truncate(64);
         (cfg, warnings)
     }
@@ -377,7 +511,7 @@ impl Config {
         // Version 2 introduced persisted keyboard profiles. Version 1 files are
         // read normally: absent keyboard fields mean the Millscale defaults,
         // which is exactly the migration policy for uncustomised users.
-        s.push_str("version = 2\n");
+        s.push_str("version = 3\n");
         s.push_str(&format!("start_location = {}\n", self.start_location.key()));
         s.push_str(&format!("restore_session = {}\n", self.restore_session));
         s.push_str(&format!("show_hidden = {}\n", self.show_hidden));
@@ -399,15 +533,25 @@ impl Config {
                 TextScale::Large => "large",
             }
         ));
+        s.push_str(&format!("thumbnail_size = {}\n", self.thumb_size.key()));
+        for preset in ThumbSize::ALL {
+            let (w, h) = self.preset_box(preset);
+            s.push_str(&format!("thumbnail_preset.{} = {w}x{h}\n", preset.key()));
+        }
         s.push_str(&format!(
-            "thumbnail_size = {}\n",
-            match self.thumb_size {
-                ThumbSize::Small => "small",
-                ThumbSize::Medium => "medium",
-                ThumbSize::Large => "large",
-                ThumbSize::ExtraLarge => "extra-large",
-            }
+            "ui_scale = {}\n",
+            self.ui_scale
+                .map(|v| format!("{v:.3}"))
+                .unwrap_or_else(|| "auto".into())
         ));
+        s.push_str(&format!("folders_first = {}\n", self.folders_first));
+        s.push_str(&format!(
+            "window_placement = {}\n",
+            self.window_placement.key()
+        ));
+        if let Some(t) = &self.terminal {
+            s.push_str(&format!("terminal = {}\n", escape_path(t)));
+        }
         s.push_str(&format!("default_layout = {}\n", self.layout.key()));
         s.push_str(&format!("image_thumbnails = {}\n", self.images));
         s.push_str(&format!("video_thumbnails = {}\n", self.videos));
@@ -418,7 +562,8 @@ impl Config {
         s.push_str(&format!("cache_mb = {}\n", self.cache_mb));
         s.push_str(&format!("diagnostics = {}\n", self.diagnostics));
         for b in &self.bookmarks {
-            s.push_str(&format!("bookmark = {}\n", escape_path(b)));
+            let label = escape_text(b.label.as_deref().unwrap_or(""));
+            s.push_str(&format!("bookmark = {label} {}\n", escape_path(&b.path)));
         }
         s.push_str(&format!(
             "keyboard_profile = {}\n",
@@ -516,10 +661,11 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
 /// Escape arbitrary path bytes for a line-oriented file. Bytes outside
 /// printable ASCII (and `%`) become `%XX`, so a newline in a filename cannot
 /// corrupt the record and non-UTF-8 names round-trip exactly.
-pub fn escape_path(p: &Path) -> String {
+pub fn escape_bytes(bytes: &[u8]) -> String {
     let mut s = String::new();
-    for &b in p.as_os_str().as_bytes() {
-        // Spaces are escaped too: session records are space-separated.
+    for &b in bytes {
+        // Spaces are escaped too: config and session records are
+        // space-separated. `%XX` preserves every non-UTF-8 byte.
         if (0x21..0x7f).contains(&b) && b != b'%' {
             s.push(b as char);
         } else {
@@ -530,7 +676,7 @@ pub fn escape_path(p: &Path) -> String {
     s
 }
 
-pub fn unescape_path(s: &str) -> Option<PathBuf> {
+pub fn unescape_bytes(s: &str) -> Option<Vec<u8>> {
     let bytes = s.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
@@ -548,7 +694,47 @@ pub fn unescape_path(s: &str) -> Option<PathBuf> {
             i += 1;
         }
     }
-    Some(PathBuf::from(std::ffi::OsString::from_vec(out)))
+    Some(out)
+}
+
+pub fn escape_path(p: &Path) -> String {
+    escape_bytes(p.as_os_str().as_bytes())
+}
+
+pub fn unescape_path(s: &str) -> Option<PathBuf> {
+    unescape_bytes(s).map(|b| PathBuf::from(std::ffi::OsString::from_vec(b)))
+}
+
+pub fn escape_text(s: &str) -> String {
+    escape_bytes(s.as_bytes())
+}
+
+pub fn unescape_text(s: &str) -> Option<String> {
+    String::from_utf8(unescape_bytes(s)?).ok()
+}
+
+pub fn nearest_preset_of(presets: &[[i32; 2]; 5], w: i32, h: i32) -> ThumbSize {
+    let mut best = ThumbSize::Medium;
+    let mut best_d = i64::MAX;
+    for p in ThumbSize::ALL {
+        let b = presets[p.index()];
+        let d = ((b[0] - w) as i64).pow(2) + ((b[1] - h) as i64).pow(2);
+        if d < best_d {
+            best_d = d;
+            best = p;
+        }
+    }
+    best
+}
+
+fn parse_box(v: &str) -> Option<(i32, i32)> {
+    let (w, h) = v.split_once('x')?;
+    let w: i32 = w.trim().parse().ok()?;
+    let h: i32 = h.trim().parse().ok()?;
+    if !(THUMB_MIN..=THUMB_MAX).contains(&w) || !(THUMB_MIN..=THUMB_MAX).contains(&h) {
+        return None;
+    }
+    Some((w, h))
 }
 
 // --------------------------------------------------------------- session
@@ -563,8 +749,11 @@ pub struct SessionTab {
     pub mode: u8,
     pub filter: String,
     pub scroll: i64,
-    /// Per-tab thumbnail size (0..=3; 1 = medium default).
+    /// Legacy preset index from version 2 sessions.
     pub thumb: u8,
+    /// Exact logical thumbnail box. `None` means use the configured preset.
+    pub thumb_box: Option<(i32, i32)>,
+    pub folders_first: bool,
     /// Detailed-column widths; 0 means "automatic".
     pub name_w: i32,
     pub col_w: [i32; 3],
@@ -590,24 +779,46 @@ impl Session {
         Self::load_from(&session_path())
     }
 
+    /// Tolerant reader. A missing or malformed line is skipped; an unknown
+    /// field from a newer version is skipped, but a declared newer format
+    /// version is rejected as a whole so an old binary cannot misinterpret
+    /// state. Version 2 is the historical unversioned format.
     pub fn load_from(path: &Path) -> Option<Self> {
         let text = std::fs::read_to_string(path).ok()?;
+        Self::parse(&text)
+    }
+
+    pub fn parse(text: &str) -> Option<Self> {
         let mut preset = LayoutPreset::DualH;
         let mut ratios = Vec::new();
         let mut active = 0usize;
         let mut target = 1usize;
         let mut panes: Vec<SessionPane> = Vec::new();
         for line in text.lines() {
-            let (k, v) = line.split_once(' ')?;
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let Some((k, v)) = line.split_once(' ') else {
+                continue;
+            };
             match k {
+                "version" => match v.trim().parse::<u32>() {
+                    Ok(ver) if ver <= 3 => {}
+                    // A newer writer may rely on fields this binary cannot
+                    // interpret; start fresh instead of half-restoring.
+                    _ => return None,
+                },
                 "layout" => {
-                    preset = match v {
-                        "single" => LayoutPreset::Single,
-                        "dual-h" => LayoutPreset::DualH,
-                        "dual-v" => LayoutPreset::DualV,
-                        "triple" => LayoutPreset::Triple,
-                        "quad" => LayoutPreset::Quad,
-                        _ => return None,
+                    if let Some(p) = match v.trim() {
+                        "single" => Some(LayoutPreset::Single),
+                        "dual-h" => Some(LayoutPreset::DualH),
+                        "dual-v" => Some(LayoutPreset::DualV),
+                        "triple" => Some(LayoutPreset::Triple),
+                        "quad" => Some(LayoutPreset::Quad),
+                        _ => None,
+                    } {
+                        preset = p;
                     }
                 }
                 "ratios" => {
@@ -617,10 +828,20 @@ impl Session {
                         .map(|x| x.clamp(0.1, 0.9))
                         .collect();
                 }
-                "active" => active = v.parse().ok()?,
-                "target" => target = v.parse().ok()?,
+                "active" => {
+                    if let Ok(n) = v.trim().parse() {
+                        active = n;
+                    }
+                }
+                "target" => {
+                    if let Ok(n) = v.trim().parse() {
+                        target = n;
+                    }
+                }
                 "pane" => {
-                    let active_tab: usize = v.parse().ok()?;
+                    let Ok(active_tab) = v.trim().parse() else {
+                        continue;
+                    };
                     panes.push(SessionPane {
                         tabs: Vec::new(),
                         active_tab,
@@ -629,14 +850,23 @@ impl Session {
                 "tab" => {
                     // tab <sort> <desc> <mode> <scroll> <histpos> <filter> <path>
                     let mut it = v.splitn(7, ' ');
-                    let sort: u8 = it.next()?.parse().ok()?;
-                    let desc = it.next()? == "1";
-                    let mode: u8 = it.next()?.parse().ok()?;
-                    let scroll: i64 = it.next()?.parse().ok()?;
-                    let hist_pos: usize = it.next()?.parse().ok()?;
-                    let filter = unescape_path(it.next()?)?;
-                    let path = unescape_path(it.next()?)?;
-                    panes.last_mut()?.tabs.push(SessionTab {
+                    let parsed = (|| {
+                        let sort: u8 = it.next()?.parse().ok()?;
+                        let desc = it.next()? == "1";
+                        let mode: u8 = it.next()?.parse().ok()?;
+                        let scroll: i64 = it.next()?.parse().ok()?;
+                        let hist_pos: usize = it.next()?.parse().ok()?;
+                        let filter = unescape_path(it.next()?)?;
+                        let path = unescape_path(it.next()?)?;
+                        Some((sort, desc, mode, scroll, hist_pos, filter, path))
+                    })();
+                    let Some((sort, desc, mode, scroll, hist_pos, filter, path)) = parsed else {
+                        continue;
+                    };
+                    let Some(pane) = panes.last_mut() else {
+                        continue;
+                    };
+                    pane.tabs.push(SessionTab {
                         path,
                         history: Vec::new(),
                         hist_pos,
@@ -646,24 +876,65 @@ impl Session {
                         filter: filter.to_string_lossy().to_string(),
                         scroll,
                         thumb: 1,
+                        thumb_box: None,
+                        folders_first: true,
                         name_w: 0,
                         col_w: [0; 3],
                     });
                 }
                 "cols" => {
+                    let Some(tab) = panes.last_mut().and_then(|p| p.tabs.last_mut()) else {
+                        continue;
+                    };
                     let mut it = v.split_whitespace();
-                    let tab = panes.last_mut()?.tabs.last_mut()?;
-                    tab.thumb = it.next()?.parse::<u8>().ok()?.min(3);
-                    tab.name_w = it.next()?.parse::<i32>().ok()?.max(0);
-                    for w in &mut tab.col_w {
-                        *w = it.next()?.parse::<i32>().ok()?.max(0);
+                    let parsed = (|| {
+                        let thumb = it.next()?.parse::<u8>().ok()?.min(4);
+                        let name_w = it.next()?.parse::<i32>().ok()?.max(0);
+                        let mut col_w = [0; 3];
+                        for w in &mut col_w {
+                            *w = it.next()?.parse::<i32>().ok()?.max(0);
+                        }
+                        Some((thumb, name_w, col_w))
+                    })();
+                    if let Some((thumb, name_w, col_w)) = parsed {
+                        tab.thumb = thumb;
+                        tab.name_w = name_w;
+                        tab.col_w = col_w;
+                    }
+                }
+                "view" => {
+                    let Some(tab) = panes.last_mut().and_then(|p| p.tabs.last_mut()) else {
+                        continue;
+                    };
+                    let mut it = v.split_whitespace();
+                    let parsed = (|| {
+                        let folders = it.next()? == "1";
+                        let w: i32 = it.next()?.parse().ok()?;
+                        let h: i32 = it.next()?.parse().ok()?;
+                        Some((folders, w, h))
+                    })();
+                    if let Some((folders, w, h)) = parsed {
+                        tab.folders_first = folders;
+                        if (THUMB_MIN..=THUMB_MAX).contains(&w)
+                            && (THUMB_MIN..=THUMB_MAX).contains(&h)
+                        {
+                            tab.thumb_box = Some((w, h));
+                        }
                     }
                 }
                 "hist" => {
-                    let path = unescape_path(v)?;
-                    panes.last_mut()?.tabs.last_mut()?.history.push(path);
+                    let Some(path) = unescape_path(v) else {
+                        continue;
+                    };
+                    if let Some(tab) = panes.last_mut().and_then(|p| p.tabs.last_mut()) {
+                        tab.history.push(path);
+                    }
                 }
-                _ => return None,
+                _ => {
+                    // Unknown field: tolerate for forward-compatible additive
+                    // data. The version check above still rejects a whole
+                    // newer format.
+                }
             }
         }
         if panes.is_empty() || panes.iter().any(|p| p.tabs.is_empty()) {
@@ -687,6 +958,7 @@ impl Session {
 
     pub fn save_to(&self, path: &Path) -> Result<(), String> {
         let mut s = String::new();
+        s.push_str("version 3\n");
         s.push_str(&format!("layout {}\n", self.preset.key()));
         s.push_str(&format!(
             "ratios {}\n",
@@ -715,6 +987,14 @@ impl Session {
                     "cols {} {} {} {} {}\n",
                     t.thumb, t.name_w, t.col_w[0], t.col_w[1], t.col_w[2]
                 ));
+                if let Some((w, h)) = t.thumb_box {
+                    s.push_str(&format!(
+                        "view {} {} {}\n",
+                        if t.folders_first { 1 } else { 0 },
+                        w,
+                        h
+                    ));
+                }
                 for h in &t.history {
                     s.push_str(&format!("hist {}\n", escape_path(h)));
                 }
@@ -748,14 +1028,23 @@ mod tests {
             cache_mb: 512,
             ..Config::default()
         };
-        c.bookmarks.push(PathBuf::from("/tmp"));
+        c.bookmarks.push(Bookmark::new(
+            Some("Temp space".into()),
+            PathBuf::from("/tmp"),
+        ));
         c.save_to(&path).unwrap();
         let (got, warns) = Config::load_from(&path);
         assert!(warns.is_empty(), "{warns:?}");
         assert_eq!(got.density, Density::Compact);
         assert_eq!(got.thumb_size, ThumbSize::Large);
         assert_eq!(got.cache_mb, 512);
-        assert_eq!(got.bookmarks, vec![PathBuf::from("/tmp")]);
+        assert_eq!(
+            got.bookmarks,
+            vec![Bookmark::new(
+                Some("Temp space".into()),
+                PathBuf::from("/tmp")
+            )]
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -773,7 +1062,10 @@ mod tests {
         let (got, warns) = Config::load_from(&path);
         assert_eq!(got.workers, 3);
         assert_eq!(got.cache_mb, 4096);
-        assert_eq!(got.bookmarks, vec![PathBuf::from("/tmp")]);
+        assert_eq!(
+            got.bookmarks,
+            vec![Bookmark::with_path(PathBuf::from("/tmp"))]
+        );
         assert!(warns.len() >= 2);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -855,6 +1147,8 @@ mod tests {
                         filter: String::new(),
                         scroll: 42,
                         thumb: 3,
+                        thumb_box: Some((240, 180)),
+                        folders_first: false,
                         name_w: 480,
                         col_w: [120, 160, 200],
                     }],
@@ -871,6 +1165,8 @@ mod tests {
                         filter: "rust".into(),
                         scroll: 0,
                         thumb: 0,
+                        thumb_box: Some((112, 84)),
+                        folders_first: true,
                         name_w: 0,
                         col_w: [0, 0, 0],
                     }],
@@ -885,11 +1181,104 @@ mod tests {
         assert_eq!(g.panes[0].tabs[0].history.len(), 2);
         assert_eq!(g.panes[0].tabs[0].hist_pos, 1);
         assert_eq!(g.panes[0].tabs[0].thumb, 3);
+        assert_eq!(g.panes[0].tabs[0].thumb_box, Some((240, 180)));
+        assert!(!g.panes[0].tabs[0].folders_first);
         assert_eq!(g.panes[0].tabs[0].name_w, 480);
         assert_eq!(g.panes[0].tabs[0].col_w, [120, 160, 200]);
         assert_eq!(g.panes[1].tabs[0].filter, "rust");
         assert_eq!(g.active, 2);
         assert_eq!(g.ratios, vec![0.4, 0.6]);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn version_two_bookmarks_migrate_to_labelled_entries() {
+        let dir = std::env::temp_dir().join(format!("ms-cfg-bm-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config");
+        std::fs::write(
+            &path,
+            "version = 2\nbookmark = /tmp/a%20b\nbookmark = Archive /var/tmp\n",
+        )
+        .unwrap();
+        let (cfg, warns) = Config::load_from(&path);
+        assert!(warns.is_empty(), "{warns:?}");
+        assert_eq!(cfg.bookmarks.len(), 2);
+        assert_eq!(cfg.bookmarks[0].path, PathBuf::from("/tmp/a b"));
+        assert_eq!(cfg.bookmarks[0].display_label(), "a b");
+        assert_eq!(cfg.bookmarks[1].display_label(), "Archive");
+        assert_eq!(cfg.bookmarks[1].path, PathBuf::from("/var/tmp"));
+
+        // The writer emits version 3 and round-trips the labels/order.
+        let p2 = dir.join("config2");
+        cfg.save_to(&p2).unwrap();
+        let (again, warns) = Config::load_from(&p2);
+        assert!(warns.is_empty(), "{warns:?}");
+        assert_eq!(again.bookmarks, cfg.bookmarks);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn newer_config_keeps_known_settings_and_warns() {
+        let dir = std::env::temp_dir().join(format!("ms-cfg-new-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config");
+        std::fs::write(
+            &path,
+            "version = 99\ncache_mb = 512\nfuture_field = value\n",
+        )
+        .unwrap();
+        let (cfg, warns) = Config::load_from(&path);
+        assert_eq!(cfg.cache_mb, 512);
+        assert!(warns.iter().any(|w| w.contains("version")));
+        assert!(warns.iter().any(|w| w.contains("future_field")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn missing_and_malformed_config_use_defaults() {
+        let dir = std::env::temp_dir().join(format!("ms-cfg-miss-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let missing = dir.join("does-not-exist");
+        let (cfg, warns) = Config::load_from(&missing);
+        assert!(warns.is_empty());
+        assert_eq!(cfg.cache_mb, Config::default().cache_mb);
+
+        let bad = dir.join("bad");
+        std::fs::write(
+            &bad,
+            "this is not key value\n= broken\nbookmark = relative\n",
+        )
+        .unwrap();
+        let (cfg, warns) = Config::load_from(&bad);
+        assert!(cfg.bookmarks.is_empty());
+        assert!(!warns.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn session_version_two_and_malformed_lines_are_tolerated() {
+        // Unversioned (historical version 2) session.
+        let old = "layout dual-h\nratios 0.5\nactive 0\ntarget 1\npane 0\ntab 0 0 0 0 0 %2Ftmp %2Ftmp\ncols 1 0 0 0 0\nhist %2Ftmp\n";
+        let s = Session::parse(old).expect("old session");
+        assert_eq!(s.panes.len(), 1);
+        assert_eq!(s.panes[0].tabs[0].thumb, 1);
+        assert!(s.panes[0].tabs[0].thumb_box.is_none());
+        assert!(s.panes[0].tabs[0].folders_first); // safe default
+
+        // Unknown lines and malformed numeric fields are skipped, not fatal.
+        let mixed = "version 3\nlayout dual-h\nactive nope\npane 0\ntab 0 0 0 0 0 %2Ftmp %2Ftmp\ncols 1 0 0 0 0\nview 0 240 180\nunknown future data\n";
+        let s = Session::parse(mixed).expect("tolerant session");
+        assert_eq!(s.panes[0].tabs[0].thumb_box, Some((240, 180)));
+        assert!(!s.panes[0].tabs[0].folders_first);
+
+        // A newer declared format is rejected as a whole.
+        assert!(Session::parse("version 4\nlayout dual-h\n").is_none());
+        // Missing/garbage sessions fall back cleanly.
+        assert!(Session::parse("").is_none());
+        assert!(Session::parse("not a session\n").is_none());
     }
 }

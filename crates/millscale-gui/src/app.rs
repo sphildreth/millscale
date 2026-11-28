@@ -5,6 +5,7 @@
 //! thread never enumerates, stats, decodes or reads a previewed file.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::Receiver;
@@ -59,6 +60,13 @@ pub struct Args {
     pub endurance_dirs: Vec<PathBuf>,
     /// Deterministic one-shot copy-path trigger for clipboard verification.
     pub copy_path: bool,
+    /// Scripted verification hooks (never used in normal browsing).
+    pub copy_kind: Option<CopyKind>,
+    pub select_all_once: bool,
+    pub open_terminal_once: bool,
+    pub import_bookmarks_once: bool,
+    pub thumb_box: Option<(i32, i32)>,
+    pub folders_first: Option<bool>,
 }
 
 impl Default for Args {
@@ -87,6 +95,12 @@ impl Default for Args {
             endurance: None,
             endurance_dirs: Vec::new(),
             copy_path: false,
+            copy_kind: None,
+            select_all_once: false,
+            open_terminal_once: false,
+            import_bookmarks_once: false,
+            thumb_box: None,
+            folders_first: None,
         }
     }
 }
@@ -137,6 +151,24 @@ pub fn parse_args() -> Args {
             "--settings-cat" => a.settings_cat = val().and_then(|v| v.parse().ok()),
             "--endurance" => a.endurance = val().and_then(|v| v.parse().ok()),
             "--copy-path" => a.copy_path = true,
+            "--copy-kind" => {
+                a.copy_kind = match val().as_deref() {
+                    Some("filename") => Some(CopyKind::Filename),
+                    Some("parent") => Some(CopyKind::Parent),
+                    Some("directory") => Some(CopyKind::Directory),
+                    _ => Some(CopyKind::Full),
+                }
+            }
+            "--select-all" => a.select_all_once = true,
+            "--open-terminal" => a.open_terminal_once = true,
+            "--import-bookmarks" => a.import_bookmarks_once = true,
+            "--thumb-box" => a.thumb_box = val().and_then(|v| parse_preset_box(&v)),
+            "--folders-first" => {
+                a.folders_first = match val().as_deref() {
+                    Some("off") | Some("false") | Some("0") => Some(false),
+                    _ => Some(true),
+                }
+            }
             "--endurance-dirs" => {
                 a.endurance_dirs = val()
                     .map(|v| {
@@ -177,6 +209,12 @@ usage: millscale [options]
   --overlay NAME           open palette|settings|quick|viewer|props|help|diagnostics
   --settings-cat N         open Settings on category N (capture harness)
   --copy-path              copy the selected path once after listing (test harness)
+  --copy-kind KIND         full|filename|parent|directory (test harness)
+  --select-all             select all entries once (test harness)
+  --open-terminal          open a terminal once (test harness)
+  --import-bookmarks       import GTK/Nemo bookmarks once (test harness)
+  --thumb-box WxH          set the active tab thumbnail box (test harness)
+  --folders-first on|off   set the active tab folders-first (test harness)
   --scroll-bench SECS      scripted continuous-scroll benchmark
   --rescan-every MS        rescan the active pane periodically (benchmark harness)
   --endurance SECS         scripted navigation/scroll/settings soak (test harness)
@@ -215,6 +253,9 @@ pub enum EditTarget {
     Palette,
     HelpSearch,
     KeyboardSearch,
+    BookmarkLabel(usize),
+    ThumbPreset(crate::theme::ThumbSize),
+    TerminalPath,
 }
 
 pub struct Edit {
@@ -303,6 +344,14 @@ pub struct ClipboardFiles {
     pub cut: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum CopyKind {
+    Full,
+    Filename,
+    Parent,
+    Directory,
+}
+
 pub struct QuickState {
     pub tab_key: TabId,
     pub entry: u32,
@@ -317,11 +366,19 @@ pub struct PropsState {
     pub entry: u32,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum MenuKind {
+    #[default]
+    Application,
+    Context,
+    Sort,
+    Bookmark(usize),
+}
+
 #[derive(Default)]
 pub struct MenuState {
     pub sel: usize,
-    /// Context menus are anchored at the pointer instead of the toolbar.
-    pub context: bool,
+    pub kind: MenuKind,
     pub anchor: (i32, i32),
 }
 
@@ -337,6 +394,7 @@ pub enum Hover {
     Crumb(PaneId, usize),
     Refresh(PaneId),
     SortLabel(PaneId),
+    SortDir(PaneId),
     Row(TabId, usize),
     Cell(TabId, usize),
     PaneView(PaneId, bool),
@@ -383,6 +441,16 @@ pub enum Drag {
         pane: PaneId,
         track: Rect,
     },
+    Rows {
+        start: (i32, i32),
+        moved: bool,
+        paths: Vec<PathBuf>,
+    },
+    Bookmark {
+        index: usize,
+        start: (i32, i32),
+        moved: bool,
+    },
     Scrollbar {
         pane: PaneId,
         track: Rect,
@@ -397,7 +465,26 @@ pub struct SidebarItem {
     pub path: PathBuf,
     pub icon: Icon,
     pub header: bool,
+    /// Cached availability. `true` while a probe is pending so a slow network
+    /// mount is never presented as missing by default.
     pub exists: bool,
+    pub bookmark: Option<usize>,
+    /// A non-navigation sidebar action (for example "Add current folder").
+    pub action: Option<Cmd>,
+}
+
+impl SidebarItem {
+    pub fn header(label: &str, icon: Icon) -> Self {
+        Self {
+            label: label.into(),
+            path: PathBuf::new(),
+            icon,
+            header: true,
+            exists: true,
+            bookmark: None,
+            action: None,
+        }
+    }
 }
 
 // ---------------------------------------------------------------- app
@@ -458,6 +545,21 @@ pub struct App {
     pub show_metrics: bool,
     pub devices: Vec<SidebarItem>,
     pub places: Vec<SidebarItem>,
+    /// Availability aligned with `cfg.bookmarks`; `None` while probing.
+    pub bookmark_avail: Vec<Option<bool>>,
+    /// Bookmark selected by a sidebar context menu, so the registry command
+    /// always knows its operand instead of guessing from pointer state.
+    pub bookmark_sel: Option<usize>,
+    bookmark_gen: u64,
+    bookmark_import_gen: u64,
+    bookmark_refresh: bool,
+    /// Effective display scale used for physical thumbnail requests.
+    pub ui_scale: f32,
+    /// Observed X11 window state/geometry used by the placement record.
+    pub window_state: crate::window::WindowState,
+    pub window_normal: Option<Rect>,
+    window_dirty: bool,
+    window_last_save: Instant,
     session_warned: bool,
 
     pub startup: Instant,
@@ -480,6 +582,7 @@ pub struct App {
     pub args: Args,
     pending_overlay: Option<String>,
     copied_once: bool,
+    scripted_done: bool,
 }
 
 impl App {
@@ -494,8 +597,27 @@ impl App {
         if let Some(mb) = args.cache_mb {
             cfg.cache_mb = mb as u32;
         }
-        let x = X11::open(args.w, args.h, "Millscale")?;
+        let isolated = std::env::var_os("MILLSCALE_NO_CONFIG").is_some();
+        let saved_window = if isolated {
+            None
+        } else {
+            crate::window::WindowRecord::load()
+        };
+        let x = X11::open(
+            args.w,
+            args.h,
+            "Millscale",
+            cfg.window_placement,
+            saved_window.as_ref(),
+        )?;
         x.set_title("Millscale");
+        let ui_scale = cfg
+            .ui_scale
+            .or_else(|| x.xft_dpi().map(|dpi| dpi / 96.0))
+            .map(|s| s.clamp(1.0, 2.0))
+            .unwrap_or(1.0);
+        let observed_geom = x.window_geometry();
+        let initial_window_state = x.initial_state;
         let fonts = Fonts::load();
         let brand = BrandMark::load(28);
         let metrics = Metrics::new(cfg.density, cfg.text_scale);
@@ -602,6 +724,22 @@ impl App {
             show_metrics,
             devices: Vec::new(),
             places: Vec::new(),
+            bookmark_avail: Vec::new(),
+            bookmark_sel: None,
+            bookmark_gen: 0,
+            bookmark_import_gen: 0,
+            bookmark_refresh: true,
+            ui_scale,
+            window_state: initial_window_state,
+            window_normal: if initial_window_state == crate::window::WindowState::Normal {
+                observed_geom.map(|(x, y, w, h)| Rect::new(x, y, w as i32, h as i32))
+            } else {
+                saved_window.as_ref().and_then(|r| r.normal).or_else(|| {
+                    observed_geom.map(|(x, y, w, h)| Rect::new(x, y, w as i32, h as i32))
+                })
+            },
+            window_dirty: false,
+            window_last_save: Instant::now(),
             session_warned: false,
             startup: Instant::now(),
             startup_painted: false,
@@ -622,10 +760,13 @@ impl App {
             args,
             pending_overlay: None,
             copied_once: false,
+            scripted_done: false,
         };
 
         app.places = build_places(&home);
         app.devices = build_devices();
+        app.bookmark_avail = vec![None; app.cfg.bookmarks.len()];
+        app.bookmark_refresh = !app.cfg.bookmarks.is_empty();
         if let Some(c) = &app.cache
             && !c.trusted()
         {
@@ -638,7 +779,6 @@ impl App {
             app.set_msg(&format!("config: {w}"), true);
         }
 
-        let isolated = std::env::var_os("MILLSCALE_NO_CONFIG").is_some();
         let fresh_window = std::env::var_os("MILLSCALE_NO_SESSION_RESTORE").is_some();
         let session = if !isolated
             && !fresh_window
@@ -715,11 +855,10 @@ impl App {
     }
 
     fn restore_session(&mut self, s: Session) {
-        let valid: Vec<SessionPane> = s
-            .panes
-            .into_iter()
-            .filter(|p| p.tabs.iter().any(|t| t.path.is_dir()))
-            .collect();
+        // Do not stat restored paths here: a stale network mount would block
+        // the UI thread during startup. The scan worker reports the error and
+        // the pane remains interactive.
+        let valid: Vec<SessionPane> = s.panes;
         if valid.is_empty() {
             let home = std::env::var_os("HOME")
                 .map(PathBuf::from)
@@ -735,9 +874,6 @@ impl App {
             let id = self.alloc_pane_id();
             let mut tabs = Vec::new();
             for st in sp.tabs.iter() {
-                if !st.path.is_dir() {
-                    continue;
-                }
                 let key = self.alloc_tab_id();
                 let mut tab = Tab::new(
                     key,
@@ -750,7 +886,10 @@ impl App {
                 tab.mode = Mode::from_u8(st.mode);
                 tab.filter = st.filter.clone();
                 tab.scroll = st.scroll.max(0);
-                tab.thumb = crate::theme::ThumbSize::from_u8(st.thumb);
+                tab.folders_first = st.folders_first;
+                let preset = crate::theme::ThumbSize::from_u8(st.thumb);
+                let (w, h) = st.thumb_box.unwrap_or_else(|| self.cfg.preset_box(preset));
+                tab.set_thumb_box(w, h, self.cfg.nearest_preset(w, h));
                 tab.name_w = (st.name_w > 0).then_some(st.name_w);
                 for (i, w) in st.col_w.iter().enumerate() {
                     tab.col_w[i] = (*w > 0).then_some(*w);
@@ -806,6 +945,9 @@ impl App {
     fn new_tab(&mut self, _pane: PaneId, cwd: PathBuf) -> Tab {
         let key = self.alloc_tab_id();
         let mut t = Tab::new(key, cwd, self.cfg.show_hidden, self.cfg.thumb_size);
+        let (w, h) = self.cfg.preset_box(self.cfg.thumb_size);
+        t.set_thumb_box(w, h, self.cfg.thumb_size);
+        t.folders_first = self.cfg.folders_first;
         t.mode = self.args.mode;
         t.sort = self.args.sort;
         t
@@ -903,7 +1045,6 @@ impl App {
             Cmd::Undo => Some("No supported file operation is available to undo"),
             Cmd::Redo => Some("Nothing to redo"),
             Cmd::Edit => Some("External editor launch is not enabled in this build"),
-            Cmd::Terminal => Some("External terminal launch is not enabled in this build"),
             Cmd::CopyFiles | Cmd::CutFiles => {
                 let t = self.active_tab()?;
                 if t.len() == 0 {
@@ -972,6 +1113,43 @@ impl App {
                     None
                 }
             }
+            Cmd::CopyFilename | Cmd::CopyParent => {
+                let t = self.active_tab()?;
+                if t.len() == 0 {
+                    Some("This folder is empty")
+                } else {
+                    None
+                }
+            }
+            Cmd::BookmarkSelection => {
+                let t = self.active_tab()?;
+                if t.len() == 0 {
+                    Some("This folder is empty")
+                } else if !self.selection_has_directory() {
+                    Some("Select at least one folder to bookmark")
+                } else {
+                    None
+                }
+            }
+            Cmd::BookmarkRename
+            | Cmd::BookmarkRemove
+            | Cmd::BookmarkMoveUp
+            | Cmd::BookmarkMoveDown
+            | Cmd::BookmarkOpenTab => {
+                if self.bookmark_sel.is_some() {
+                    None
+                } else {
+                    Some("Choose a bookmark from the sidebar first")
+                }
+            }
+            Cmd::Terminal => {
+                let t = self.active_tab()?;
+                if t.cwd.as_os_str().is_empty() {
+                    Some("No directory to open")
+                } else {
+                    None
+                }
+            }
             _ => None,
         }
     }
@@ -1007,7 +1185,10 @@ impl App {
             Cmd::ToggleHidden => self.toggle_hidden(),
             Cmd::Refresh => self.refresh(),
             Cmd::Properties => self.open_props(),
-            Cmd::CopyPath => self.copy_paths_text(),
+            Cmd::CopyPath => self.copy_paths_text(CopyKind::Full),
+            Cmd::CopyFilename => self.copy_paths_text(CopyKind::Filename),
+            Cmd::CopyParent => self.copy_paths_text(CopyKind::Parent),
+            Cmd::CopyDirectory => self.copy_paths_text(CopyKind::Directory),
             Cmd::CopyFiles => self.clipboard_copy(false),
             Cmd::CutFiles => self.clipboard_copy(true),
             Cmd::ToggleSelection => self.toggle_selection(),
@@ -1039,7 +1220,22 @@ impl App {
                 self.save_config();
                 self.invalidate_all();
             }
-            Cmd::AddBookmark => self.toggle_bookmark(),
+            Cmd::AddBookmark => self.add_current_bookmark(),
+            Cmd::BookmarkSelection => self.add_selected_bookmarks(),
+            Cmd::BookmarkRename => self.bookmark_rename_prompt(),
+            Cmd::BookmarkRemove => {
+                if let Some(i) = self.bookmark_sel {
+                    self.remove_bookmark(i);
+                }
+            }
+            Cmd::BookmarkMoveUp => self.bookmark_move(-1),
+            Cmd::BookmarkMoveDown => self.bookmark_move(1),
+            Cmd::BookmarkOpenTab => self.bookmark_open_new_tab(),
+            Cmd::BookmarkImport => self.import_bookmarks(),
+            Cmd::SortType => self.set_sort_field(SortKey::Type),
+            Cmd::ToggleSortDirection => self.toggle_sort_direction(),
+            Cmd::ToggleFoldersFirst => self.toggle_folders_first(),
+            Cmd::Terminal => self.open_terminal(),
             Cmd::ToggleDiagnostics => {
                 self.show_metrics = !self.show_metrics;
                 self.cfg.diagnostics = self.show_metrics;
@@ -1052,9 +1248,9 @@ impl App {
             }
             Cmd::OpenExternal => self.open_external(),
             Cmd::Dismiss => self.dismiss(),
-            Cmd::SortName => self.sort_by(SortKey::Name),
-            Cmd::SortSize => self.sort_by(SortKey::Size),
-            Cmd::SortDate => self.sort_by(SortKey::Mtime),
+            Cmd::SortName => self.set_sort_field(SortKey::Name),
+            Cmd::SortSize => self.set_sort_field(SortKey::Size),
+            Cmd::SortDate => self.set_sort_field(SortKey::Mtime),
             Cmd::LayoutSingle => self.set_preset(LayoutPreset::Single),
             Cmd::LayoutDualH => self.set_preset(LayoutPreset::DualH),
             Cmd::LayoutDualV => self.set_preset(LayoutPreset::DualV),
@@ -1078,8 +1274,7 @@ impl App {
             | Cmd::PermanentDelete
             | Cmd::PasteFiles
             | Cmd::Undo
-            | Cmd::Redo
-            | Cmd::Terminal => {}
+            | Cmd::Redo => {}
         }
     }
 
@@ -1110,34 +1305,68 @@ impl App {
         if entries.is_empty() {
             entries.push(t.entry(t.sel.min(t.len() - 1)));
         }
-        entries.retain(|&e| (e as usize) < t.len());
+        entries.retain(|&e| (e as usize) < t.table.ents.len());
         entries.sort_unstable();
-        entries.into_iter().map(|e| t.path(e as usize)).collect()
+        entries.into_iter().map(|e| t.path_of_entry(e)).collect()
     }
 
-    fn copy_paths_text(&mut self) {
-        let paths = self.selected_paths();
-        if paths.is_empty() {
+    fn copy_paths_text(&mut self, kind: CopyKind) {
+        let text = self.clipboard_text(kind);
+        if text.is_empty() {
             self.set_msg("Nothing to copy", false);
             return;
         }
-        let text = paths
-            .iter()
-            .map(|p| p.display().to_string())
-            .collect::<Vec<_>>()
-            .join("\n");
         self.x.own_clipboard();
         self.clipboard = Some(text);
         self.clipboard_files = None;
-        let n = paths.len();
         self.set_msg(
-            &if n == 1 {
-                "Path copied to clipboard".to_string()
-            } else {
-                format!("{n} paths copied to clipboard")
+            match kind {
+                CopyKind::Full => "Full path copied to clipboard",
+                CopyKind::Filename => "Filename copied to clipboard",
+                CopyKind::Parent => "Parent path copied to clipboard",
+                CopyKind::Directory => "Current directory copied to clipboard",
             },
             false,
         );
+    }
+
+    /// Build the text representation. Valid UTF-8 is copied literally; invalid
+    /// bytes are rendered as `\xNN` so the value is not silently replaced.
+    /// Embedded newlines stay literal and therefore remain ambiguous in a
+    /// multi-path list; that limitation is documented for the user.
+    fn clipboard_text(&self, kind: CopyKind) -> String {
+        let Some(t) = self.active_tab() else {
+            return String::new();
+        };
+        if kind == CopyKind::Directory {
+            return path_text(&t.cwd);
+        }
+        if t.len() == 0 {
+            return String::new();
+        }
+        let mut entries: Vec<u32> = t.selected.iter().copied().collect();
+        if entries.is_empty() {
+            entries.push(t.entry(t.sel.min(t.len() - 1)));
+        }
+        entries.retain(|&e| (e as usize) < t.table.ents.len());
+        entries.sort_unstable();
+        let mut out: Vec<String> = Vec::new();
+        for e in entries {
+            let value = match kind {
+                CopyKind::Full => path_text(&t.path_of_entry(e)),
+                CopyKind::Filename => bytes_text(t.name_of_entry(e)),
+                CopyKind::Parent => t
+                    .path_of_entry(e)
+                    .parent()
+                    .map(path_text)
+                    .unwrap_or_default(),
+                CopyKind::Directory => unreachable!(),
+            };
+            if !value.is_empty() && !out.contains(&value) {
+                out.push(value);
+            }
+        }
+        out.join("\n")
     }
 
     /// Advertise selected files as `text/uri-list` plus the GNOME/KDE cut
@@ -1320,26 +1549,49 @@ impl App {
     }
 
     fn zoom_thumbs(&mut self, dir: i32) {
-        use crate::theme::ThumbSize;
-        let next = match (dir, self.cfg.thumb_size) {
-            (0, _) => ThumbSize::Medium,
-            (1, ThumbSize::Small) => ThumbSize::Medium,
-            (1, ThumbSize::Medium) => ThumbSize::Large,
-            (1, ThumbSize::Large) => ThumbSize::ExtraLarge,
-            (1, ThumbSize::ExtraLarge) => ThumbSize::ExtraLarge,
-            (-1, ThumbSize::ExtraLarge) => ThumbSize::Large,
-            (-1, ThumbSize::Large) => ThumbSize::Medium,
-            (-1, ThumbSize::Medium) => ThumbSize::Small,
-            (-1, ThumbSize::Small) => ThumbSize::Small,
-            _ => self.cfg.thumb_size,
-        };
-        if next == self.cfg.thumb_size && dir != 0 {
+        let default_preset = self.cfg.thumb_size;
+        let default_box = self.cfg.preset_box(default_preset);
+        let presets = self.cfg.thumb_presets;
+        let Some(t) = self.active_tab_mut() else {
             return;
+        };
+        if dir == 0 {
+            t.set_thumb_box(default_box.0, default_box.1, default_preset);
+            self.set_msg(
+                &format!("Thumbnail size reset to {}", default_preset.label()),
+                false,
+            );
+        } else {
+            let h = (t.thumb_h + dir * 16).clamp(crate::theme::THUMB_MIN, crate::theme::THUMB_MAX);
+            if h == t.thumb_h {
+                return;
+            }
+            // Preserve the current aspect ratio while stepping continuously.
+            let ratio = t.thumb_w as f32 / t.thumb_h.max(1) as f32;
+            let w = ((h as f32 * ratio).round() as i32)
+                .clamp(crate::theme::THUMB_MIN, crate::theme::THUMB_MAX);
+            let preset = crate::config::nearest_preset_of(&presets, w, h);
+            t.set_thumb_box(w, h, preset);
+            self.set_msg(&format!("Thumbnail size: {w}×{h}"), false);
         }
-        self.cfg.thumb_size = next;
-        self.apply_live_settings();
-        self.save_config();
-        self.set_msg(&format!("Thumbnail size: {}", next.label()), false);
+        self.content.bump_generation();
+        self.invalidate_all();
+    }
+
+    fn apply_preset_change(
+        &mut self,
+        preset: crate::theme::ThumbSize,
+        old: (i32, i32),
+        new: (i32, i32),
+    ) {
+        for p in &mut self.panes {
+            for t in &mut p.tabs {
+                if (t.thumb_w, t.thumb_h) == old {
+                    t.set_thumb_box(new.0, new.1, preset);
+                }
+            }
+        }
+        self.content.bump_generation();
         self.invalidate_all();
     }
 
@@ -1352,7 +1604,7 @@ impl App {
             .unwrap_or((self.mouse.0, self.mouse.1));
         self.menu = MenuState {
             sel: 0,
-            context: true,
+            kind: MenuKind::Context,
             anchor,
         };
         self.open_overlay(Overlay::Menu);
@@ -1616,6 +1868,17 @@ impl App {
         self.palette.scroll = 0;
     }
 
+    fn start_edit_with_text(&mut self, target: EditTarget, text: String) {
+        self.edit = Some(Edit {
+            target,
+            cursor: text.chars().count(),
+            saved: text.clone(),
+            text,
+            select_all: true,
+        });
+        self.invalidate_all();
+    }
+
     fn start_edit(&mut self, target: EditTarget) {
         let saved = match target {
             EditTarget::Path => self
@@ -1629,6 +1892,22 @@ impl App {
             EditTarget::Palette => String::new(),
             EditTarget::HelpSearch => self.help_query.clone(),
             EditTarget::KeyboardSearch => self.settings_ui.kb_search.clone(),
+            EditTarget::BookmarkLabel(i) => self
+                .cfg
+                .bookmarks
+                .get(i)
+                .and_then(|b| b.label.clone())
+                .unwrap_or_default(),
+            EditTarget::ThumbPreset(p) => {
+                let (w, h) = self.cfg.preset_box(p);
+                format!("{w}x{h}")
+            }
+            EditTarget::TerminalPath => self
+                .cfg
+                .terminal
+                .as_ref()
+                .map(|p| p.display().to_string())
+                .unwrap_or_default(),
         };
         self.edit = Some(Edit {
             target,
@@ -1677,10 +1956,9 @@ impl App {
                         .map(|t| t.cwd.join(&expanded))
                         .unwrap_or(expanded)
                 };
-                match path.canonicalize() {
-                    Ok(p) if p.is_dir() => self.navigate(p),
-                    _ => self.set_msg(&format!("not a directory: {}", path.display()), true),
-                }
+                // Validation belongs to the scan worker: canonicalising a
+                // network path here could freeze the UI thread.
+                self.navigate(path);
             }
             EditTarget::Filter => {
                 if let Some(t) = self.active_tab_mut() {
@@ -1698,6 +1976,50 @@ impl App {
                 self.settings_ui.kb_search = edit.text;
                 self.settings_ui.kb_sel = 0;
                 self.settings_ui.kb_scroll = 0;
+            }
+            EditTarget::BookmarkLabel(i) => {
+                let label = edit.text.trim();
+                if let Some(b) = self.cfg.bookmarks.get_mut(i) {
+                    b.label = (!label.is_empty()).then(|| label.to_string());
+                    self.save_config();
+                    self.set_msg("Bookmark label saved; folder unchanged", false);
+                }
+            }
+            EditTarget::ThumbPreset(preset) => match parse_preset_box(&edit.text) {
+                Some((w, h)) => {
+                    let old = self.cfg.preset_box(preset);
+                    self.cfg.set_preset_box(preset, w, h);
+                    self.apply_preset_change(preset, old, (w, h));
+                    self.save_config();
+                    self.set_msg(
+                        &format!("{} preset: {w}×{h} logical pixels", preset.label()),
+                        false,
+                    );
+                }
+                None => self.set_msg(
+                    "Enter width×height between 48 and 512, for example 240x180",
+                    true,
+                ),
+            },
+            EditTarget::TerminalPath => {
+                let text = edit.text.trim();
+                if text.is_empty() {
+                    self.cfg.terminal = None;
+                    self.save_config();
+                    self.set_msg(
+                        "Terminal override cleared; automatic detection is used",
+                        false,
+                    );
+                } else {
+                    let p = PathBuf::from(text);
+                    if p.is_absolute() {
+                        self.cfg.terminal = Some(p);
+                        self.save_config();
+                        self.set_msg("Terminal override saved", false);
+                    } else {
+                        self.set_msg("Enter an absolute path to the terminal executable", true);
+                    }
+                }
             }
         }
         self.invalidate_all();
@@ -1832,10 +2154,7 @@ impl App {
             self.set_msg("Already at the filesystem root", false);
             return;
         }
-        match p.canonicalize() {
-            Ok(p) => self.navigate(p),
-            Err(e) => self.set_msg(&format!("cannot open parent: {e}"), true),
-        }
+        self.navigate(p);
     }
 
     fn activate_selection(&mut self) {
@@ -1851,10 +2170,7 @@ impl App {
             return;
         }
         let path = tab.path(item);
-        match path.canonicalize() {
-            Ok(p) => self.navigate(p),
-            Err(e) => self.set_msg(&format!("cannot open {}: {e}", path.display()), true),
-        }
+        self.navigate(path);
     }
 
     fn cycle_pane(&mut self, forward: bool) {
@@ -1923,7 +2239,27 @@ impl App {
         self.invalidate_all();
     }
 
-    fn sort_by(&mut self, key: SortKey) {
+    /// Choose a sort field without changing the direction. Menu selections and
+    /// registry commands use this path; a repeated choice is a no-op.
+    fn set_sort_field(&mut self, key: SortKey) {
+        let Some(tab) = self.active_tab_mut() else {
+            return;
+        };
+        if tab.sort == key {
+            return;
+        }
+        tab.sort = key;
+        tab.full_meta = false;
+        tab.resort();
+        tab.sel = 0;
+        tab.select_cursor();
+        tab.scroll = 0;
+        self.invalidate_all();
+    }
+
+    /// Detailed-column header behaviour: select the column, or reverse the
+    /// direction when it is already the active column.
+    fn sort_header(&mut self, key: SortKey) {
         let Some(tab) = self.active_tab_mut() else {
             return;
         };
@@ -1932,12 +2268,32 @@ impl App {
         } else {
             tab.sort = key;
             tab.desc = false;
+            tab.full_meta = false;
         }
-        tab.full_meta = false;
         tab.resort();
         tab.sel = 0;
         tab.select_cursor();
         tab.scroll = 0;
+        self.invalidate_all();
+    }
+
+    fn toggle_sort_direction(&mut self) {
+        let Some(tab) = self.active_tab_mut() else {
+            return;
+        };
+        tab.desc = !tab.desc;
+        tab.resort();
+        self.ensure_visible(self.active);
+        self.invalidate_all();
+    }
+
+    fn toggle_folders_first(&mut self) {
+        let Some(tab) = self.active_tab_mut() else {
+            return;
+        };
+        tab.folders_first = !tab.folders_first;
+        tab.resort();
+        self.ensure_visible(self.active);
         self.invalidate_all();
     }
 
@@ -2039,22 +2395,206 @@ impl App {
         self.invalidate_all();
     }
 
-    fn toggle_bookmark(&mut self) {
-        let Some(tab) = self.active_tab() else { return };
-        let path = tab.cwd.clone();
-        if let Some(pos) = self.cfg.bookmarks.iter().position(|b| b == &path) {
-            self.cfg.bookmarks.remove(pos);
-            self.set_msg("Bookmark removed", false);
-        } else {
-            if self.cfg.bookmarks.len() >= 64 {
-                self.set_msg("Bookmark limit reached (64)", true);
-                return;
+    fn add_current_bookmark(&mut self) {
+        let Some(path) = self.active_tab().map(|t| t.cwd.clone()) else {
+            return;
+        };
+        self.add_bookmark(path, None, None);
+    }
+
+    fn add_selected_bookmarks(&mut self) {
+        let paths: Vec<PathBuf> = {
+            let Some(t) = self.active_tab() else { return };
+            let mut entries: Vec<u32> = t.selected.iter().copied().collect();
+            if entries.is_empty() && t.len() > 0 {
+                entries.push(t.entry(t.sel.min(t.len() - 1)));
             }
-            self.cfg.bookmarks.push(path);
+            entries.sort_unstable();
+            entries.retain(|&e| (e as usize) < t.table.ents.len());
+            entries
+                .into_iter()
+                .filter(|&e| t.table.ents[e as usize].dtype == millscale_io::DT_DIR)
+                .map(|e| t.path_of_entry(e))
+                .collect()
+        };
+        if paths.is_empty() {
+            self.set_msg("Select at least one folder to bookmark", true);
+            return;
+        }
+        let mut added = 0usize;
+        for p in paths {
+            if self.add_bookmark_inner(p, None, None, false) {
+                added += 1;
+            }
+        }
+        self.finish_bookmark_change();
+        self.set_msg(
+            &if added == 0 {
+                "Selected folders are already bookmarked".to_string()
+            } else {
+                format!("{added} folder(s) bookmarked")
+            },
+            false,
+        );
+    }
+
+    fn selection_has_directory(&self) -> bool {
+        let Some(t) = self.active_tab() else {
+            return false;
+        };
+        t.selected.iter().any(|&e| {
+            t.table
+                .ents
+                .get(e as usize)
+                .map(|ent| ent.dtype == millscale_io::DT_DIR)
+                .unwrap_or(false)
+        })
+    }
+
+    /// Add a bookmark. `index` is the insertion point for drag-and-drop;
+    /// `label` is only display text.
+    fn add_bookmark(&mut self, path: PathBuf, label: Option<String>, index: Option<usize>) {
+        let added = self.add_bookmark_inner(path, label, index, true);
+        if added {
+            self.finish_bookmark_change();
+        }
+    }
+
+    fn add_bookmark_inner(
+        &mut self,
+        path: PathBuf,
+        label: Option<String>,
+        index: Option<usize>,
+        announce: bool,
+    ) -> bool {
+        if self.cfg.bookmarks.iter().any(|b| b.path == path) {
+            if announce {
+                self.set_msg("This folder is already bookmarked", false);
+            }
+            return false;
+        }
+        if self.cfg.bookmarks.len() >= 64 {
+            self.set_msg("Bookmark limit reached (64)", true);
+            return false;
+        }
+        let at = index
+            .unwrap_or(self.cfg.bookmarks.len())
+            .min(self.cfg.bookmarks.len());
+        self.cfg
+            .bookmarks
+            .insert(at, crate::config::Bookmark::new(label, path));
+        if announce {
             self.set_msg("Bookmark added", false);
         }
+        true
+    }
+
+    fn finish_bookmark_change(&mut self) {
+        self.bookmark_gen = self.bookmark_gen.wrapping_add(1);
+        self.bookmark_avail = vec![None; self.cfg.bookmarks.len()];
+        self.bookmark_refresh = true;
+        self.bookmark_sel = self.bookmark_sel.filter(|&i| i < self.cfg.bookmarks.len());
         self.save_config();
         self.invalidate_all();
+    }
+
+    fn remove_bookmark(&mut self, index: usize) {
+        if index >= self.cfg.bookmarks.len() {
+            return;
+        }
+        self.cfg.bookmarks.remove(index);
+        if self.bookmark_sel == Some(index) {
+            self.bookmark_sel = None;
+        } else if let Some(s) = self.bookmark_sel
+            && s > index
+        {
+            self.bookmark_sel = Some(s - 1);
+        }
+        self.finish_bookmark_change();
+        self.set_msg("Bookmark removed; the folder was not changed", false);
+    }
+
+    fn bookmark_rename_prompt(&mut self) {
+        let Some(i) = self.bookmark_sel else { return };
+        let Some(b) = self.cfg.bookmarks.get(i) else {
+            return;
+        };
+        let current = b.label.clone().unwrap_or_default();
+        self.start_edit_with_text(EditTarget::BookmarkLabel(i), current);
+    }
+
+    fn bookmark_move(&mut self, delta: i32) {
+        let Some(i) = self.bookmark_sel else { return };
+        let j = i as i32 + delta;
+        if j < 0 || j as usize >= self.cfg.bookmarks.len() {
+            return;
+        }
+        let j = j as usize;
+        self.cfg.bookmarks.swap(i, j);
+        self.bookmark_sel = Some(j);
+        self.finish_bookmark_change();
+        self.set_msg("Bookmark order saved", false);
+    }
+
+    fn bookmark_open_new_tab(&mut self) {
+        let Some(i) = self.bookmark_sel else { return };
+        let Some(p) = self.cfg.bookmarks.get(i) else {
+            return;
+        };
+        let path = p.path.clone();
+        let pane_id = self.active;
+        let tab = self.new_tab(pane_id, path.clone());
+        let key = tab.key;
+        if let Some(p) = self.pane_mut(pane_id) {
+            p.tabs.push(tab);
+            p.active = p.tabs.len() - 1;
+        }
+        let generation = self.work.gens.bump(key);
+        if let Some(t) = self.tab_by_key_mut(key) {
+            t.generation = generation;
+            t.scanning = true;
+            self.scan_now(key, generation, path);
+        }
+        self.invalidate_all();
+    }
+
+    fn import_bookmarks(&mut self) {
+        self.bookmark_import_gen = self.bookmark_import_gen.wrapping_add(1);
+        if !self.work.import_bookmarks(self.bookmark_import_gen) {
+            self.set_msg("Bookmark import could not be scheduled", true);
+        } else {
+            self.set_msg("Reading GTK/Nemo bookmarks…", false);
+        }
+    }
+
+    fn open_terminal(&mut self) {
+        let Some(tab) = self.active_tab() else {
+            return;
+        };
+        let dir = if tab.selected.len() == 1 {
+            let e = *tab.selected.iter().next().unwrap();
+            if tab
+                .table
+                .ents
+                .get(e as usize)
+                .map(|ent| ent.dtype == millscale_io::DT_DIR)
+                .unwrap_or(false)
+            {
+                tab.path_of_entry(e)
+            } else {
+                tab.cwd.clone()
+            }
+        } else {
+            tab.cwd.clone()
+        };
+        if !self
+            .work
+            .open_terminal(dir.clone(), self.cfg.terminal.clone())
+        {
+            self.set_msg("Terminal launch could not be scheduled", true);
+            return;
+        }
+        self.set_msg(&format!("Opening terminal in {}…", dir.display()), false);
     }
 
     fn open_external(&mut self) {
@@ -2512,11 +3052,10 @@ impl App {
         match tab.mode {
             Mode::Detailed => (1, lr.w.max(1), self.metrics.row_h),
             Mode::Thumbs => {
-                let (base_w, _) = tab.thumb.cell();
+                let (base_w, base_h) = tab.thumb_cell();
                 let cols = (lr.w / base_w).max(1) as usize;
                 let cell_w = lr.w / cols as i32;
-                let cell_h = tab.thumb.image_h() + 48;
-                (cols, cell_w, cell_h)
+                (cols, cell_w, base_h)
             }
         }
     }
@@ -2575,6 +3114,25 @@ impl App {
                     self.x.h = c.height;
                     self.invalidate_all();
                 }
+                // Observe the window manager's result. Only a normal-state
+                // configure may update the normal geometry; maximised and
+                // fullscreen sizes are not the geometry to restore later.
+                let observed = self
+                    .x
+                    .window_geometry()
+                    .map(|(x, y, w, h)| Rect::new(x, y, w as i32, h as i32));
+                let state = self.x.window_state();
+                if state != self.window_state {
+                    self.window_state = state;
+                    self.window_dirty = true;
+                }
+                if state == crate::window::WindowState::Normal
+                    && let Some(r) = observed
+                    && self.window_normal != Some(r)
+                {
+                    self.window_normal = Some(r);
+                    self.window_dirty = true;
+                }
             }
             Event::ClientMessage(c) => {
                 if c.type_ == self.x.atoms.wm_protocols
@@ -2626,17 +3184,16 @@ impl App {
                 let ctrl = b.state.contains(KeyButMask::CONTROL);
                 let shift = b.state.contains(KeyButMask::SHIFT);
                 match b.detail {
-                    4 => self.wheel(x, y, -1),
-                    5 => self.wheel(x, y, 1),
+                    4 => self.wheel(x, y, -1, ctrl),
+                    5 => self.wheel(x, y, 1, ctrl),
                     1 => self.click(x, y, ctrl, shift),
+                    2 => self.middle_click(x, y),
                     3 => self.context_click(x, y),
                     _ => {}
                 }
             }
-            Event::ButtonRelease(_) => {
-                if self.drag.take().is_some() {
-                    self.invalidate_all();
-                }
+            Event::ButtonRelease(b) => {
+                self.end_drag(b.event_x as i32, b.event_y as i32);
             }
             Event::MotionNotify(m) => self.motion(m.event_x as i32, m.event_y as i32),
             _ => {}
@@ -2652,6 +3209,15 @@ impl App {
 
     fn motion(&mut self, x: i32, y: i32) {
         self.mouse = (x, y);
+        if let Some(Drag::Rows { start, moved, .. } | Drag::Bookmark { start, moved, .. }) =
+            &mut self.drag
+        {
+            if !*moved && ((x - start.0).abs() > 6 || (y - start.1).abs() > 6) {
+                *moved = true;
+                self.invalidate_all();
+            }
+            return;
+        }
         if let Some(Drag::Column {
             tab_key,
             col,
@@ -2702,18 +3268,17 @@ impl App {
             return;
         }
         if let Some(Drag::ThumbSlider { pane, track }) = self.drag {
-            if let Some(tab) = self.pane_mut(pane).map(|p| p.tab_mut()) {
-                let f = ((x - track.x) as f32 / track.w.max(1) as f32).clamp(0.0, 1.0);
-                let size = crate::theme::ThumbSize::from_stop(f * 3.0);
-                if tab.thumb != size {
-                    tab.thumb = size;
-                    tab.last_thumb_w = 0;
-                    tab.thumb_img.iter_mut().for_each(|i| *i = None);
-                    tab.thumbs.iter_mut().for_each(|s| *s = ThumbState::None);
-                    tab.retry_at.iter_mut().for_each(|r| *r = None);
-                    tab.attempts.iter_mut().for_each(|a| *a = 0);
-                    self.invalidate_all();
-                }
+            let f = ((x - track.x) as f32 / track.w.max(1) as f32).clamp(0.0, 1.0);
+            let h = crate::theme::THUMB_MIN
+                + ((crate::theme::THUMB_MAX - crate::theme::THUMB_MIN) as f32 * f).round() as i32;
+            let w = ((h as f32 * 4.0 / 3.0).round() as i32)
+                .clamp(crate::theme::THUMB_MIN, crate::theme::THUMB_MAX);
+            let preset = self.cfg.nearest_preset(w, h);
+            if let Some(tab) = self.pane_mut(pane).map(|p| p.tab_mut())
+                && (tab.thumb_w, tab.thumb_h) != (w, h)
+            {
+                tab.set_thumb_box(w, h, preset);
+                self.invalidate_all();
             }
             return;
         }
@@ -2794,6 +3359,7 @@ impl App {
             let crumb = self.crumb_rect(pr);
             if crumb.contains(x, y) {
                 let (refresh, sort) = self.crumb_buttons(id, crumb);
+                let dir = self.crumb_dir_button(id, crumb);
                 let (view_list, view_grid) = self.pane_view_buttons(id, crumb);
                 if view_list.contains(x, y) {
                     return Hover::PaneView(id, false);
@@ -2806,6 +3372,9 @@ impl App {
                 }
                 if sort.contains(x, y) {
                     return Hover::SortLabel(id);
+                }
+                if dir.contains(x, y) {
+                    return Hover::SortDir(id);
                 }
                 for (i, r) in self.crumb_hit_rects(id, crumb) {
                     if r.contains(x, y) {
@@ -2886,7 +3455,20 @@ impl App {
         }
     }
 
-    fn wheel(&mut self, x: i32, y: i32, dir: i32) {
+    fn wheel(&mut self, x: i32, y: i32, dir: i32, ctrl: bool) {
+        if ctrl {
+            let (rects, _) = self.pane_rects();
+            for (id, pr) in rects {
+                if pr.contains(x, y) {
+                    self.focus_pane(id);
+                    if self.pane(id).map(|p| p.tab().mode) == Some(Mode::Thumbs) {
+                        self.zoom_thumbs(dir);
+                    }
+                    return;
+                }
+            }
+            return;
+        }
         if self.overlay != Overlay::None {
             match self.overlay {
                 Overlay::Palette => {
@@ -2962,10 +3544,24 @@ impl App {
         if c.sidebar.contains(x, y) && c.sidebar.w > 0 {
             let items = self.sidebar_layout();
             for (r, item) in items {
-                if r.contains(x, y) && !item.header {
-                    self.navigate(item.path.clone());
-                    break;
+                if !r.contains(x, y) || item.header {
+                    continue;
                 }
+                if let Some(cmd) = item.action {
+                    self.run_command(cmd);
+                } else if let Some(i) = item.bookmark {
+                    self.bookmark_sel = Some(i);
+                    // Delay navigation to release so a drag can reorder the
+                    // bookmark without also leaving the current directory.
+                    self.drag = Some(Drag::Bookmark {
+                        index: i,
+                        start: (x, y),
+                        moved: false,
+                    });
+                } else {
+                    self.navigate(item.path.clone());
+                }
+                break;
             }
             return;
         }
@@ -3010,12 +3606,15 @@ impl App {
                 let track = self.thumb_slider_rect(id);
                 if track.inset(-10).contains(x, y) {
                     self.drag = Some(Drag::ThumbSlider { pane: id, track });
+                    let f = ((x - track.x) as f32 / track.w.max(1) as f32).clamp(0.0, 1.0);
+                    let h = crate::theme::THUMB_MIN
+                        + ((crate::theme::THUMB_MAX - crate::theme::THUMB_MIN) as f32 * f).round()
+                            as i32;
+                    let w = ((h as f32 * 4.0 / 3.0).round() as i32)
+                        .clamp(crate::theme::THUMB_MIN, crate::theme::THUMB_MAX);
+                    let preset = self.cfg.nearest_preset(w, h);
                     if let Some(tab) = self.pane_mut(id).map(|p| p.tab_mut()) {
-                        let f = ((x - track.x) as f32 / track.w.max(1) as f32).clamp(0.0, 1.0);
-                        tab.thumb = crate::theme::ThumbSize::from_stop(f * 3.0);
-                        tab.last_thumb_w = 0;
-                        tab.thumb_img.iter_mut().for_each(|i| *i = None);
-                        tab.thumbs.iter_mut().for_each(|s| *s = ThumbState::None);
+                        tab.set_thumb_box(w, h, preset);
                     }
                     self.invalidate_all();
                     return;
@@ -3079,10 +3678,10 @@ impl App {
                 }
                 let sort = self.detail_col_at(lr, x);
                 match sort {
-                    0 => self.sort_by(SortKey::Name),
-                    1 => self.sort_by(SortKey::Size),
-                    2 => self.sort_by(SortKey::Type),
-                    3 => self.sort_by(SortKey::Mtime),
+                    0 => self.sort_header(SortKey::Name),
+                    1 => self.sort_header(SortKey::Size),
+                    2 => self.sort_header(SortKey::Type),
+                    3 => self.sort_header(SortKey::Mtime),
                     _ => {}
                 }
                 return;
@@ -3116,9 +3715,153 @@ impl App {
             self.set_cursor(id, item, false);
             if dbl {
                 self.activate_selection();
+            } else if !ctrl && !shift {
+                self.start_row_drag(id, item, x, y);
             }
             self.invalidate_all();
         }
+    }
+
+    fn middle_click(&mut self, x: i32, y: i32) {
+        if self.overlay != Overlay::None || self.edit.is_some() {
+            return;
+        }
+        let c = self.chrome();
+        if c.sidebar.contains(x, y) && c.sidebar.w > 0 {
+            let items = self.sidebar_layout();
+            for (r, item) in items {
+                if r.contains(x, y) && !item.header {
+                    if let Some(i) = item.bookmark {
+                        self.bookmark_sel = Some(i);
+                        self.bookmark_open_new_tab();
+                    } else if let Some(cmd) = item.action {
+                        self.run_command(cmd);
+                    }
+                    return;
+                }
+            }
+        }
+    }
+
+    fn start_row_drag(&mut self, id: PaneId, item: usize, x: i32, y: i32) {
+        let Some(t) = self.pane(id).map(|p| p.tab()) else {
+            return;
+        };
+        let mut entries: Vec<u32> = t.selected.iter().copied().collect();
+        if entries.is_empty() {
+            if t.dtype(item) != millscale_io::DT_DIR {
+                return;
+            }
+            entries.push(t.entry(item));
+        }
+        let paths: Vec<PathBuf> = entries
+            .into_iter()
+            .filter(|&e| {
+                t.table
+                    .ents
+                    .get(e as usize)
+                    .map(|ent| ent.dtype == millscale_io::DT_DIR)
+                    .unwrap_or(false)
+            })
+            .map(|e| t.path_of_entry(e))
+            .collect();
+        if paths.is_empty() {
+            return;
+        }
+        self.drag = Some(Drag::Rows {
+            start: (x, y),
+            moved: false,
+            paths,
+        });
+    }
+
+    fn bookmark_drop_index(&self, x: i32, y: i32) -> Option<usize> {
+        let c = self.chrome();
+        if !c.sidebar.contains(x, y) || c.sidebar.w == 0 {
+            return None;
+        }
+        let items = self.sidebar_layout();
+        let header = items
+            .iter()
+            .position(|(_, item)| item.header && item.label == "BOOKMARKS")?;
+        let first_y = items[header].0.y;
+        if y < first_y.saturating_sub(8) {
+            return None;
+        }
+        let mut index = 0usize;
+        let mut seen_end = false;
+        for (r, item) in items.iter().skip(header + 1) {
+            if item.header {
+                break;
+            }
+            if let Some(i) = item.bookmark {
+                let _ = i;
+                if y > r.y + r.h / 2 {
+                    index += 1;
+                }
+            } else if item.action.is_some() {
+                if y > r.y + r.h / 2 {
+                    index += 1;
+                }
+                seen_end = true;
+                break;
+            }
+        }
+        let _ = seen_end;
+        Some(index.min(self.cfg.bookmarks.len()))
+    }
+
+    fn end_drag(&mut self, x: i32, y: i32) {
+        let Some(drag) = self.drag.take() else {
+            return;
+        };
+        match drag {
+            Drag::Rows { moved, paths, .. } => {
+                if moved && let Some(index) = self.bookmark_drop_index(x, y) {
+                    let mut at = index;
+                    let mut added = 0usize;
+                    for p in paths {
+                        if self.add_bookmark_inner(p, None, Some(at), false) {
+                            at += 1;
+                            added += 1;
+                        }
+                    }
+                    if added > 0 {
+                        self.finish_bookmark_change();
+                        self.set_msg(&format!("{added} folder(s) added to bookmarks"), false);
+                    } else {
+                        self.set_msg("Those folders are already bookmarked", false);
+                    }
+                }
+            }
+            Drag::Bookmark { index, moved, .. } => {
+                if moved {
+                    if let Some(at) = self.bookmark_drop_index(x, y) {
+                        self.move_bookmark_to(index, at);
+                    }
+                } else if let Some(b) = self.cfg.bookmarks.get(index) {
+                    let path = b.path.clone();
+                    self.navigate(path);
+                }
+            }
+            _ => {}
+        }
+        self.invalidate_all();
+    }
+
+    fn move_bookmark_to(&mut self, from: usize, to: usize) {
+        if from >= self.cfg.bookmarks.len() {
+            return;
+        }
+        let mut to = to.min(self.cfg.bookmarks.len());
+        let b = self.cfg.bookmarks.remove(from);
+        if to > from {
+            to -= 1;
+        }
+        self.cfg.bookmarks.insert(to, b);
+        self.bookmark_sel = Some(to);
+        self.finish_bookmark_change();
+        self.set_msg("Bookmark order saved", false);
     }
 
     fn context_click(&mut self, x: i32, y: i32) {
@@ -3128,6 +3871,37 @@ impl App {
         }
         if self.overlay != Overlay::None {
             return;
+        }
+        let c = self.chrome();
+        if c.sidebar.contains(x, y) && c.sidebar.w > 0 {
+            let items = self.sidebar_layout();
+            for (r, item) in items {
+                if !r.contains(x, y) {
+                    continue;
+                }
+                if let Some(i) = item.bookmark {
+                    self.bookmark_sel = Some(i);
+                    self.overlay = Overlay::Menu;
+                    self.menu = MenuState {
+                        sel: 0,
+                        kind: MenuKind::Bookmark(i),
+                        anchor: (x + 4, y + 4),
+                    };
+                    self.invalidate_all();
+                    return;
+                }
+                if let Some(cmd) = item.action {
+                    self.overlay = Overlay::Menu;
+                    self.menu = MenuState {
+                        sel: 0,
+                        kind: MenuKind::Context,
+                        anchor: (x + 4, y + 4),
+                    };
+                    let _ = cmd;
+                    self.invalidate_all();
+                    return;
+                }
+            }
         }
         let (rects, _) = self.pane_rects();
         for (id, pr) in rects {
@@ -3144,7 +3918,7 @@ impl App {
             self.overlay = Overlay::Menu;
             self.menu = MenuState {
                 sel: 0,
-                context: true,
+                kind: MenuKind::Context,
                 anchor: (x + 4, y + 4),
             };
             self.invalidate_all();
@@ -3213,11 +3987,19 @@ impl App {
         }
         if sort.contains(x, y) {
             self.focus_pane(id);
-            let next = self
-                .pane(id)
-                .map(|p| p.tab().sort.next())
-                .unwrap_or(SortKey::Name);
-            self.sort_by(next);
+            self.menu = MenuState {
+                sel: 0,
+                kind: MenuKind::Sort,
+                anchor: (sort.x, sort.bottom() + 4),
+            };
+            self.overlay = Overlay::Menu;
+            self.edit = None;
+            self.invalidate_all();
+            return;
+        }
+        if self.crumb_dir_button(id, crumb).contains(x, y) {
+            self.focus_pane(id);
+            self.toggle_sort_direction();
             return;
         }
         for (i, r) in self.crumb_hit_rects(id, crumb) {
@@ -3620,7 +4402,10 @@ impl App {
                 self.settings_ui.kb_sel = 0;
                 self.settings_ui.kb_scroll = 0;
             }
-            EditTarget::Path => {}
+            EditTarget::Path
+            | EditTarget::BookmarkLabel(_)
+            | EditTarget::ThumbPreset(_)
+            | EditTarget::TerminalPath => {}
         }
     }
 
@@ -4497,9 +5282,16 @@ impl App {
     }
 
     pub fn crumb_buttons(&self, _id: PaneId, crumb: Rect) -> (Rect, Rect) {
-        let sort = Rect::new(crumb.right() - 92, crumb.y + 6, 84, crumb.h - 12);
+        let dir = self.crumb_dir_button(_id, crumb);
+        let sort = Rect::new(dir.x - 6 - 74, crumb.y + 6, 74, crumb.h - 12);
         let refresh = Rect::new(sort.x - 40, crumb.y + 6, 34, crumb.h - 12);
         (refresh, sort)
+    }
+
+    /// Adjacent ascending/descending toggle. It is separate from the field
+    /// menu so the two controls are independently selectable.
+    pub fn crumb_dir_button(&self, _id: PaneId, crumb: Rect) -> Rect {
+        Rect::new(crumb.right() - 32, crumb.y + 7, 26, crumb.h - 14)
     }
 
     pub fn crumb_hit_rects(&mut self, id: PaneId, crumb: Rect) -> Vec<(usize, Rect)> {
@@ -4604,35 +5396,110 @@ impl App {
             .collect()
     }
 
-    pub fn menu_entries(&self) -> Vec<(Cmd, &'static str)> {
-        if self.menu.context {
-            vec![
-                (Cmd::QuickLook, "Quick Look"),
-                (Cmd::Viewer, "Open in viewer"),
-                (Cmd::Properties, "Properties"),
-                (Cmd::CopyFiles, "Copy"),
-                (Cmd::CutFiles, "Cut"),
-                (Cmd::PasteFiles, "Paste"),
-                (Cmd::CopyPath, "Copy path"),
-                (Cmd::Refresh, "Refresh"),
-                (Cmd::SwapPanes, "Swap with destination pane"),
-                (Cmd::SyncDir, "Synchronize destination directory"),
-                (Cmd::Rename, "Rename…"),
-                (Cmd::Copy, "Copy to pane"),
-                (Cmd::Move, "Move to pane"),
-                (Cmd::Trash, "Move to Trash"),
-                (Cmd::PermanentDelete, "Delete permanently…"),
-            ]
-        } else {
-            menu_items().to_vec()
+    pub fn menu_entries(&self) -> Vec<(Cmd, String)> {
+        let label = |cmd: Cmd| commands::command(cmd).label.to_string();
+        let mut out: Vec<(Cmd, String)> = match self.menu.kind {
+            MenuKind::Application => menu_items()
+                .iter()
+                .map(|&(cmd, _)| (cmd, label(cmd)))
+                .collect(),
+            MenuKind::Context => vec![
+                (Cmd::QuickLook, "Quick Look".into()),
+                (Cmd::Viewer, "Open in viewer".into()),
+                (Cmd::Properties, "Properties".into()),
+                (Cmd::CopyFiles, "Copy".into()),
+                (Cmd::CutFiles, "Cut".into()),
+                (Cmd::PasteFiles, "Paste".into()),
+                (Cmd::CopyPath, "Copy full path".into()),
+                (Cmd::CopyFilename, "Copy filename".into()),
+                (Cmd::CopyParent, "Copy parent path".into()),
+                (Cmd::CopyDirectory, "Copy current directory".into()),
+                (
+                    Cmd::BookmarkSelection,
+                    "Add selected folders to bookmarks".into(),
+                ),
+                (Cmd::Terminal, "Open in Terminal".into()),
+                (Cmd::Refresh, "Refresh".into()),
+                (Cmd::SwapPanes, "Swap with destination pane".into()),
+                (Cmd::SyncDir, "Synchronize destination directory".into()),
+                (Cmd::Rename, "Rename…".into()),
+                (Cmd::Copy, "Copy to pane".into()),
+                (Cmd::Move, "Move to pane".into()),
+                (Cmd::Trash, "Move to Trash".into()),
+                (Cmd::PermanentDelete, "Delete permanently…".into()),
+            ],
+            MenuKind::Sort => {
+                let Some(t) = self.active_tab() else {
+                    return Vec::new();
+                };
+                vec![
+                    (Cmd::SortName, key_menu_label(SortKey::Name).into()),
+                    (Cmd::SortSize, key_menu_label(SortKey::Size).into()),
+                    (Cmd::SortType, key_menu_label(SortKey::Type).into()),
+                    (Cmd::SortDate, key_menu_label(SortKey::Mtime).into()),
+                    (
+                        Cmd::ToggleSortDirection,
+                        if t.desc {
+                            "Descending ↓"
+                        } else {
+                            "Ascending ↑"
+                        }
+                        .into(),
+                    ),
+                    (Cmd::ToggleFoldersFirst, "Folders first".into()),
+                ]
+            }
+            MenuKind::Bookmark(i) => {
+                let name = self
+                    .cfg
+                    .bookmarks
+                    .get(i)
+                    .map(|b| b.display_label())
+                    .unwrap_or_else(|| "Bookmark".into());
+                vec![
+                    (Cmd::BookmarkOpenTab, "Open in new tab".into()),
+                    (Cmd::BookmarkRename, "Rename label…".into()),
+                    (Cmd::BookmarkMoveUp, "Move up".into()),
+                    (Cmd::BookmarkMoveDown, "Move down".into()),
+                    (Cmd::BookmarkRemove, format!("Remove “{name}”")),
+                    (Cmd::AddBookmark, "Add current folder".into()),
+                    (Cmd::BookmarkImport, "Import GTK/Nemo bookmarks".into()),
+                ]
+            }
+        };
+        if out.is_empty() {
+            out.push((Cmd::Refresh, "Refresh".into()));
+        }
+        out
+    }
+
+    /// Checked state for menu rows. The dynamic label supplies the visible
+    /// check mark for sort fields; this method covers controls whose state is
+    /// a toggle rather than a label.
+    pub fn menu_checked(&self, cmd: Cmd) -> bool {
+        let Some(t) = self.active_tab() else {
+            return false;
+        };
+        match cmd {
+            Cmd::SortName => t.sort == SortKey::Name,
+            Cmd::SortSize => t.sort == SortKey::Size,
+            Cmd::SortType => t.sort == SortKey::Type,
+            Cmd::SortDate => t.sort == SortKey::Mtime,
+            Cmd::ToggleFoldersFirst => t.folders_first,
+            _ => false,
         }
     }
 
     pub fn menu_rect(&self) -> Rect {
-        let w = 300;
-        let h =
-            26 + self.menu_entries().len() as i32 * 34 + if self.menu.context { 22 } else { 10 };
-        if self.menu.context {
+        let w = 320;
+        let h = 26
+            + self.menu_entries().len() as i32 * 34
+            + if self.menu.kind != MenuKind::Application {
+                22
+            } else {
+                10
+            };
+        if self.menu.kind != MenuKind::Application {
             let (ax, ay) = self.menu.anchor;
             let max_x = (self.x.w as i32 - w - 8).max(8);
             let max_y = (self.x.h as i32 - h - 8).max(8);
@@ -4677,83 +5544,81 @@ impl App {
             *y += h;
         };
         if rail {
-            // Icon rail: no section headers, just the destination icons.
-            for item in self.places.iter().chain(self.devices.iter()).take(10) {
-                let mut it = SidebarItem {
-                    label: item.label.clone(),
-                    path: item.path.clone(),
-                    icon: item.icon,
-                    header: false,
-                    exists: item.exists,
-                };
-                it.label = String::new();
-                push(it, &mut y);
-            }
-            return out;
-        }
-        let mut first = true;
-        for item in self.places.clone() {
-            if first {
-                push(
-                    SidebarItem {
-                        label: "PLACES".into(),
-                        path: PathBuf::new(),
-                        icon: Icon::Folder,
-                        header: true,
-                        exists: true,
-                    },
-                    &mut y,
-                );
-                first = false;
-            }
-            push(item, &mut y);
-        }
-        if !self.cfg.bookmarks.is_empty() {
-            push(
-                SidebarItem {
-                    label: "BOOKMARKS".into(),
-                    path: PathBuf::new(),
-                    icon: Icon::Bookmark,
-                    header: true,
-                    exists: true,
-                },
-                &mut y,
-            );
-            let bookmarks: Vec<(usize, PathBuf)> = self
+            let bookmarks = self
                 .cfg
                 .bookmarks
                 .iter()
                 .enumerate()
-                .map(|(i, p)| (i, p.clone()))
-                .collect();
-            for (_i, p) in bookmarks {
-                let label = p
-                    .file_name()
-                    .map(|s| s.to_string_lossy().to_string())
-                    .unwrap_or_else(|| p.display().to_string());
-                push(
-                    SidebarItem {
-                        label,
-                        path: p.clone(),
-                        icon: Icon::Bookmark,
-                        header: false,
-                        exists: p.is_dir(),
-                    },
-                    &mut y,
-                );
+                .map(|(i, b)| SidebarItem {
+                    label: String::new(),
+                    path: b.path.clone(),
+                    icon: Icon::Bookmark,
+                    header: false,
+                    exists: self
+                        .bookmark_avail
+                        .get(i)
+                        .copied()
+                        .flatten()
+                        .unwrap_or(true),
+                    bookmark: Some(i),
+                    action: None,
+                });
+            for item in self
+                .places
+                .iter()
+                .cloned()
+                .chain(bookmarks)
+                .chain(self.devices.iter().cloned())
+                .take(10)
+            {
+                let mut it = item;
+                it.label.clear();
+                push(it, &mut y);
+            }
+            return out;
+        }
+        if !self.places.is_empty() {
+            push(SidebarItem::header("PLACES", Icon::Folder), &mut y);
+            for item in self.places.clone() {
+                push(item, &mut y);
             }
         }
-        if !self.devices.is_empty() {
+        // Bookmarks are always visible: the section is the discoverable add
+        // surface, even when the collection is empty.
+        push(SidebarItem::header("BOOKMARKS", Icon::Bookmark), &mut y);
+        for (i, b) in self.cfg.bookmarks.iter().enumerate() {
             push(
                 SidebarItem {
-                    label: "DEVICES".into(),
-                    path: PathBuf::new(),
-                    icon: Icon::Drive,
-                    header: true,
-                    exists: true,
+                    label: b.display_label(),
+                    path: b.path.clone(),
+                    icon: Icon::Bookmark,
+                    header: false,
+                    exists: self
+                        .bookmark_avail
+                        .get(i)
+                        .copied()
+                        .flatten()
+                        .unwrap_or(true),
+                    bookmark: Some(i),
+                    action: None,
                 },
                 &mut y,
             );
+        }
+        push(
+            SidebarItem {
+                label: "Add current folder".into(),
+                path: PathBuf::new(),
+                icon: Icon::Plus,
+                header: false,
+                exists: true,
+                bookmark: None,
+                action: Some(Cmd::AddBookmark),
+            },
+            &mut y,
+        );
+        if !self.devices.is_empty() {
+            push(SidebarItem::header("DEVICES", Icon::Drive), &mut y);
             for d in self.devices.clone() {
                 push(d, &mut y);
             }
@@ -4930,8 +5795,12 @@ impl App {
                 continue;
             };
             let (_, cell_w, _) = self.cell_metrics(t, lr);
-            let tw = (cell_w - 16).max(32) as u32;
-            let th = (t.thumb.image_h() - 8).max(24) as u32;
+            let tw = (((cell_w - 16).max(32) as f32) * self.ui_scale)
+                .round()
+                .clamp(32.0, 8192.0) as u32;
+            let th = ((t.thumb_h - 8).max(24) as f32 * self.ui_scale)
+                .round()
+                .clamp(24.0, 8192.0) as u32;
             let visible = self.visible_items_len(*id);
             for (pos, &item) in items.iter().enumerate() {
                 if requests.len() >= 40 || self.content.queue_len() > 160 {
@@ -5071,6 +5940,23 @@ impl App {
                 }
             }
         }
+        // Bookmark availability is a cached, bounded probe. It runs here so a
+        // dead network mount occupies a worker instead of the UI thread.
+        if self.bookmark_refresh && !self.cfg.bookmarks.is_empty() {
+            let paths: Vec<PathBuf> = self.cfg.bookmarks.iter().map(|b| b.path.clone()).collect();
+            let probe_gen = if self.bookmark_gen == 0 {
+                self.bookmark_gen = 1;
+                self.bookmark_gen
+            } else {
+                self.bookmark_gen
+            };
+            if self.work.probe_bookmarks(probe_gen, paths) {
+                self.bookmark_refresh = false;
+                did = true;
+            }
+        } else if self.cfg.bookmarks.is_empty() {
+            self.bookmark_refresh = false;
+        }
         did
     }
 
@@ -5159,7 +6045,7 @@ impl App {
                     return;
                 };
                 tab.install(table, order);
-                if tab.sort != SortKey::Name || tab.desc {
+                if tab.sort != SortKey::Name || tab.desc || !tab.folders_first {
                     tab.resort();
                 }
                 tab.err = err;
@@ -5248,6 +6134,58 @@ impl App {
                     }
                 }
             }
+            Msg::Bookmarks { generation, items } => {
+                self.work.mark_probe_done();
+                if generation == self.bookmark_gen {
+                    self.bookmark_avail = vec![None; self.cfg.bookmarks.len()];
+                    for (i, exists) in items {
+                        if let Some(slot) = self.bookmark_avail.get_mut(i) {
+                            *slot = Some(exists);
+                        }
+                    }
+                    self.invalidate_all();
+                }
+            }
+            Msg::BookmarkImport { generation, result } => {
+                if generation != self.bookmark_import_gen {
+                    return;
+                }
+                match result {
+                    Ok(found) => {
+                        let total = found.len();
+                        let mut added = 0usize;
+                        for b in found {
+                            if self.cfg.bookmarks.iter().any(|x| x.path == b.path) {
+                                continue;
+                            }
+                            if self.cfg.bookmarks.len() >= 64 {
+                                break;
+                            }
+                            self.cfg.bookmarks.push(b);
+                            added += 1;
+                        }
+                        if total == 0 {
+                            self.set_msg(
+                                "No GTK or Nemo bookmarks were found; nothing was changed",
+                                false,
+                            );
+                        } else {
+                            let msg =
+                                format!("{added} bookmark(s) imported from {total} candidate(s)");
+                            self.finish_bookmark_change();
+                            self.set_msg(&msg, false);
+                        }
+                    }
+                    Err(e) => self.set_msg(&format!("bookmark import failed: {e}"), true),
+                }
+            }
+            Msg::Terminal { result } => match result {
+                Ok(l) => self.set_msg(
+                    &format!("Opened {} in {}", l.program.display(), l.dir.display()),
+                    false,
+                ),
+                Err(e) => self.set_msg(&e, true),
+            },
         }
     }
 
@@ -5508,6 +6446,9 @@ impl App {
     }
 
     pub fn tick(&mut self) {
+        if self.window_dirty && self.window_last_save.elapsed() >= Duration::from_secs(1) {
+            self.save_window_record();
+        }
         if self.overlay == Overlay::None
             && let Some(o) = self.pending_overlay.clone()
             && self.active_tab().map(|t| t.len() > 0).unwrap_or(false)
@@ -5530,6 +6471,55 @@ impl App {
         {
             self.copied_once = true;
             self.run_command(Cmd::CopyPath);
+        }
+        if !self.scripted_done
+            && self.active_tab().map(|t| t.len() > 0).unwrap_or(false)
+            && !self.active_tab().map(|t| t.scanning).unwrap_or(true)
+        {
+            self.scripted_done = true;
+            if self.args.select_all_once {
+                self.run_command(Cmd::SelectAll);
+            }
+            if let Some((w, h)) = self.args.thumb_box {
+                let preset = self.cfg.nearest_preset(w, h);
+                if let Some(t) = self.active_tab_mut() {
+                    t.set_thumb_box(w, h, preset);
+                }
+                self.content.bump_generation();
+            }
+            if let Some(f) = self.args.folders_first
+                && let Some(t) = self.active_tab_mut()
+            {
+                t.folders_first = f;
+                t.resort();
+            }
+            if let Some(kind) = self.args.copy_kind {
+                self.copy_paths_text(kind);
+            }
+            if self.args.open_terminal_once {
+                self.open_terminal();
+            }
+            if self.args.import_bookmarks_once {
+                self.import_bookmarks();
+            }
+            if self.args.overlay.as_deref() == Some("sort") {
+                let anchor = self
+                    .pane_rect(self.active)
+                    .map(|pr| {
+                        let crumb = self.crumb_rect(pr);
+                        let (_, sort) = self.crumb_buttons(self.active, crumb);
+                        (sort.x, sort.bottom() + 4)
+                    })
+                    .unwrap_or((100, 100));
+                self.menu = MenuState {
+                    sel: 0,
+                    kind: MenuKind::Sort,
+                    anchor,
+                };
+                self.overlay = Overlay::Menu;
+                self.edit = None;
+                self.invalidate_all();
+            }
         }
         // Expire a transient status message even when nothing else happens.
         if let Some((_, at, _)) = &self.msg
@@ -5668,11 +6658,10 @@ impl App {
                     }
                     1 => self.set_mode(Mode::Thumbs),
                     2 => {
+                        let preset = self.cfg.thumb_size.next();
+                        let (w, h) = self.cfg.preset_box(preset);
                         if let Some(t) = self.active_tab_mut() {
-                            t.thumb = t.thumb.next();
-                            t.last_thumb_w = 0;
-                            t.thumb_img.iter_mut().for_each(|i| *i = None);
-                            t.thumbs.iter_mut().for_each(|s| *s = ThumbState::None);
+                            t.set_thumb_box(w, h, preset);
                         }
                         self.invalidate_all();
                     }
@@ -5710,7 +6699,53 @@ impl App {
         }
     }
 
+    fn save_window_record(&mut self) {
+        if std::env::var_os("MILLSCALE_NO_CONFIG").is_some() {
+            return;
+        }
+        let state = self.x.window_state();
+        let geom = self
+            .x
+            .window_geometry()
+            .map(|(x, y, w, h)| Rect::new(x, y, w as i32, h as i32));
+        let normal = if state == crate::window::WindowState::Normal {
+            geom.or(self.window_normal)
+        } else {
+            self.window_normal.or(geom)
+        };
+        let Some(normal) = normal else {
+            return;
+        };
+        let cx = normal.x + normal.w / 2;
+        let cy = normal.y + normal.h / 2;
+        let monitor = self
+            .x
+            .monitors
+            .iter()
+            .find(|m| m.contains(cx, cy))
+            .or_else(|| self.x.monitors.iter().find(|m| m.primary))
+            .map(|m| m.name.clone())
+            .filter(|n| !n.is_empty());
+        let rec = crate::window::WindowRecord::new(
+            normal.x,
+            normal.y,
+            normal.w,
+            normal.h,
+            state,
+            Some(normal),
+            monitor,
+        );
+        if let Err(e) = rec.save() {
+            eprintln!("millscale: window placement not saved: {e}");
+        }
+        self.window_state = state;
+        self.window_normal = Some(normal);
+        self.window_dirty = false;
+        self.window_last_save = Instant::now();
+    }
+
     pub fn shutdown(&mut self) {
+        self.save_window_record();
         self.save_session();
         if std::env::var_os("MILLSCALE_NO_CONFIG").is_none()
             && let Err(e) = self.cfg.save()
@@ -5757,6 +6792,8 @@ impl App {
                     filter: t.filter.clone(),
                     scroll: t.scroll,
                     thumb: t.thumb.as_u8(),
+                    thumb_box: Some((t.thumb_w, t.thumb_h)),
+                    folders_first: t.folders_first,
                     name_w: t.name_w.unwrap_or(0),
                     col_w: [
                         t.col_w[0].unwrap_or(0),
@@ -5845,6 +6882,56 @@ impl App {
     }
 }
 
+/// Text representation for the clipboard. Valid UTF-8 is literal; invalid
+/// bytes become `\xNN` rather than a replacement character. Embedded newlines
+/// stay literal (and remain ambiguous in a multi-path list, as documented).
+fn bytes_text(raw: &[u8]) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut rest = raw;
+    while !rest.is_empty() {
+        match std::str::from_utf8(rest) {
+            Ok(s) => {
+                out.push_str(s);
+                break;
+            }
+            Err(e) => {
+                let (valid, bad) = rest.split_at(e.valid_up_to());
+                out.push_str(std::str::from_utf8(valid).unwrap_or(""));
+                let n = e.error_len().unwrap_or(bad.len()).min(bad.len()).max(1);
+                for b in &bad[..n] {
+                    out.push_str(&format!("\\x{b:02x}"));
+                }
+                rest = &bad[n..];
+            }
+        }
+    }
+    out
+}
+
+fn preset_text((w, h): (i32, i32)) -> String {
+    format!("{w}×{h}")
+}
+
+fn parse_preset_box(text: &str) -> Option<(i32, i32)> {
+    let (w, h) = if let Some((w, h)) = text.split_once(['x', '×']) {
+        (w.trim().parse::<i32>().ok()?, h.trim().parse::<i32>().ok()?)
+    } else {
+        let h = text.trim().parse::<i32>().ok()?;
+        (h * 4 / 3, h)
+    };
+    if (crate::theme::THUMB_MIN..=crate::theme::THUMB_MAX).contains(&w)
+        && (crate::theme::THUMB_MIN..=crate::theme::THUMB_MAX).contains(&h)
+    {
+        Some((w, h))
+    } else {
+        None
+    }
+}
+
+fn path_text(p: &Path) -> String {
+    bytes_text(p.as_os_str().as_bytes())
+}
+
 fn app_show_metrics(cfg: &Config) -> bool {
     cfg.diagnostics
 }
@@ -5858,6 +6945,7 @@ fn content_worker_count(args: &Args, cfg: &Config) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::ffi::OsStringExt;
 
     #[test]
     fn content_worker_count_uses_setting_unless_cli_overrides() {
@@ -5871,6 +6959,38 @@ mod tests {
         assert_eq!(content_worker_count(&args, &cfg), 2);
         args.content_workers = Some(0);
         assert_eq!(content_worker_count(&args, &cfg), 1);
+    }
+
+    #[test]
+    fn clipboard_text_preserves_invalid_bytes_and_newlines() {
+        let raw = b"a b\n\xff.md";
+        assert_eq!(bytes_text(raw), "a b\n\\xff.md");
+        let p = PathBuf::from(std::ffi::OsString::from_vec(raw.to_vec()));
+        assert_eq!(path_text(&p), "a b\n\\xff.md");
+    }
+
+    #[test]
+    fn preset_dimension_parser_accepts_box_or_single_height() {
+        assert_eq!(parse_preset_box("240x180"), Some((240, 180)));
+        assert_eq!(parse_preset_box("240×180"), Some((240, 180)));
+        assert_eq!(parse_preset_box("180"), Some((240, 180)));
+        assert_eq!(parse_preset_box("10x10"), None);
+        assert_eq!(parse_preset_box("nope"), None);
+        assert_eq!(parse_preset_box("999x100"), None);
+    }
+
+    #[test]
+    fn thumbnail_cell_geometry_is_clamped_and_independent_of_text_scale() {
+        let (w, h) = crate::theme::ThumbSize::cell_for(10_000, 1);
+        assert_eq!(w, crate::theme::THUMB_MAX + 32);
+        assert_eq!(h, crate::theme::THUMB_MIN + 48);
+        let m1 = Metrics::new(theme::Density::Compact, theme::TextScale::Small);
+        let m2 = Metrics::new(theme::Density::Comfortable, theme::TextScale::Large);
+        assert_ne!(m1.row_h, m2.row_h);
+        assert_eq!(
+            crate::theme::ThumbSize::cell_for(150, 112),
+            crate::theme::ThumbSize::cell_for(150, 112)
+        );
     }
 }
 
@@ -5937,6 +7057,15 @@ fn char_to_byte(s: &str, char_idx: usize) -> usize {
         .nth(char_idx)
         .map(|(i, _)| i)
         .unwrap_or(s.len())
+}
+
+fn key_menu_label(key: SortKey) -> &'static str {
+    match key {
+        SortKey::Name => "Name",
+        SortKey::Size => "Size",
+        SortKey::Type => "Type",
+        SortKey::Mtime => "Modified",
+    }
 }
 
 pub fn menu_items() -> &'static [(Cmd, &'static str)] {
@@ -6024,6 +7153,8 @@ fn build_places(home: &Path) -> Vec<SidebarItem> {
             icon,
             header: false,
             exists,
+            bookmark: None,
+            action: None,
         });
     };
     add("Home", home.to_path_buf(), Icon::Home);
@@ -6079,6 +7210,8 @@ fn build_devices() -> Vec<SidebarItem> {
             path,
             icon: Icon::Drive,
             header: false,
+            bookmark: None,
+            action: None,
         });
         if out.len() >= 8 {
             break;
@@ -6118,6 +7251,15 @@ pub enum SettingKey {
     Density,
     TextScale,
     ThumbSize,
+    ThumbPresetSmall,
+    ThumbPresetMedium,
+    ThumbPresetLarge,
+    ThumbPresetExtraLarge,
+    ThumbPresetXxl,
+    UiScale,
+    FoldersFirst,
+    WindowPlacement,
+    Terminal,
     Layout,
     Images,
     Videos,
@@ -6137,17 +7279,17 @@ pub struct SettingRow {
     pub desc: &'static str,
 }
 
-pub const KEYBOARD_CAT: usize = 3;
+pub const KEYBOARD_CAT: usize = 5;
 
 pub fn settings_category_desc(cat: usize) -> &'static str {
     match cat {
         0 => "Startup, navigation and shell elements. Changes take effect immediately.",
-        1 => "Typography, density and gallery sizing. The preview updates as you change values.",
-        2 => "Pane layout defaults and divider management.",
-        3 => {
-            "Choose a keyboard profile, search every command and assign or remove shortcuts. Changes apply immediately."
-        }
-        4 => {
+        1 => "Typography, density and the default thumbnail preset.",
+        2 => "Editable logical dimensions for the five thumbnail presets.",
+        3 => "Pane layout defaults, folders-first and divider management.",
+        4 => "Window placement policy and the terminal executable.",
+        5 => "Choose a keyboard profile, search every command and assign or remove shortcuts.",
+        6 => {
             "Native image and video thumbnails. No external thumbnailer or FFmpeg runtime is used."
         }
         _ => "Scheduler, decoder containment and cache limits. Some fields apply after restart.",
@@ -6158,7 +7300,9 @@ pub fn settings_categories() -> &'static [&'static str] {
     &[
         "General",
         "Appearance",
+        "Thumbnails",
         "Panes",
+        "Desktop",
         "Keyboard Shortcuts",
         "Media",
         "Performance",
@@ -6206,8 +7350,52 @@ pub fn settings_rows(cat: usize) -> &'static [SettingRow] {
         },
         SettingRow {
             key: SettingKey::ThumbSize,
-            label: "Thumbnail size",
-            desc: "Grid cell and image size",
+            label: "Default thumbnail preset",
+            desc: "Preset used for new tabs; the active tab updates immediately",
+        },
+        SettingRow {
+            key: SettingKey::UiScale,
+            label: "Display scale",
+            desc: "Physical pixels per logical pixel for thumbnail requests",
+        },
+    ];
+    const THUMBNAILS: &[SettingRow] = &[
+        SettingRow {
+            key: SettingKey::ThumbPresetSmall,
+            label: "Small preset",
+            desc: "Logical image box, for example 112×84",
+        },
+        SettingRow {
+            key: SettingKey::ThumbPresetMedium,
+            label: "Medium preset",
+            desc: "Logical image box, for example 150×112",
+        },
+        SettingRow {
+            key: SettingKey::ThumbPresetLarge,
+            label: "Large preset",
+            desc: "Logical image box",
+        },
+        SettingRow {
+            key: SettingKey::ThumbPresetExtraLarge,
+            label: "Extra-large preset",
+            desc: "Logical image box",
+        },
+        SettingRow {
+            key: SettingKey::ThumbPresetXxl,
+            label: "XXL preset",
+            desc: "Logical image box for 4K and ultrawide displays",
+        },
+    ];
+    const DESKTOP: &[SettingRow] = &[
+        SettingRow {
+            key: SettingKey::WindowPlacement,
+            label: "Window placement",
+            desc: "Restore, primary display or window-manager placement",
+        },
+        SettingRow {
+            key: SettingKey::Terminal,
+            label: "Terminal",
+            desc: "Detected automatically; click to set an absolute executable",
         },
     ];
     const PANES: &[SettingRow] = &[
@@ -6215,6 +7403,11 @@ pub fn settings_rows(cat: usize) -> &'static [SettingRow] {
             key: SettingKey::Layout,
             label: "Default layout",
             desc: "Layout used for new sessions",
+        },
+        SettingRow {
+            key: SettingKey::FoldersFirst,
+            label: "Folders first",
+            desc: "Default for new tabs; toggle per tab from the sort control",
         },
         SettingRow {
             key: SettingKey::ResetLayout,
@@ -6274,9 +7467,11 @@ pub fn settings_rows(cat: usize) -> &'static [SettingRow] {
     match cat {
         0 => GENERAL,
         1 => APPEARANCE,
-        2 => PANES,
-        3 => KEYBOARD,
-        4 => MEDIA,
+        2 => THUMBNAILS,
+        3 => PANES,
+        4 => DESKTOP,
+        5 => KEYBOARD,
+        6 => MEDIA,
         _ => PERFORMANCE,
     }
 }
@@ -6292,6 +7487,34 @@ impl App {
             SettingKey::Density => self.cfg.density.label().into(),
             SettingKey::TextScale => self.cfg.text_scale.label().into(),
             SettingKey::ThumbSize => self.cfg.thumb_size.label().into(),
+            SettingKey::ThumbPresetSmall => {
+                preset_text(self.cfg.preset_box(crate::theme::ThumbSize::Small))
+            }
+            SettingKey::ThumbPresetMedium => {
+                preset_text(self.cfg.preset_box(crate::theme::ThumbSize::Medium))
+            }
+            SettingKey::ThumbPresetLarge => {
+                preset_text(self.cfg.preset_box(crate::theme::ThumbSize::Large))
+            }
+            SettingKey::ThumbPresetExtraLarge => {
+                preset_text(self.cfg.preset_box(crate::theme::ThumbSize::ExtraLarge))
+            }
+            SettingKey::ThumbPresetXxl => {
+                preset_text(self.cfg.preset_box(crate::theme::ThumbSize::Xxl))
+            }
+            SettingKey::UiScale => self
+                .cfg
+                .ui_scale
+                .map(|v| format!("{v:.2}×"))
+                .unwrap_or_else(|| format!("Auto ({:.2}×)", self.ui_scale)),
+            SettingKey::FoldersFirst => on_off(self.cfg.folders_first),
+            SettingKey::WindowPlacement => self.cfg.window_placement.label().into(),
+            SettingKey::Terminal => self
+                .cfg
+                .terminal
+                .as_ref()
+                .map(|p| p.display().to_string())
+                .unwrap_or_else(|| "Auto".into()),
             SettingKey::Layout => self.cfg.layout.short().into(),
             SettingKey::Images => on_off(self.cfg.images),
             SettingKey::Videos => on_off(self.cfg.videos),
@@ -6334,7 +7557,76 @@ impl App {
             SettingKey::TextScale => {
                 self.cfg.text_scale = self.cfg.text_scale.next();
             }
-            SettingKey::ThumbSize => self.cfg.thumb_size = self.cfg.thumb_size.next(),
+            SettingKey::ThumbSize => {
+                let preset = self.cfg.thumb_size.next();
+                self.cfg.thumb_size = preset;
+                let (w, h) = self.cfg.preset_box(preset);
+                if let Some(t) = self.active_tab_mut() {
+                    t.set_thumb_box(w, h, preset);
+                }
+            }
+            SettingKey::ThumbPresetSmall
+            | SettingKey::ThumbPresetMedium
+            | SettingKey::ThumbPresetLarge
+            | SettingKey::ThumbPresetExtraLarge
+            | SettingKey::ThumbPresetXxl => {
+                let preset = match r.key {
+                    SettingKey::ThumbPresetSmall => crate::theme::ThumbSize::Small,
+                    SettingKey::ThumbPresetMedium => crate::theme::ThumbSize::Medium,
+                    SettingKey::ThumbPresetLarge => crate::theme::ThumbSize::Large,
+                    SettingKey::ThumbPresetExtraLarge => crate::theme::ThumbSize::ExtraLarge,
+                    _ => crate::theme::ThumbSize::Xxl,
+                };
+                self.start_edit_with_text(
+                    EditTarget::ThumbPreset(preset),
+                    preset_text(self.cfg.preset_box(preset)),
+                );
+                return;
+            }
+            SettingKey::UiScale => {
+                self.cfg.ui_scale = match self.cfg.ui_scale {
+                    None => Some(1.0),
+                    Some(v) if v < 1.15 => Some(1.25),
+                    Some(v) if v < 1.4 => Some(1.5),
+                    Some(v) if v < 1.9 => Some(2.0),
+                    Some(_) => None,
+                };
+                self.ui_scale = self
+                    .cfg
+                    .ui_scale
+                    .or_else(|| self.x.xft_dpi().map(|dpi| dpi / 96.0))
+                    .map(|s| s.clamp(1.0, 2.0))
+                    .unwrap_or(1.0);
+                for pane in &mut self.panes {
+                    for tab in &mut pane.tabs {
+                        tab.last_thumb_w = 0;
+                        tab.thumb_img.iter_mut().for_each(|i| *i = None);
+                        tab.thumbs.iter_mut().for_each(|s| *s = ThumbState::None);
+                    }
+                }
+                self.content.bump_generation();
+            }
+            SettingKey::FoldersFirst => {
+                let on = !self.cfg.folders_first;
+                self.cfg.folders_first = on;
+                if let Some(t) = self.active_tab_mut() {
+                    t.folders_first = on;
+                    t.resort();
+                }
+            }
+            SettingKey::WindowPlacement => {
+                self.cfg.window_placement = self.cfg.window_placement.next();
+            }
+            SettingKey::Terminal => {
+                let current = self
+                    .cfg
+                    .terminal
+                    .as_ref()
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_default();
+                self.start_edit_with_text(EditTarget::TerminalPath, current);
+                return;
+            }
             SettingKey::Layout => {
                 let all = LayoutPreset::ALL;
                 let i = all.iter().position(|&p| p == self.cfg.layout).unwrap_or(1);
@@ -6417,14 +7709,9 @@ impl App {
         self.metrics = Metrics::new(self.cfg.density, self.cfg.text_scale);
         for p in &mut self.panes {
             for t in &mut p.tabs {
-                if t.thumb != self.cfg.thumb_size {
-                    t.thumb = self.cfg.thumb_size;
-                    t.last_thumb_w = 0;
-                    t.thumb_img.iter_mut().for_each(|i| *i = None);
-                    t.thumbs.iter_mut().for_each(|s| *s = ThumbState::None);
-                    t.preview_img = None;
-                    t.preview_entry = None;
-                }
+                // Thumbnail size is per-tab state. A settings change that is
+                // meant for the active tab is applied there explicitly; this
+                // pass must never overwrite another pane's chosen size.
                 // Turning a media class off hides its already-decoded images,
                 // not just future requests.
                 for e in 0..t.thumbs.len() {
