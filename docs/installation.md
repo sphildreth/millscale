@@ -55,7 +55,8 @@ Type=Application
 Name=Millscale
 Comment=Engineered for speed. Designed to just work.
 Exec=/absolute/path/to/millscale
-Icon=/absolute/path/to/assets/icons/png/01-primary/millscale-256.png
+Icon=/absolute/path/to/assets/icons/png/06-app-orange/millscale-256.png
+StartupWMClass=Millscale
 Terminal=false
 Categories=System;FileManager;
 ```

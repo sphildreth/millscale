@@ -148,6 +148,7 @@ impl X11 {
         let net_wm_pid = atom("_NET_WM_PID")?;
         let net_wm_type = atom("_NET_WM_WINDOW_TYPE")?;
         let type_normal = atom("_NET_WM_WINDOW_TYPE_NORMAL")?;
+        let net_wm_icon = atom("_NET_WM_ICON")?;
         let class_hint = atom("WM_CLASS")?;
         let clipboard = atom("CLIPBOARD")?;
         let clipboard_targets = atom("TARGETS")?;
@@ -184,6 +185,20 @@ impl X11 {
         class.extend_from_slice(b"millscale\0");
         class.extend_from_slice(b"Millscale\0");
         conn.change_property8(PropMode::REPLACE, win, class_hint, AtomEnum::STRING, &class)?;
+
+        // EWMH window/taskbar icon. Panels and title bars prefer this over
+        // WM_HINTS, and it keeps the bundled mark visible when the binary is
+        // launched directly from a terminal rather than an installed .desktop
+        // entry. The property is set before the window is mapped.
+        if let Some(icon) = crate::brand::window_icon() {
+            let _ = conn.change_property32(
+                PropMode::REPLACE,
+                win,
+                net_wm_icon,
+                AtomEnum::CARDINAL,
+                &icon,
+            );
+        }
 
         let gc = conn.generate_id()?;
         conn.create_gc(gc, win, &CreateGCAux::new())?;
