@@ -409,6 +409,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn stat_batch_marks_missing_entries_unknown() {
+        let dir = std::env::temp_dir().join(format!("ms-stat-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("present"), b"x").unwrap();
+        let items = vec![
+            (0u32, b"present\0".to_vec().into_boxed_slice()),
+            (1u32, b"missing\0".to_vec().into_boxed_slice()),
+        ];
+        let got = stat_batch(&Arc::new(dir.clone()), &items);
+        assert_eq!(got.len(), 2);
+        assert!(got.iter().find(|r| r.0 == 0).unwrap().6);
+        assert!(!got.iter().find(|r| r.0 == 1).unwrap().6);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn text_preview_is_bounded_and_rejects_binary() {
         let dir = std::env::temp_dir().join(format!("ms-work-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);

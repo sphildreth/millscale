@@ -895,7 +895,7 @@ fn draw_detailed(app: &App, p: &mut Pen, id: PaneId, lr: Rect) {
             body.x + 34,
             base,
             &tab.display_name(item),
-            body.w - 34 - 320,
+            app.detail_name_w(tab, lr) - 42,
             fg,
         );
         let is_dir = tab.is_dir(item);
@@ -980,10 +980,15 @@ fn draw_grid(app: &App, p: &mut Pen, id: PaneId, lr: Rect) {
             }
             let img = Rect::new(cell.x + 5, cell.y + 5, cell.w - 10, img_h);
             p.round(img, 4, th::WINDOW);
-            let thumb = tab.thumb_px(e);
             let is_dir = tab.is_dir(item);
+            let is_link = tab.dtype(item) == millscale_io::DT_LNK;
+            let thumb = if is_link { None } else { tab.thumb_px(e) };
             let ext = tab.ext(item);
-            let kind = media_kind(&ext.to_ascii_lowercase());
+            let kind = if is_link {
+                None
+            } else {
+                media_kind(&ext.to_ascii_lowercase())
+            };
             match thumb {
                 Some((px, w, h)) => {
                     let bx = img.x + (img.w - *w as i32) / 2;
@@ -991,7 +996,9 @@ fn draw_grid(app: &App, p: &mut Pen, id: PaneId, lr: Rect) {
                     p.blit(bx, by, px, *w, *h);
                 }
                 None => {
-                    let (label, col) = if is_dir {
+                    let (label, col) = if is_link {
+                        ("Link", th::C_LINK)
+                    } else if is_dir {
                         ("Folder", th::C_DIR)
                     } else if kind.is_none() {
                         ("File", th::TEXT_FAINT)
@@ -1085,6 +1092,8 @@ fn draw_grid(app: &App, p: &mut Pen, id: PaneId, lr: Rect) {
             let name_base = cell.y + img_h + 20;
             let fg = if cursor {
                 th::TEXT
+            } else if is_link {
+                th::C_LINK
             } else if is_dir {
                 th::C_DIR
             } else {
@@ -1915,7 +1924,7 @@ fn draw_quick(app: &App, p: &mut Pen) {
                 false,
                 meta.x + 104,
                 y,
-                "representative still",
+                &format!("representative still ({}%)", app.cfg.frame_pct),
                 th::TEXT_DIM,
             );
             y += 24;

@@ -31,6 +31,10 @@ a visible reason. EXIF orientation is applied before display.
 | Fragmented MP4 | Not supported (explicit error) |
 | AVI, Matroska (MKV/WebM), MOV, MPEG | Container sniffing only; thumbnails report unsupported |
 
+Symbolic links are listed with their own type and are never followed by the media or
+text preview pipeline; open the link target explicitly with the desktop if a preview
+is required. Properties reports the link's own metadata.
+
 Video thumbnails use one independently decodable picture near a configurable
 percentage of the duration (default 15%). There is **no playback**, audio decode,
 timeline scrubber, transcoding or full-file read. Duration is shown when reported by

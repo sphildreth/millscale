@@ -84,8 +84,8 @@ edit before it can close the application.
 
 Selection is preserved through refresh and sort by entry identity; filtering prunes
 non-visible entries from the selection. Unknown metadata renders `…`, never `0 B`.
-Symlinks show their own type (link icon and size), while a preview may follow the
-link when the target is a regular file and within decoder bounds. Negative
+Symlinks show their own type (link icon and size); previews are not followed for
+symlinks, avoiding cache identity and target-race ambiguity. Negative
 selection is not possible.
 
 ## 5. Commands

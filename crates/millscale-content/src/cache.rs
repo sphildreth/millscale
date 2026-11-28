@@ -175,8 +175,10 @@ pub struct DiskCache {
     trusted: bool,
 }
 
+type EntryId = (u64, u32, u32, u8);
+
 struct Idx {
-    map: HashMap<u64, Ent>,
+    map: HashMap<EntryId, Ent>,
     bytes: usize,
 }
 
@@ -223,7 +225,7 @@ impl DiskCache {
         }
         let now = now_secs();
         let mut total = 0usize;
-        let mut map: HashMap<u64, Ent> = HashMap::new();
+        let mut map: HashMap<EntryId, Ent> = HashMap::new();
         let Ok(shards) = fs::read_dir(&self.dir) else {
             return;
         };
@@ -259,13 +261,21 @@ impl DiskCache {
                     }
                     continue;
                 }
-                let Some(h) = parse_entry_name(&name) else {
+                // Files written before frame-position keys (no `pNN` suffix) can
+                // never be reached again; remove them while sweeping an owned
+                // cache rather than leaking budget.
+                let stem = name.strip_suffix(".mst").unwrap_or("");
+                if stem.is_empty() || !stem.contains('p') {
+                    let _ = fs::remove_file(&p);
+                    continue;
+                }
+                let Some(id) = parse_entry_name(&name) else {
                     continue;
                 };
                 let size = fm.len() as usize;
                 total += size;
                 map.insert(
-                    h,
+                    id,
                     Ent {
                         bytes: size as u64,
                         last: mtime_secs(&fm).max(0) as u64,
@@ -297,6 +307,7 @@ impl DiskCache {
             return None;
         }
         let p = self.path_for(key);
+        let id = entry_id(key);
         let mut f = match fs::File::open(&p) {
             Ok(f) => f,
             Err(_) => {
@@ -309,18 +320,18 @@ impl DiskCache {
             return None;
         };
         if !meta.is_file() || meta.len() < HEADER as u64 {
-            self.discard(&p, &key.hash);
+            self.discard(&p, id);
             Counters::bump(&self.c.misses, 1);
             return None;
         }
         let mut hdr = [0u8; HEADER];
         if f.read_exact(&mut hdr).is_err() {
-            self.discard(&p, &key.hash);
+            self.discard(&p, id);
             Counters::bump(&self.c.misses, 1);
             return None;
         }
         if &hdr[0..4] != MAGIC {
-            self.discard(&p, &key.hash);
+            self.discard(&p, id);
             Counters::bump(&self.c.corrupt, 1);
             Counters::bump(&self.c.misses, 1);
             return None;
@@ -353,7 +364,7 @@ impl DiskCache {
             || payload_len > MAX_ENTRY_BYTES
             || meta.len() != (HEADER + payload_len) as u64;
         if bad_header {
-            self.discard(&p, &key.hash);
+            self.discard(&p, id);
             Counters::bump(&self.c.corrupt, 1);
             Counters::bump(&self.c.misses, 1);
             return None;
@@ -366,20 +377,20 @@ impl DiskCache {
             || th != key.th
             || pct != key.pct
         {
-            self.discard(&p, &key.hash);
+            self.discard(&p, id);
             Counters::bump(&self.c.stale, 1);
             Counters::bump(&self.c.misses, 1);
             return None;
         }
         let mut payload = vec![0u8; payload_len];
         if f.read_exact(&mut payload).is_err() {
-            self.discard(&p, &key.hash);
+            self.discard(&p, id);
             Counters::bump(&self.c.corrupt, 1);
             Counters::bump(&self.c.misses, 1);
             return None;
         }
         if crc32(&payload) != crc_payload {
-            self.discard(&p, &key.hash);
+            self.discard(&p, id);
             Counters::bump(&self.c.corrupt, 1);
             Counters::bump(&self.c.misses, 1);
             return None;
@@ -392,8 +403,9 @@ impl DiskCache {
         }
 
         let t = self.tick.fetch_add(1, Ordering::Relaxed);
+        let id = entry_id(key);
         if let Ok(mut idx) = self.idx.lock()
-            && let Some(e) = idx.map.get_mut(&key.hash)
+            && let Some(e) = idx.map.get_mut(&id)
         {
             e.last = t;
         }
@@ -501,7 +513,7 @@ impl DiskCache {
         let t = self.tick.fetch_add(1, Ordering::Relaxed);
         if let Ok(mut idx) = self.idx.lock() {
             if let Some(old) = idx.map.insert(
-                key.hash,
+                entry_id(key),
                 Ent {
                     bytes: total as u64,
                     last: t,
@@ -517,13 +529,13 @@ impl DiskCache {
         self.enforce();
     }
 
-    fn discard(&self, p: &Path, hash: &u64) {
+    fn discard(&self, p: &Path, id: EntryId) {
         if !self.trusted || !inside_cache(&self.dir, p) {
             return;
         }
         let _ = fs::remove_file(p);
         if let Ok(mut idx) = self.idx.lock()
-            && let Some(e) = idx.map.remove(hash)
+            && let Some(e) = idx.map.remove(&id)
         {
             idx.bytes -= e.bytes as usize;
         }
@@ -545,8 +557,8 @@ impl DiskCache {
                     .min_by_key(|(_, e)| e.last)
                     .map(|(k, e)| (*k, e.bytes, e.path.clone()));
                 match victim {
-                    Some((h, bytes, path)) => {
-                        idx.map.remove(&h);
+                    Some((id, bytes, path)) => {
+                        idx.map.remove(&id);
                         idx.bytes -= bytes as usize;
                         victims.push(path);
                         Counters::bump(&self.c.evicted, 1);
@@ -621,6 +633,10 @@ impl DiskCache {
             budget: self.budget,
         }
     }
+}
+
+fn entry_id(key: &Key) -> EntryId {
+    (key.hash, key.tw, key.th, key.pct)
 }
 
 fn prepare_owned_dir(dir: &Path) -> bool {
@@ -700,21 +716,32 @@ fn is_shard_name(s: &str) -> bool {
 }
 
 /// Accepted entry filename: `<16 hex>-<w>x<h>.mst`.
-fn parse_entry_name(s: &str) -> Option<u64> {
+fn parse_entry_name(s: &str) -> Option<EntryId> {
     let stem = s.strip_suffix(".mst")?;
     let (hash, rest) = stem.split_once('-')?;
     if hash.len() != 16 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
     }
-    let (w, h) = rest.split_once('x')?;
+    let (w, rest) = rest.split_once('x')?;
+    let (h, pct) = match rest.split_once('p') {
+        Some((h, p)) => (h, p),
+        None => (rest, "0"),
+    };
     if w.is_empty()
         || h.is_empty()
+        || pct.is_empty()
         || !w.bytes().all(|b| b.is_ascii_digit())
         || !h.bytes().all(|b| b.is_ascii_digit())
+        || !pct.bytes().all(|b| b.is_ascii_digit())
     {
         return None;
     }
-    u64::from_str_radix(hash, 16).ok()
+    Some((
+        u64::from_str_radix(hash, 16).ok()?,
+        w.parse().ok()?,
+        h.parse().ok()?,
+        pct.parse().ok()?,
+    ))
 }
 
 fn inside_cache(root: &Path, p: &Path) -> bool {

@@ -179,6 +179,8 @@ pub struct Tab {
     pub show_hidden: bool,
     pub filter: String,
     pub scroll: i64,
+    /// Optional detailed-list name-column width in pixels.
+    pub name_w: Option<i32>,
     /// Cursor position in `view`.
     pub sel: usize,
     /// Entry indices with a selection marker. The cursor is always included.
@@ -229,6 +231,7 @@ impl Tab {
             show_hidden,
             filter: String::new(),
             scroll: 0,
+            name_w: None,
             sel: 0,
             selected: BTreeSet::new(),
             anchor: None,

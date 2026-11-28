@@ -65,7 +65,7 @@ startup; the Settings page says so.
 |---|---|
 | `XDG_CONFIG_HOME` | Base for `millscale/config` and `session` |
 | `XDG_CACHE_HOME` | Base for the thumbnail cache |
-| `MILLSCALE_NO_CONFIG=1` | Ignore the config file (defaults only) for isolated runs |
+| `MILLSCALE_NO_CONFIG=1` | Ignore the config and saved session, and do not write them (isolated runs) |
 
 `MILLSCALE_NO_CONFIG` is intended for reproducible screenshots/tests.
 

@@ -38,8 +38,8 @@ cargo +nightly fuzz run {asf,mp4,content,cache} -- -max_total_time=30   pass
 cargo deny check licenses                                              pass (warnings only for unused allowances)
 ```
 
-Workspace tests: 16 media correctness tests, 10 GUI state/config/work tests,
-8 cache tests (run through the root lib target), plus workspace unit targets.
+Workspace tests: 16 media correctness tests, 11 GUI state/config/work tests,
+9 cache tests (run through the root lib target), plus workspace unit targets.
 CI is expected to run `scripts/check.sh`, which now includes fmt/clippy.
 
 ## Backlog status
@@ -47,7 +47,7 @@ CI is expected to run `scripts/check.sh`, which now includes fmt/clippy.
 | ID | Status | Evidence / limit |
 |---|---|---|
 | MS-001 | passed (review pending) | Locked build/tests/launch reproducible; no release tag |
-| MS-010 | passed | Ownership marker; foreign/symlinked roots refused; scoped clear; unique `O_EXCL` temp files; header-first bounded reads; CRC covers kind/duration/position; 9 cache tests |
+| MS-010 | passed | Ownership marker; foreign/symlinked roots refused; scoped clear; unique `O_EXCL` temp files; header-first bounded reads; CRC covers kind/duration/position; index keyed by path hash + geometry + frame position; 9 cache tests |
 | MS-011 | partial | All `unsafe` sites reviewed (below); one non-UTF-8 font-walk abort fixed; no independent external audit |
 | MS-012 | partial | Global scheduler; bounded queues, objects, packets, keyframes, bytes; panic containment. No OS-enforced worker isolation/hang timeout; memory permits are estimates |
 | MS-013 | partial | Fuzz targets built and executed; found/fixed two real crashes; no long campaign or automated corpus |
@@ -209,7 +209,8 @@ expanded sidebar. See `design/ui/implementation/README.md`.
 
 ## Functional verification performed
 
-- Launch/exit, start-location handling, independent pane paths/history, layouts 1/2/4 (three-pane preset
+- Launch/exit, start-location handling, independent pane paths/history, name-column
+  resize, symlink type/list handling without following targets, layouts 1/2/4 (three-pane preset
   present in state; screenshot set covers 2 and 4), divider drag, add/close tabs,
   sort by size via header/label, filter, hidden files, bookmarks, non-UTF-8 name
   escaping, error state for an unreadable directory, Quick Look image/video/text,
@@ -220,7 +221,9 @@ expanded sidebar. See `design/ui/implementation/README.md`.
   and no wrong-directory thumbnails were observed in spot checks. A dedicated
   wrong-file assertion test is still missing (MS-032/MS-040).
 - Cache: unit tests for foreign/symlinked roots, scoped clear, truncation, oversized
-  headers, concurrent writers, legacy adoption, frame-position isolation. UI warning path exists; an
+  headers, concurrent writers, legacy adoption, frame-position isolation and
+  per-variant indexing/eviction accounting.
+- Metadata failures are marked unknown once instead of being re-requested forever. UI warning path exists; an
   end-to-end unwritable-cache run was not completed.
 - No source file is modified; all write commands are disabled.
 

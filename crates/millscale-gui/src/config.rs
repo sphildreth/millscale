@@ -7,6 +7,7 @@
 
 use std::io::Write;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use crate::theme::{Density, TextScale, ThumbSize};
@@ -370,6 +371,8 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
         .parent()
         .ok_or_else(|| format!("no parent for {}", path.display()))?;
     std::fs::create_dir_all(dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
+    // Settings and session records contain paths; keep them user-private.
+    let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
     let pid = std::process::id();
     let mut n = 0u32;
     let tmp = loop {
@@ -382,6 +385,7 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
         match std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
+            .mode(0o600)
             .open(&p)
         {
             Ok(mut f) => {
@@ -420,7 +424,8 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
 pub fn escape_path(p: &Path) -> String {
     let mut s = String::new();
     for &b in p.as_os_str().as_bytes() {
-        if (0x20..0x7f).contains(&b) && b != b'%' {
+        // Spaces are escaped too: session records are space-separated.
+        if (0x21..0x7f).contains(&b) && b != b'%' {
             s.push(b as char);
         } else {
             s.push('%');

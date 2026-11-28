@@ -35,6 +35,8 @@
 - Text: the file may be binary (NUL bytes), a directory, or unreadable.
 - Media: the decoder refused it (unsupported container/codec, dimensions too large,
   malformed data). The reason under the path is the decoder's bounded error.
+- If the file is a symlink, the preview target is not followed; its type is shown
+  instead. (Properties still reports the link's own metadata.)
 - If the file is not a regular file (FIFO, socket, device), opening is refused.
 
 ## “File operations are disabled until the M3 safety milestone”

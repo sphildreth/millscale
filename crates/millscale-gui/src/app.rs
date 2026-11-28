@@ -261,7 +261,14 @@ pub enum Tool {
 }
 
 pub enum Drag {
-    Divider { path: Vec<u8> },
+    Divider {
+        path: Vec<u8>,
+    },
+    Column {
+        tab_key: TabId,
+        start_x: i32,
+        start_w: i32,
+    },
 }
 
 #[derive(Clone)]
@@ -615,7 +622,7 @@ impl App {
             }
         }
         for (key, tab_gen, path) in reqs {
-            self.work.scan(key, tab_gen, path);
+            self.scan_now(key, tab_gen, path);
         }
     }
 
@@ -685,8 +692,13 @@ impl App {
             Cmd::Terminal => Some("External terminal launch is not enabled in this build"),
             Cmd::CopyPath => Some("Clipboard support is not implemented in this build"),
             Cmd::OpenExternal => {
-                let t = self.active_tab()?;
-                let e = t.entry(t.sel.min(t.len().saturating_sub(1)));
+                let Some(t) = self.active_tab() else {
+                    return Some("No active pane");
+                };
+                if t.len() == 0 {
+                    return Some("Nothing is selected");
+                }
+                let e = t.entry(t.sel.min(t.len() - 1));
                 if t.table.ents[e as usize].dtype == millscale_io::DT_DIR {
                     Some("Open externally is available for files only")
                 } else {
@@ -787,6 +799,9 @@ impl App {
     }
 
     fn save_config(&mut self) {
+        if std::env::var_os("MILLSCALE_NO_CONFIG").is_some() {
+            return;
+        }
         if let Err(e) = self.cfg.save() {
             self.set_msg(&format!("could not save settings: {e}"), true);
         }
@@ -839,7 +854,7 @@ impl App {
     }
 
     fn open_quick(&mut self, viewer: bool) {
-        let (key, entry, ext, is_dir, path, tab_gen) = {
+        let (key, entry, ext, is_dir, is_link, path, tab_gen) = {
             let Some(t) = self.active_tab() else { return };
             if t.len() == 0 {
                 self.set_msg("Nothing is selected", false);
@@ -851,6 +866,7 @@ impl App {
                 t.entry(item),
                 t.ext(item).to_ascii_lowercase(),
                 t.is_dir(item),
+                t.dtype(item) == millscale_io::DT_LNK,
                 t.path(item),
                 t.generation,
             )
@@ -867,15 +883,30 @@ impl App {
             text_nonce: nonce,
         });
         self.overlay = Overlay::Quick;
+        // Thumbnail requests are paused while the preview is open; any queued
+        // ones will be dropped as unwanted. Clear the display hint so they are
+        // resubmitted when the overlay closes.
+        for p in &mut self.panes {
+            for t in &mut p.tabs {
+                for st in &mut t.thumbs {
+                    if *st == ThumbState::Queued {
+                        *st = ThumbState::None;
+                    }
+                }
+            }
+        }
         // Text previews are bounded and off-thread; only for non-media files.
-        if !is_image_ext(&ext) && !is_video_ext(&ext) && !is_dir {
-            let _ = self.work.text(TextReq {
+        if !is_image_ext(&ext) && !is_video_ext(&ext) && !is_dir && !is_link {
+            let ok = self.work.text(TextReq {
                 key,
                 generation: tab_gen,
                 nonce,
                 path,
                 max_bytes: 64 * 1024,
             });
+            if !ok && let Some(q) = &mut self.quick {
+                q.text = Some(Err("text preview queue is busy".into()));
+            }
         }
         self.invalidate_all();
     }
@@ -960,6 +991,12 @@ impl App {
         let Some(edit) = self.edit.take() else { return };
         match edit.target {
             EditTarget::Path => {
+                // An untouched field must not round-trip a lossy display path
+                // into a different directory for non-UTF-8 names.
+                if edit.text == edit.saved {
+                    self.invalidate_all();
+                    return;
+                }
                 let raw = edit.text.trim().to_string();
                 if raw.is_empty() {
                     self.invalidate_all();
@@ -1037,6 +1074,18 @@ impl App {
         self.load_tab(key, path, true);
     }
 
+    /// Submit a directory scan and fail visibly if the bounded scan pool is
+    /// saturated, instead of leaving a tab "scanning" forever.
+    fn scan_now(&mut self, key: TabId, generation: u64, path: PathBuf) {
+        if !self.work.scan(key, generation, path)
+            && let Some(t) = self.tab_by_key_mut(key)
+        {
+            t.scanning = false;
+            t.err = Some("directory scan queue is busy; press Ctrl+R to retry".into());
+            self.invalidate_all();
+        }
+    }
+
     fn load_tab(&mut self, key: TabId, path: PathBuf, push: bool) {
         let initial = self.work.gens.current(key) == 0;
         let tab_gen = self.work.gens.bump(key);
@@ -1076,7 +1125,7 @@ impl App {
         tab.full_meta = false;
         tab.last_preview = 0;
         tab.last_sel = Instant::now() - Duration::from_millis(300);
-        self.work.scan(key, tab_gen, path);
+        self.scan_now(key, tab_gen, path);
         self.nav_t0 = Some(Instant::now());
         self.tel.listing_paint_ms = None;
         self.first_thumb_ms = None;
@@ -1265,7 +1314,7 @@ impl App {
             t.generation = tab_gen;
             t.scanning = true;
             let path = t.cwd.clone();
-            self.work.scan(key, tab_gen, path);
+            self.scan_now(key, tab_gen, path);
         }
         self.invalidate_all();
     }
@@ -1359,7 +1408,7 @@ impl App {
             let key = tab.key;
             let path = tab.cwd.clone();
             self.panes.push(Pane::new(id, tab));
-            self.work.scan(key, tab_gen, path);
+            self.scan_now(key, tab_gen, path);
         }
         let ids: Vec<PaneId> = self.panes.iter().take(n).map(|p| p.id).collect();
         self.layout = LayoutNode::from_preset(preset, &ids);
@@ -1613,6 +1662,13 @@ impl App {
         }
     }
 
+    /// Width of the name column in detailed mode. Fixed right-side columns keep
+    /// their positions; dragging the name boundary adjusts this value.
+    pub fn detail_name_w(&self, tab: &Tab, lr: Rect) -> i32 {
+        let max = (lr.w - 320).max(160);
+        tab.name_w.unwrap_or(max).clamp(160, max)
+    }
+
     pub fn total_rows(&self, tab: &Tab, lr: Rect) -> usize {
         let (cols, _, _) = self.cell_metrics(tab, lr);
         (tab.len() + cols.max(1) - 1) / cols.max(1)
@@ -1684,6 +1740,23 @@ impl App {
     }
 
     fn motion(&mut self, x: i32, y: i32) {
+        if let Some(Drag::Column {
+            tab_key,
+            start_x,
+            start_w,
+        }) = self.drag
+        {
+            if let Some(pane_id) = self.pane_of_tab(tab_key) {
+                let lr = self.list_rect(pane_id);
+                let max = (lr.w - 320).max(160);
+                let w = (start_w + (x - start_x)).clamp(160, max);
+                if let Some(t) = self.tab_by_key_mut(tab_key) {
+                    t.name_w = Some(w);
+                }
+                self.invalidate_all();
+            }
+            return;
+        }
         if let Some(Drag::Divider { path }) = &self.drag {
             let c = self.chrome();
             let path = path.clone();
@@ -1932,11 +2005,22 @@ impl App {
             if !lr.contains(x, y) {
                 return;
             }
-            // Column header sorting.
+            // Column header: resize the name column, otherwise sort.
             if let Some(tab) = self.pane(id).map(|p| p.tab())
                 && tab.mode == Mode::Detailed
                 && y < lr.y + theme::COLHDR_H
             {
+                let boundary = lr.x + self.detail_name_w(tab, lr);
+                if (x - boundary).abs() <= 5 {
+                    let tab_key = tab.key;
+                    let start_w = self.detail_name_w(tab, lr);
+                    self.drag = Some(Drag::Column {
+                        tab_key,
+                        start_x: x,
+                        start_w,
+                    });
+                    return;
+                }
                 let sort = self.detail_col_at(lr, x);
                 match sort {
                     0 => self.sort_by(SortKey::Name),
@@ -2023,6 +2107,9 @@ impl App {
                         return;
                     }
                     let removed = p.tabs.remove(i);
+                    if i < p.active {
+                        p.active -= 1;
+                    }
                     p.active = p.active.min(p.tabs.len() - 1);
                     removed.key
                 };
@@ -2386,7 +2473,9 @@ impl App {
             Overlay::Menu => match sym {
                 KEY_ESCAPE | KEY_F10 => self.overlay = Overlay::None,
                 KEY_UP => self.menu.sel = self.menu.sel.saturating_sub(1),
-                KEY_DOWN => self.menu.sel += 1,
+                KEY_DOWN => {
+                    self.menu.sel = (self.menu.sel + 1).min(self.menu_entries().len() - 1);
+                }
                 KEY_RETURN => {
                     let entries = self.menu_entries();
                     let cmd = entries[self.menu.sel.min(entries.len() - 1)].0;
@@ -2448,18 +2537,28 @@ impl App {
         }
         let pos = tab.view.iter().position(|&e| e == entry).unwrap_or(tab.sel);
         let ext = tab.ext(pos).to_ascii_lowercase();
-        if is_image_ext(&ext) || is_video_ext(&ext) || tab.is_dir(pos) {
+        if is_image_ext(&ext)
+            || is_video_ext(&ext)
+            || tab.is_dir(pos)
+            || tab.dtype(pos) == millscale_io::DT_LNK
+        {
             return;
         }
-        let path = tab.cwd.join(tab.name(pos));
+        let path = tab.path(pos);
         let tab_gen = tab.generation;
-        let _ = self.work.text(TextReq {
+        let ok = self.work.text(TextReq {
             key,
             generation: tab_gen,
             nonce,
             path,
             max_bytes: 64 * 1024,
         });
+        if !ok
+            && let Some(q) = &mut self.quick
+            && q.text_nonce == nonce
+        {
+            q.text = Some(Err("text preview queue is busy".into()));
+        }
     }
 
     fn overlay_click(&mut self, x: i32, y: i32, _ctrl: bool) {
@@ -3094,7 +3193,10 @@ impl App {
                     break;
                 }
                 let e = t.entry(item) as usize;
-                if t.table.ents[e].dtype == millscale_io::DT_DIR {
+                if matches!(
+                    t.table.ents[e].dtype,
+                    millscale_io::DT_DIR | millscale_io::DT_LNK
+                ) {
                     continue;
                 }
                 let ext = t.ext(item).to_ascii_lowercase();
@@ -3577,6 +3679,10 @@ impl App {
         self.last_present = Instant::now();
         self.tel.frame(app_ms, interval);
         self.tel.paints += 1;
+        if self.scroll_start.is_some() {
+            self.tel.scroll_frames += 1;
+            self.tel.scroll_frame_ms_sum += app_ms;
+        }
         if !self.startup_painted {
             self.startup_painted = true;
             self.tel.first_paint_ms = Some(self.startup.elapsed().as_secs_f64() * 1000.0);
@@ -3610,7 +3716,10 @@ impl App {
             self.visible_items(id, &mut v);
             for item in v {
                 let e = t.entry(item) as usize;
-                if t.table.ents[e].dtype == millscale_io::DT_DIR {
+                if matches!(
+                    t.table.ents[e].dtype,
+                    millscale_io::DT_DIR | millscale_io::DT_LNK
+                ) {
                     continue;
                 }
                 let ext = t.ext(item).to_ascii_lowercase();
@@ -3644,9 +3753,23 @@ impl App {
     }
 
     pub fn tick(&mut self) {
+        // Expire a transient status message even when nothing else happens.
+        if let Some((_, at, _)) = &self.msg
+            && at.elapsed() >= Duration::from_secs(8)
+        {
+            self.msg = None;
+            self.dirty.push(self.chrome().status);
+        }
         if self.tel_tick.elapsed().as_millis() >= 400 {
             self.tel_tick = Instant::now();
-            self.tel.sample_system();
+            // /proc sampling is only needed for the diagnostics panel, scripted
+            // telemetry dumps and scroll benchmarks. Idle browsing does not read
+            // /proc every tick.
+            let sample_proc =
+                self.show_metrics || self.args.dump.is_some() || self.args.scroll_bench.is_some();
+            if sample_proc {
+                self.tel.sample_system();
+            }
             if let Some(c) = &self.cache {
                 let st = c.stats();
                 self.cache_snap = st;
@@ -3667,7 +3790,11 @@ impl App {
                 self.first_thumb_ms,
                 self.viewport_done_ms,
             );
-            self.dirty.push(self.chrome().status);
+            // Do not repaint an idle status bar every tick. Only live diagnostics
+            // or the diagnostics overlay need periodic updates.
+            if self.show_metrics {
+                self.dirty.push(self.chrome().status);
+            }
             if self.overlay == Overlay::Diagnostics {
                 self.dirty_all = true;
             }
@@ -3726,7 +3853,9 @@ impl App {
 
     pub fn shutdown(&mut self) {
         self.save_session();
-        if let Err(e) = self.cfg.save() {
+        if std::env::var_os("MILLSCALE_NO_CONFIG").is_none()
+            && let Err(e) = self.cfg.save()
+        {
             eprintln!("millscale: settings not saved: {e}");
         }
         self.tel.sample_system();
@@ -3747,7 +3876,10 @@ impl App {
     }
 
     fn save_session(&mut self) {
-        if !self.cfg.restore_session {
+        if self.args.no_session
+            || std::env::var_os("MILLSCALE_NO_CONFIG").is_some()
+            || !self.cfg.restore_session
+        {
             return;
         }
         let leaves = self.visible_panes();
@@ -3827,7 +3959,18 @@ impl App {
                 break;
             }
             if !busy {
-                let timeout = if self.has_work() { 4 } else { 30 };
+                // Content results arrive on an mpsc channel that cannot wake the
+                // X11 poll, so poll tightly only while work is pending. Fully idle
+                // browsing sleeps longer; input still wakes the loop immediately.
+                let content_mode = self.panes.iter().any(|p| p.tab().mode == Mode::Thumbs)
+                    || self.overlay == Overlay::Quick;
+                let timeout = if self.has_work() {
+                    4
+                } else if content_mode {
+                    15
+                } else {
+                    100
+                };
                 crate::x11::wait_readable(self.x.fd(), timeout);
             }
         }
@@ -4303,7 +4446,11 @@ impl App {
             SettingKey::Images => self.cfg.images = !self.cfg.images,
             SettingKey::Videos => self.cfg.videos = !self.cfg.videos,
             SettingKey::FramePct => {
+                let old = self.cfg.frame_pct;
                 self.cfg.frame_pct = (self.cfg.frame_pct as i32 + step * 5).clamp(5, 90) as u8;
+                if self.cfg.frame_pct != old {
+                    self.invalidate_video_thumbs();
+                }
             }
             SettingKey::Prefetch => {
                 self.cfg.prefetch_rows = (self.cfg.prefetch_rows as i32 + step).clamp(0, 12) as u8;
@@ -4342,6 +4489,29 @@ impl App {
         self.apply_live_settings();
         self.save_config();
         self.invalidate_all();
+    }
+
+    /// Drop video stills so the next scheduling tick samples the new frame
+    /// position. In-flight results are discarded by the content generation bump
+    /// in `apply_live_settings`.
+    fn invalidate_video_thumbs(&mut self) {
+        for p in &mut self.panes {
+            for t in &mut p.tabs {
+                for e in 0..t.thumbs.len() {
+                    if t.kind.get(e).copied() == Some(1) {
+                        t.thumb_img[e] = None;
+                        t.thumbs[e] = ThumbState::None;
+                        t.retry_at[e] = None;
+                        t.attempts[e] = 0;
+                    }
+                }
+                if t.preview_entry.and_then(|e| t.kind.get(e).copied()) == Some(1) {
+                    t.preview_img = None;
+                    t.preview_entry = None;
+                    t.last_preview = 0;
+                }
+            }
+        }
     }
 
     fn apply_live_settings(&mut self) {

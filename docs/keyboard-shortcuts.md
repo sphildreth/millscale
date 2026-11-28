@@ -86,6 +86,7 @@ These keys are reserved and report why:
 | Click tab / `×` / `+` | Switch / close / create a tab |
 | Click breadcrumb | Navigate to that segment; current segment opens path editing |
 | Click column header | Sort by that column; click again to reverse |
+| Drag the Name/Size boundary | Resize the detailed name column |
 | Click F-key | Run the command (disabled buttons show a reason) |
 
 ## Text fields
