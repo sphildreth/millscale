@@ -152,6 +152,8 @@ are no published packages or releases yet; build from source.
   [technical specification](design/SPEC.md) and [ADRs](design/adr/README.md)
 - [Implementation plan](design/IMPLEMENTATION.md), [roadmap](design/ROADMAP.md) and
   [performance contract](design/PERFORMANCE.md)
+- [Daily-driver requirements reconciliation](design/REQUIREMENTS-RECONCILIATION.md)
+  (gap analysis, proposed backlog and open decisions; no implementation)
 - [Session 03 record](design/development/SESSION-03.md),
   [Session 02](design/development/SESSION-02.md) and
   [Session 01](design/development/SESSION-01.md)

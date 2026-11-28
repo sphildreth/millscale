@@ -11,6 +11,12 @@
 > [`development/SESSION-03.md`](development/SESSION-03.md) and
 > [`keyboard.md`](keyboard.md); Session 02 remains the previous record.
 >
+> Reconciliation status: the maintainer's daily-driver requirements were mapped to
+> the existing backlog on 2026-11-28. No behaviour was implemented. New items
+> MS-109..MS-113 and MS-204..MS-210 have measurable acceptance checklists in
+> [ROADMAP.md](ROADMAP.md); gaps, decisions and open questions are in
+> [REQUIREMENTS-RECONCILIATION.md](REQUIREMENTS-RECONCILIATION.md).
+>
 > Session 02 status: the read-only alpha had a refined multi-pane shell,
 > OS-isolated decoder workers, codec/duration cache identity, a 30-minute soak and
 > extended format coverage. Write operations remain unapproved.
@@ -126,6 +132,63 @@ performance acceptance. Details and backlog in [ROADMAP.md](ROADMAP.md).
 Undo/redo is intentionally not simulated. No filesystem-changing operation can
 succeed in this build, so no eligible journal entry exists; the commands report
 that state instead of offering a fake reversal.
+
+## Session 04 planning — daily-driver requirements (no implementation)
+
+The 2026-11-28 reconciliation adds no code and does not change milestone gates.
+It defines the order below so the new requirements do not displace M1 work or
+enable M3 writes. Full acceptance criteria are in [ROADMAP.md](ROADMAP.md); the
+gap matrix and rationale are in
+[REQUIREMENTS-RECONCILIATION.md](REQUIREMENTS-RECONCILIATION.md).
+
+### Prerequisites (before new usability UI)
+
+1. Close the MS-031 remainder: multi-selection must survive refresh. Both path
+   clipboard and destructive operations otherwise act on a silently incomplete
+   selection.
+2. Introduce session format version 3 with unknown-line tolerance. Without it,
+   folding sort/thumbnail state into the session discards existing sessions and
+   leaves downgrade behaviour undefined.
+3. Keep MS-108 (aggregate memory ceiling) on the M1 critical path; XXL thumbnails
+   and up to four panes must not be the first workload to exceed the budget.
+
+### M2 read-only usability order
+
+| Step | Item | Gate before moving on |
+|---|---|---|
+| 1 | MS-109 bookmarks | Config v3 migration tests; target directory untouched; unavailable targets explained |
+| 2 | MS-110 sort controls | Dead chip removed; headless sort matrix; session persistence |
+| 3 | MS-111 thumbnail sizing | Requested-pixel proof; per-pane isolation; PERFORMANCE re-run at XXL |
+| 4 | MS-112 clipboard paths | Exact output fixtures; selection-integrity dependency closed |
+| 5 | MS-113 window placement | Geometry clamp tests; monitor-removal evidence; Wayland limitations recorded |
+
+### M3 (design only until approval)
+
+1. MS-201 must land first (safe primitives, journal/conflict model, freedesktop
+   trash engine). MS-207 then adds the delete-key policy, confirmations and the
+   explicit-approval path for filesystems without a usable trash.
+2. MS-206 adds the Trash view only after MS-201's engine and MS-207's restore/
+   policy semantics are accepted. Async enumeration uses the existing worker/
+   backpressure model.
+3. MS-205 terminal launch follows MS-202's process-launch and desktop-integration
+   decision; argv-only, no shell.
+4. MS-204 archives come last in M3 because they need MS-201's plan/commit model and
+   a new dependency audit. Dependency approval precedes implementation.
+
+### M4
+
+- MS-208 may be pulled into M3 if slow-mount isolation evidence is accepted; it
+  is OS-mount based and needs no protocol stack.
+- MS-209 discovery and MS-210 custom actions remain later. Neither may become a
+  dependency of core browsing or of any file operation.
+
+### Evidence rule for these items
+
+Every item must produce the commands run, fixture provenance, headless tests,
+manual reference-host evidence, cold/warm cache state, peak RSS/queue/cache figures
+where relevant, changed files and unresolved limitations. A partial format (for
+example tar.zst extraction without creation, or import without Nemo installed) is
+reported as partial; it is not omitted from the denominator.
 
 ## How to work
 

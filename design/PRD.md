@@ -56,6 +56,21 @@ without configuring thumbnailers, clearing caches or installing plugins.
 | R12 | Native RPM, user configuration, documentation, security review | M4 |
 | R13 | Optional explicit external commands and batch rename; no automatic plugin ecosystem | Later |
 | R14 | One command registry; Millscale/Classic/Linux keyboard profiles; discoverable, customizable, conflict-free shortcuts; native file clipboard; deterministic multi-pane destinations | M2–M3 |
+| R15 | User-managed bookmarks with display names, reorder, arbitrary-directory add, open-in-new-tab and unavailable-location feedback; no change to the target directory | M2 |
+| R16 | Independent sort field, sort direction and folders-first control; working dropdown and direction toggle; whole-listing sort; per-pane persistence; visible indicator | M2 |
+| R17 | Configurable thumbnail presets (Small–XXL), custom logical dimensions, continuous slider, Ctrl+wheel and keyboard zoom; per-pane persistence; display-scale-aware native-size requests; existing budgets apply | M2 |
+| R18 | First-party archive create/list/extract for ZIP, TAR, tar.gz and tar.zst through the safe file-operation architecture; cancellation, progress, conflict handling and traversal/bomb protection | M3 |
+| R19 | Open in Terminal using the desktop/default terminal and login shell with argv-safe working directory; no shell interpolation. Optional explicit argv-based custom actions; no general plugin runtime | M3–M4 |
+| R20 | Persisted window monitor, position, size, state and pre-maximised geometry; off-screen protection; restore/primary/manager placement policy; X11 first, Wayland policy documented | M2–M3 |
+| R21 | Copy full path, filename, parent path and current directory through the system clipboard; newline-separated multi-selection; no source writes | M2 |
+| R22 | Recoverable Trash by default, configurable Delete behaviour, permanent Shift+Delete, confirmations that distinguish recoverable from irreversible, explicit approval when trash is unavailable, symlink-safe deletion | M3 |
+| R23 | Trash navigation with original location, deletion date, size/type, restore/restore-to, permanent delete, empty trash, empty state and freedesktop.org interoperability, including reachable mounted filesystems | M3 |
+| R24 | Configurable Network sidebar listing mounted SMB/CIFS/NFS/GVFS locations and manual mount paths; bounded user-initiated discovery; secure credential handling; slow mounts never freeze other panes | M3–M4 |
+
+Daily-driver usability requirements R15–R24 are reconciled against the existing
+backlog in [REQUIREMENTS-RECONCILIATION.md](REQUIREMENTS-RECONCILIATION.md), with
+the authoritative acceptance checklists in [ROADMAP.md](ROADMAP.md). They do not
+authorise M3 write operations ahead of maintainer approval.
 
 ### Scope of v0.1.0
 
@@ -77,6 +92,9 @@ active/destination pane semantics. Filesystem-changing operations remain M3-gate
 No decorative animations that slow navigation. Every command shows what it acts on;
 copy/move must visibly indicate the destination and require confirmation when
 ambiguous. File preview is a still-image view, not a general video player.
+Destructive actions name what they act on and whether the result is recoverable.
+Sorting, bookmark management, thumbnail size and window placement are explicit user
+controls, not hidden cycles; per-pane view state must not leak between panes.
 
 ### Non-goals
 
@@ -84,7 +102,10 @@ Windows/macOS, full playback/transcoding, audio decoding for video thumbnails,
 search indexing daemon, mandatory plugin runtime, cloud integrations, building an
 entire media framework, or speculative rewrites of the proven filesystem engine.
 Mounted SMB/NFS are in scope for correct browsing; native protocol implementations
-are not required. Optional archive/document/audio preview support is evaluated later.
+are not required. Network locations are explored through operating-system mounts
+first; a general plugin runtime, credential store or unrequested network scanning is
+not in scope. Archive/document/audio preview support is added only as specified by
+R18 and is evaluated separately from media decoding.
 
 ## Success
 

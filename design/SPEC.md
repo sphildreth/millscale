@@ -149,6 +149,183 @@ output + atomic commit where possible. Cross-device move deletes source only aft
 verified destination success/durability. Trash per applicable spec, no implicit permanent
 delete. Fail closed on ambiguity. Explicit safety tests and review before enabling UI.
 
+## Daily-driver feature contracts (proposed, R15–R24)
+
+These contracts are binding once their backlog item is approved. They do not
+enable M3 operations. Reconciliation, current-state evidence and sequencing are in
+[REQUIREMENTS-RECONCILIATION.md](REQUIREMENTS-RECONCILIATION.md).
+
+### Bookmarks and sidebar locations
+
+- A bookmark is `{label, path}`. The path is the only navigation operand; the
+  label is display text and is never passed to a file operation. Paths keep raw
+  bytes end to end and survive the `%XX` config escaping.
+- Config version 3 stores `bookmark = <escaped label> <escaped path>`. A version-2
+  single-token line is a path and receives a derived label. Duplicate paths are
+  rejected, labels need not be unique, and the 64-entry bound remains.
+- Bookmarks occupy the sidebar between Places and Devices. Missing targets remain
+  visible, are visually distinct and explain themselves; availability is never a
+  blocking `stat` on the UI thread. Opening in a new tab uses the tab model.
+- Bookmark rename/remove/reorder never modifies the target directory. Optional
+  GTK/Nemo import is explicit, read-only and confirmed by the user before saving.
+
+### Sorting and per-pane view state
+
+- Sort field, direction and folders-first are independent. Folders-first defaults
+  on and is per-tab (therefore per-pane). The control is a field menu plus a
+  direction toggle and a folders-first item; detailed-mode column headers sort and
+  reverse the active column. The active field and direction are always indicated.
+- Sorting applies to the complete filtered listing, never only the viewport.
+  Stable selection identity and metadata-arrival re-sorts follow MS-031. Sort
+  changes do not silently move the active pane or write to the browsed directory.
+- Sort state and folders-first persist in the session record. The session format
+  is versioned; the reader accepts version 2 and ignores unknown fields with a
+  warning. A newer version is rejected as a whole, never half-interpreted.
+
+### Thumbnail sizing and zoom
+
+- Each tab owns a logical thumbnail box in device-independent pixels, stored as
+  width × height. Presets `small`, `medium`, `large`, `x-large` and `xx-large` are
+  editable logical boxes in configuration; a continuous slider, Ctrl+wheel over a
+  pane and keyboard commands change only the active pane's box. The resulting box
+  persists; the nearest preset is shown as the label. Hovering a pane never
+  changes another pane.
+- The decoded request size is `round(logical × ui_scale)`, clamped to the content
+  worker's existing per-request bounds (8192 per side and 64 M output pixels at the
+  time of writing; MS-111 keeps them documented and tested) and to scheduler
+  queue/byte permits. `ui_scale` is derived from the X11 `RESOURCE_MANAGER`
+  `Xft.dpi` resource (96 = 1.0) or an explicit setting; Wayland scale arrives with
+  MS-203. A cap that prevents native-size display is reported, not hidden by
+  upscaling.
+- Thumbnail size is independent of `text_scale` and density. Cache keys include
+  the requested width/height and source identity; changing size invalidates the
+  affected entries without aliasing. Viewport scheduling, prefetch caps, cache
+  byte budget, decoder limits and the aggregate memory ceiling apply unchanged.
+- See [ADR 0011](adr/0011-adaptive-thumbnail-sizing.md).
+
+### Clipboard path commands
+
+- `clipboard.copy_path` (full path), `clipboard.copy_filename`,
+  `clipboard.copy_parent` and `clipboard.copy_directory` are distinct registry
+  commands available from context menus and the palette. `Ctrl+Shift+C` remains the
+  default for full path and is subject to normal conflict validation.
+- Clipboard text contains absolute paths for full path/parent/current-directory
+  and bare names for filename, newline-separated for multiple selected entries and
+  sorted by entry index. For multiple selections, parent path is the newline-
+  separated list of distinct containing directories. No NUL truncation, no shell
+  quoting, no source writes and no `text/uri-list` for text-only commands. Filename
+  is disabled only when the selection is empty; ambiguity is explained rather than
+  truncated.
+- Filenames containing a newline make newline-separated lists ambiguous. This is
+  documented; no different wire format is claimed.
+
+### Window placement
+
+- Persist the placement mode in configuration and the last normal geometry,
+  window state, pre-maximise geometry and monitor identity in a separate versioned
+  `window` record. Missing or invalid records fall back to the placement mode.
+- On `restore`, apply the saved rectangle only if it intersects a currently
+  available monitor with enough titlebar visible; otherwise reposition to the
+  primary/nearest display. The application must never restore entirely off-screen.
+- X11 requests position through `WM_NORMAL_HINTS` (`USPosition`) and state through
+  EWMH; the window manager remains authoritative. Wayland compositors may ignore
+  position: restore size/state only and document the behaviour. `manager` is the
+  explicit delegation mode.
+- See [ADR 0008](adr/0008-window-placement-persistence.md).
+
+### Trash and deletion
+
+- Implement the freedesktop.org Trash specification: `$XDG_DATA_HOME/Trash` for
+  the home filesystem and `.Trash/$uid` or `.Trash-$uid` on other mounts, with
+  `.trashinfo` records containing the URL-encoded original path and deletion date.
+  Millscale must interoperate with other compliant file managers.
+- Safe operations use directory-relative FDs, identity revalidation, atomic commit
+  where possible and the MS-201 conflict workflow. Trash moves must be same-
+  filesystem renames; there is no copy-and-delete fallback. Restore never
+  overwrites without the conflict workflow.
+- `Delete` defaults to trash; `Shift+Delete` always resolves to the permanent
+  command. The delete-key setting changes the default binding only and the result
+  is validated by the keymap conflict checker. Trash/permanent/empty confirmations
+  default on and state recoverability, item count and total size when known.
+- If no compliant trash exists for the source, the operation stops and explains
+  why; permanent deletion requires explicit approval. Symbolic links are operated
+  on as links (`lstat`/`rename`/`unlink`), never by following or recursively
+  deleting their targets. See [ADR 0009](adr/0009-trash-and-deletion-policy.md).
+
+### Trash view
+
+- A configurable sidebar `Trash` item (default visible) opens a virtual listing of
+  home and reachable mounted-filesystem trash entries. It shows original location,
+  deletion date, size and type, and offers restore, restore-to, permanent delete
+  and empty-trash through the standard commands and conflict workflow.
+- Enumeration, size calculation and mount probing are asynchronous, bounded and
+  cancellable. An unreachable mount is reported as unavailable; it is not scanned
+  indefinitely and it never blocks the UI thread or other panes. Empty Trash is an
+  explicit state, not an error.
+
+### Archives
+
+- Archive support is first-party and runs through the MS-201 plan/validate/execute/
+  report pipeline. ZIP create/extract, TAR create/extract, tar.gz create/extract and
+  tar.zst create/extract are the target set; a format that cannot meet the pure-
+  Rust/resource gates is documented as unsupported rather than delegated to an
+  external tool.
+- Extraction rejects absolute paths, `..` traversal, NUL and platform-specific
+  path escapes; it does not create device nodes or FIFOs, does not restore
+  setuid/setgid bits, and validates symlink/hardlink targets before creating
+  anything. Entry count, per-entry size, total uncompressed bytes, compression
+  ratio, path depth and time are bounded. Limits are reported when hit.
+- Overwrites use the conflict workflow. Output uses unique temporary entries plus
+  atomic commit/rename so cancellation or failure leaves no partially trusted
+  result. User-visible progress and cancellation state are explicit; no archive
+  I/O runs on the UI thread. Browsing reads the index/central directory without
+  extracting and keeps memory bounded.
+- New crates are admitted only by the dependency policy: pure Rust, no native C/
+  C++ codec or compression backend via default features, license/feature/build-
+  script audit and THIRD_PARTY.md update. See [ADR 0010](adr/0010-native-archive-engine.md).
+
+### Terminal and custom actions
+
+- Open in Terminal resolves a terminal emulator without shell interpolation.
+  Detection prefers `xdg-terminal-exec`, then a documented list of common
+  terminals; an explicit user-configured argv list overrides detection. The
+  working directory is passed as process state (`Command::current_dir`), never as
+  a shell-quoted string. The terminal launches the system-configured login shell
+  unless the user overrides it. Missing terminals and launch failures are
+  reported.
+- Custom actions are explicit user-defined argv templates with path placeholders
+  (`%f` one path, `%F` all selected paths as separate argv entries, `%d` active
+  directory). No shell evaluation, no plugin runtime, no dependency of core file
+  management on user actions. Invalid actions are rejected at load time with a
+  warning. See R13/MS-401/MS-210.
+
+### Network locations
+
+- Initial scope is operating-system-mounted storage. The Network sidebar lists
+  existing `cifs`/`smb3`/`nfs`/`nfs4`/`fuse.sshfs` (and configurable additional)
+  mounts plus reachable `/run/user/$UID/gvfs` mounts and user-entered absolute
+  mount paths. Manual entry is always available.
+- Millscale never stores network credentials in configuration, never places them
+  in argv or logs, and does not bundle a credential store. Authentication and
+  connection are delegated to the OS/desktop mount and credential stack; a URI
+  that is not mounted produces an explanation, not a fake connection.
+- Discovery is user-initiated, bounded, cancellable and never periodic or
+  continuous. Results are ephemeral until the user saves a location. Slow or
+  unreachable mounts run on isolated workers with per-mount backpressure; other
+  panes and the UI remain usable, and a kernel-blocked mount is reported as stale/
+  unavailable rather than freezing the application.
+- See [ADR 0012](adr/0012-network-storage-integration.md).
+
+### Configuration and session versions
+
+- Config version 3 adds labelled bookmarks, deletion policy/confirmations, Trash
+  and Network visibility, editable thumbnail presets, display-scale override and
+  window placement mode. Readers remain tolerant of older versions and unknown
+  keys; writers emit validated values only.
+- Session version 3 adds folders-first and the logical thumbnail box. The reader
+  accepts the unversioned format as version 2, warns on unknown lines, and rejects
+  a newer version as a whole. The `window` record is versioned separately.
+
 ## Security, privacy, telemetry
 
 No privileged operation, unexpected network traffic, telemetry uploads, private media

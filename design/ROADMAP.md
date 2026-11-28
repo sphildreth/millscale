@@ -40,9 +40,21 @@ out of order. No new issue may be considered done until its acceptance evidence 
 | MS-106 | P1 M2 | Named workspaces and shortcut rebinding | Named save/restore, conflict detection, persisted bindings, headless tests |
 | MS-107 | P1 M2 | Non-destructive clipboard actions | Copy path/name through X11 CLIPBOARD; no source writes; behaviour tests |
 | MS-108 | P0 M1 | Machine-wide aggregate memory ceiling | One enforced cap across all decoder workers (not only per-process RLIMIT_AS); fault evidence |
-| MS-201 | P0 M3 | Safe file operations | Plan/commit/cancel/conflict/ENOSPC/race tests; copy/move/rename/trash; no source deletion on failure |
+| MS-109 | P1 M2 | Bookmark management | Labelled/ordered persistence with v2 migration; add/rename/reorder/remove/open-in-tab; unavailable targets explained; target directory unchanged |
+| MS-110 | P1 M2 | Independent sort controls | Field menu, direction toggle, folders-first toggle, visible indicator; whole-listing sort; per-pane persistence; session v3 tolerance |
+| MS-111 | P1 M2 | Configurable thumbnail sizing and zoom | Editable presets incl. XXL; continuous slider, Ctrl+wheel and keyboard zoom; per-pane persistence; scale-aware native-size requests; budgets re-measured |
+| MS-112 | P1 M2 | Clipboard path command set | Full path, filename, parent path and current directory; newline-separated multi-selection; no source writes; Ctrl+Shift+C validated |
+| MS-113 | P1 M2 | Window placement persistence | Versioned window record; monitor/geometry/state restore; off-screen clamp; restore/primary/manager modes; Wayland policy recorded with MS-203 |
+| MS-201 | P0 M3 | Safe file operations | Plan/commit/cancel/conflict/ENOSPC/race tests; copy/move/rename; freedesktop trash engine; no source deletion on failure |
 | MS-202 | P0 M3 | Desktop integration | Clipboard, drag/drop, file associations, file change notifications, scoped watches |
 | MS-203 | P0 M3 | Linux window backend | Native Wayland and X11 compatibility, input, scaling, accessibility review |
+| MS-204 | P0 M3 | Native archive engine and commands | Pure-Rust ZIP/TAR/tar.gz/tar.zst create/list/extract; traversal, symlink, bomb and overwrite safety; progress/cancel; conflict integration |
+| MS-205 | P0 M3 | Open in Terminal | Desktop/configured terminal and login shell; argv-safe working directory; context menu, palette and shortcut; failure reporting |
+| MS-206 | P0 M3 | Trash navigation and management | Sidebar Trash; original location/date/size/type; restore, restore-to, permanent delete, empty; async enumeration incl. reachable mounts |
+| MS-207 | P0 M3 | Trash and deletion policy | Recoverable default, configurable Delete, permanent Shift+Delete, confirmations with counts/sizes, explicit approval when trash is unavailable, symlink semantics |
+| MS-208 | P1 M3 | Network locations and browsing | Configurable Network section for mounted SMB/CIFS/NFS/GVFS and manual mount paths; no credential storage; slow-mount isolation evidence |
+| MS-209 | P2 M4 | Bounded network discovery | User-initiated, time-bounded, cancellable discovery; no periodic scans; ephemeral results; manual entry retained |
+| MS-210 | P2 M4 | Explicit custom actions | Argv templates with path placeholders, validation, no shell and no plugin runtime; extends MS-401 |
 | MS-301 | P0 M4 | Release packaging and readiness | RPM, reproducible builds, documented dependencies, license notices, daily-driver and endurance signoff |
 | MS-401 | P2 Later | Optional external actions | Explicit argv-based user action only; no plugins on browsing hot path |
 
@@ -51,6 +63,236 @@ out of order. No new issue may be considered done until its acceptance evidence 
 Do not publish packages, add a plugin framework, move to a GPU renderer without evidence,
 rewrite the working parser for elegance, or add write operations before safety design.
 Do not interpret M1 as an invitation to implement the entire roadmap in one agent run.
+
+The daily-driver items MS-109..MS-113 and MS-204..MS-210 were added by the
+2026-11-28 requirements reconciliation. They are proposals with acceptance
+evidence below; they do not reorder M1 or approve M3 write operations.
+
+## Daily-driver backlog detail (proposed, 2026-11-28)
+
+Planning status only. None of these items is started, and M3 items remain blocked by
+the approval rule in `AGENTS.md`. Each item is one reviewable change; acceptance
+requires every bullet below plus the cross-cutting contract in
+[REQUIREMENTS-RECONCILIATION.md](REQUIREMENTS-RECONCILIATION.md) §5. Evidence must
+name the exact commands, fixtures, cold/warm cache state and observed output.
+
+### MS-109 — Bookmark management (P1 M2)
+
+- [ ] Config version 3 stores labelled, ordered bookmarks; version 2 path-only lines
+      migrate with a derived label; non-UTF-8 path and label round-trip; duplicate
+      paths and the 64-entry cap are enforced; corrupt lines warn and are dropped.
+- [ ] Registry commands add an arbitrary directory, rename only the label, move an
+      entry up/down, remove an entry, open in the active pane and open in a new tab.
+      Context menu, palette and keyboard use the same commands and reasons.
+      Dragging a directory onto the Bookmarks section adds it, and dragging within
+      the section reorders it; neither gesture moves or modifies the source.
+- [ ] Sidebar order is Places → Bookmarks → Devices. Missing targets stay visible,
+      are visually distinct, expose a reason and never block the UI thread on stat.
+- [ ] Tests prove add/remove/rename/reorder leaves the target directory's inode,
+      mtime and contents unchanged, and that a failed navigation reports an error.
+- [ ] Optional GTK/Nemo import is explicit, read-only, confirmed before saving, and
+      reports “nothing found” without touching the source file.
+- [ ] `docs/configuration.md` and `docs/getting-started.md` describe labels, order,
+      migration and unavailable targets; a reference-host screenshot is captured.
+
+### MS-110 — Independent sort controls (P1 M2)
+
+- [ ] A working field menu, direction toggle and folders-first toggle replace the
+      non-functional pane-header chip; the header/control always shows field and
+      direction. Clicking a detailed column header still sorts and reverses.
+- [ ] Name, Size, Type and Modified are selectable directly; direction and
+      folders-first have explicit commands. New default chords are either validated
+      against all profiles or deliberately unassigned and documented.
+- [ ] Sorting covers the whole filtered listing; cursor/selection behaviour is
+      unchanged for metadata-arrival re-sorts and stable for equal keys. A 100k-entry
+      synthetic listing sorts without a measurable UI stall beyond the existing
+      baseline (report exact timings).
+- [ ] Folders-first and sort state persist per tab/pane across restart. Session
+      version 3 accepts old sessions, ignores unknown lines with a warning and
+      rejects newer versions cleanly; tests cover all three cases.
+- [ ] Headless matrix: 4 fields × 2 directions × folders-first on/off × metadata
+      loaded/unknown, plus symlinks, directories, non-UTF-8 names and ties.
+- [ ] `docs/keyboard-shortcuts.md` and `docs/getting-started.md` describe the
+      controls; the dead-control hover state is removed.
+
+### MS-111 — Configurable thumbnail sizing and zoom (P1 M2)
+
+- [ ] Five editable logical presets (Small, Medium, Large, X-Large, XXL) plus custom
+      width × height; values are clamped and validated. Slider, Ctrl+wheel and
+      keyboard commands change only the active pane/tab; reset restores the
+      configured default preset.
+- [ ] The exact logical box persists per tab and restores after restart. Changing
+      text scale or density does not change thumbnail size, and changing thumbnails
+      does not change typography.
+- [ ] Requested decode pixels equal `round(logical × ui_scale)`; `ui_scale` is read
+      from Xft.dpi or the explicit override. A test captures requested `(tw, th)` and
+      proves no low-resolution image is merely upscaled; the per-request cap and its
+      user-visible explanation are tested.
+- [ ] Cache keys differ for each requested size; changing size regenerates entries;
+      old-size entries are evicted under the existing byte budget, not aliased.
+- [ ] Ctrl+wheel over a pane zooms that pane and does not scroll; unmodified wheel
+      still scrolls. Two panes can hold different sizes simultaneously.
+- [ ] Re-run the PERFORMANCE.md thumbnail/scroll/RSS measurements at XXL on the
+      reference host (cold and warm cache, 1/2/4 panes). Record queue depth, cache
+      size, application RSS and aggregate worker RSS; no bypass of scheduler caps.
+- [ ] `docs/configuration.md` and `docs/keyboard-shortcuts.md` document presets,
+      custom values, scale override and per-pane behaviour.
+
+### MS-112 — Clipboard path command set (P1 M2)
+
+- [ ] Four commands: full path, filename, parent path, current directory. All are
+      in the registry, context menu and palette; `Ctrl+Shift+C` remains full-path and
+      is confirmed conflict-free by the live keymap tests.
+- [ ] Multi-selection produces a newline-separated list sorted by entry index; spaces,
+      Unicode and leading dashes round-trip unchanged; no NUL truncation and no
+      newline normalization beyond the documented limitation.
+- [ ] Parent path for multiple selections is the newline-separated list of distinct
+      containing directories; filename is disabled only when nothing is selected;
+      current directory always means the active pane.
+- [ ] Tests cover single/multiple selected items, empty selection, refresh+selection
+      after the MS-031 fix, and prove no source file, mtime or transfer is touched.
+- [ ] `docs/keyboard-shortcuts.md` and `docs/getting-started.md` list the commands
+      and the newline limitation.
+
+### MS-113 — Window placement persistence (P1 M2)
+
+- [ ] A versioned `window` record stores observed normal geometry, state,
+      pre-maximise geometry and monitor identity; the placement preference lives in
+      `config`. Missing/corrupt/unknown-version records fall back safely with a
+      message, not a crash.
+- [ ] On X11, restore position, size and maximized/fullscreen state; leaving
+      maximized/fullscreen returns to the saved normal geometry. `primary` and
+      `manager` modes behave as documented.
+- [ ] Pure geometry tests cover monitor removal, negative coordinates, a saved size
+      larger than the current display and a rectangle entirely in a monitor seam:
+      the result always keeps a usable titlebar area on an available display.
+- [ ] No startup blocking work beyond one bounded display query and a small file
+      read; no geometry write on every mouse move, only on meaningful changes/exit.
+- [ ] Wayland limitations are recorded as input to MS-203; the application does not
+      claim compositor-independent positioning.
+- [ ] Exact `xrandr`/geometry output and restart evidence are captured on the
+      reference host; `docs/configuration.md` documents the placement setting.
+
+### MS-204 — Native archive engine and commands (P0 M3; needs MS-201 approval)
+
+- [ ] Dependency gate first: `zip`, `tar`, `flate2` (Rust backend), `ruzstd` are
+      audited for license, features, build scripts and native code; THIRD_PARTY.md
+      and `deny.toml` are updated. No C/C++ backend or external `tar`/`unzip` process.
+- [ ] Create/extract ZIP, TAR, tar.gz and tar.zst; extract to the current directory,
+      a new directory, or a user-selected destination; list contents without
+      extracting. Commands are exposed through the context menu and palette with
+      configurable shortcuts subject to conflict validation. If pure-Rust tar.zst
+      creation fails the gate, report extraction-only and do not substitute a native
+      library.
+- [ ] Extraction rejects absolute paths, `..`, NUL and platform escapes, device/FIFO
+      entries, unsafe symlink/hardlink targets and setuid/setgid restoration. Entry
+      count, per-entry size, total output, ratio, depth and time limits are enforced
+      and reported when hit.
+- [ ] Overwrites use the conflict workflow. Cancellation, ENOSPC, read-only output
+      and failure leave no partially trusted destination; temporary entries are
+      cleaned up. No archive I/O executes on the UI thread.
+- [ ] Progress and cancellation states are visible; completion reports created or
+      extracted counts and any skipped/failed entries (never only successes).
+- [ ] Fixtures are synthetic and legally redistributable. Tests cover traversal,
+      symlink escape, bombs, corrupt headers, unsupported compression, cancellation
+      and conflict paths. Archive listing memory is bounded.
+- [ ] Measured create/extract throughput and peak memory for a synthetic multi-GB
+      tree are recorded; `docs/` gains an archives page.
+
+### MS-205 — Open in Terminal (P0 M3; needs MS-202 approval)
+
+- [ ] Terminal detection prefers `xdg-terminal-exec`, then a documented terminal
+      list, then a validated user argv override. Missing terminal and spawn failure
+      produce actionable errors.
+- [ ] Working directory is passed via process state, never a shell string; the
+      login shell is the system-configured one unless explicitly overridden. No
+      password, environment secret or shell interpolation is logged.
+- [ ] Command is available from context menu, palette and the configured shortcut;
+      it accepts the active directory or a selected directory with defined semantics.
+- [ ] A fake terminal captures argv/cwd; paths containing spaces, quotes, `$()`, `;`
+      and newlines prove no shell evaluation. Tests also cover no terminal installed.
+- [ ] `docs/getting-started.md`/`docs/keyboard-shortcuts.md` document detection,
+      override and security behaviour.
+
+### MS-206 — Trash navigation and management (P0 M3; needs MS-201/MS-207)
+
+- [ ] Configurable sidebar Trash item, visible by default, with an explicit empty
+      state. A synthetic trash fixture renders original location, deletion date,
+      size and type without UI-thread filesystem work.
+- [ ] Restore, restore-to, permanent delete and empty-trash are registry commands
+      with confirmations and the standard conflict workflow; the view refreshes after
+      each action.
+- [ ] Enumeration and size calculation are asynchronous, bounded and cancellable.
+      Unreachable mounts are reported and skipped; a delayed-mount fixture proves the
+      UI and another pane stay responsive.
+- [ ] Home trash and reachable per-mount trash are discovered from the freedesktop
+      layout; malformed `.trashinfo`, foreign entries and symlinked trash roots are
+      reported and never deleted outside the owned trash directories.
+- [ ] Restoring a non-UTF-8 original path preserves raw bytes where possible and
+      labels records that other file managers may not read.
+- [ ] Tests include empty trash, corrupt records, restore conflict, restore-to missing
+      parent and permission-denied; `docs/` gains a Trash page.
+
+### MS-207 — Trash and deletion policy (P0 M3; engine in MS-201)
+
+- [ ] Policy consumes the MS-201 freedesktop engine: home and per-mount trash,
+      same-filesystem rename, `.trashinfo` original path/deletion date, restore, and
+      refusal when no compliant trash exists. Interoperability is checked against a
+      second file manager or the specification's test layout.
+- [ ] Defaults: Delete = trash, Shift+Delete = permanent, all three confirmations on.
+      `delete_key = permanent` changes only the default map; the resulting map passes
+      the conflict checker, and Shift+Delete always resolves to the permanent command.
+- [ ] Confirmations state recoverability, item count and total size when known.
+      Cancel performs no filesystem change. Emptying Trash is separately confirmed.
+- [ ] No trash available: explain why and require explicit permanent-deletion
+      approval; tests prove there is no silent fallback. Read-only destinations and
+      ENOSPC leave sources intact.
+- [ ] Symlink trash/delete/restore operates on the link; tests prove the target is not
+      followed or recursively deleted. Restore conflicts use the standard workflow.
+- [ ] No deletion or trash enumeration runs on the UI thread. `docs/` documents the
+      policy, confirmations and unsupported-filesystem behaviour.
+
+### MS-208 — Network locations and browsing (P1 M3; needs MS-032/MS-040 evidence)
+
+- [ ] Configurable Network sidebar lists existing `cifs`/`smb3`/`nfs`/`nfs4`/
+      `fuse.sshfs` mounts (plus configured types) and reachable `/run/user/$UID/gvfs`
+      mounts; local mounts are excluded. Manual absolute mount paths are always
+      accepted, and remote locations can be bookmarked through MS-109.
+- [ ] An unmounted `smb://`/`nfs://` request explains how to mount it or invokes only
+      a documented, user-invoked system helper; Millscale never fabricates a
+      connection.
+- [ ] Credential audit: no password in `config`, argv, environment dump or logs;
+      authentication is delegated to the OS/desktop stack. Tests inspect written
+      configuration and spawned argv.
+- [ ] Slow/unreachable mount fixture: navigation and metadata stay on workers with
+      per-mount backpressure; another pane remains interactive and the affected pane
+      shows stale/unavailable state. Report exact latency and the abandoned-work bound.
+- [ ] Discovery is not required for this item beyond already-mounted locations;
+      MS-209 owns bounded active discovery. `docs/` gains a Network page.
+
+### MS-209 — Bounded network discovery (P2 M4)
+
+- [ ] Discovery runs only after an explicit user action, is cancellable, respects a
+      documented time bound and never repeats on a timer or in the background after
+      cancel/close. Results are ephemeral until explicitly saved.
+- [ ] Manual connection/location entry remains available and is never disabled by a
+      discovery failure or timeout.
+- [ ] Tests use a synthetic responder or mock helper and prove cancel, timeout,
+      empty results and no post-cancel work. No credential is logged.
+- [ ] Deferred if no bounded, dependency-compliant discovery mechanism is approved;
+      the deferral is reported, not hidden.
+
+### MS-210 — Explicit custom actions (P2 M4; extends MS-401)
+
+- [ ] Actions are argv templates with `%f`, `%F` and `%d` placeholders; no shell is
+      evaluated, no plugin runtime is introduced, and core file management never
+      depends on any action being configured.
+- [ ] Invalid actions are rejected at load with a warning; a failing action reports
+      exit status/stderr summary without leaking secrets.
+- [ ] Tests cover spaces, quotes, newline in filenames, multi-selection argv order,
+      empty selection and a malicious template that would inject shell syntax.
+- [ ] `docs/configuration.md` documents the format; `design/` records the argv
+      contract and the explicit refusal of a plugin runtime.
 
 ## Status after Session 01 (foundation build)
 
@@ -123,6 +365,31 @@ M3 approval. Evidence is in `development/SESSION-03.md`, `keyboard.md` and ADR 0
 | MS-202 — desktop integration | blocked (M3 approval required) | Clipboard write path complete; paste/drag-drop/associations remain |
 | MS-108 — aggregate memory ceiling | open | Unchanged |
 | MS-011/MS-013/MS-022/MS-031/MS-032/MS-040/MS-101/MS-102 — media/safety items | unchanged | See Session 02 |
+
+Do not treat this table as permission to publish a release, tag, or enable write
+operations.
+
+## Status after requirements reconciliation (planning only, 2026-11-28)
+
+No code was changed and no evidence was produced by this reconciliation. The table
+records only that the requirements now have owners and measurable acceptance
+criteria. See [REQUIREMENTS-RECONCILIATION.md](REQUIREMENTS-RECONCILIATION.md) for
+the gap matrix, observed baseline and open decisions.
+
+| Item | Status | Prerequisite / gate |
+|---|---|---|
+| MS-109 — bookmarks | proposed (M2) | Config v3; no M3 dependency |
+| MS-110 — sort controls | proposed (M2) | MS-031 multi-selection remainder; session v3 |
+| MS-111 — thumbnail sizing | proposed (M2) | MS-108 memory ceiling; MS-105 re-measurement |
+| MS-112 — clipboard paths | proposed (M2) | MS-031 multi-selection remainder |
+| MS-113 — window placement | proposed (M2) | X11 only; Wayland addendum in MS-203 |
+| MS-204 — archives | proposed (M3) | MS-201 approval and primitives; dependency audit |
+| MS-205 — terminal | proposed (M3) | MS-202 approval |
+| MS-206 — Trash view | proposed (M3) | MS-201 + MS-207 |
+| MS-207 — deletion policy | proposed (M3) | MS-201 trash engine |
+| MS-208 — network locations | proposed (M3) | MS-032/MS-040 isolation evidence |
+| MS-209 — network discovery | proposed (M4) | Approved bounded mechanism |
+| MS-210 — custom actions | proposed (M4) | MS-401 decision |
 
 Do not treat this table as permission to publish a release, tag, or enable write
 operations.
