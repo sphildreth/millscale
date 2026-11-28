@@ -479,10 +479,10 @@ fn faults(args: &Args, files: &[(PathBuf, u64, i64)], cache: &Arc<DiskCache>) {
             quality: Quality::Thumb,
             priority: 0,
         });
-        if let Ok(m) = rx.recv_timeout(Duration::from_secs(20)) {
-            if matches!(m.outcome, Outcome::Ready { .. }) {
-                okc = 1;
-            }
+        if let Ok(m) = rx.recv_timeout(Duration::from_secs(20))
+            && matches!(m.outcome, Outcome::Ready { .. })
+        {
+            okc = 1;
         }
         let after = cache.stats();
         println!(

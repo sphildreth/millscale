@@ -473,7 +473,10 @@ fn probe_dims(path: &Path) -> Result<(u32, u32), String> {
     reader.into_dimensions().map_err(|e| e.to_string())
 }
 
-fn decode_thumb(path: &Path, cw: u32, ch: u32) -> (f64, Result<(Vec<Px>, u32, u32, f64), String>) {
+/// Decoded thumbnail plus source width/height and decode time, or an error.
+type DecodedThumb = Result<(Vec<Px>, u32, u32, f64), String>;
+
+fn decode_thumb(path: &Path, cw: u32, ch: u32) -> (f64, DecodedThumb) {
     let t0 = Instant::now();
     let dims = probe_dims(path);
     let probe_ms = t0.elapsed().as_secs_f64() * 1000.0;

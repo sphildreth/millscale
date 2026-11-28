@@ -98,15 +98,15 @@ pub fn yuv420_to_rgb_scaled(
     if w == 0 || h == 0 || tw == 0 || th == 0 {
         return Err(MediaError::Decode("zero dimension".into()));
     }
-    let cw = (w + 1) / 2;
-    let ch = (h + 1) / 2;
+    let cw = w.div_ceil(2);
+    let ch = h.div_ceil(2);
     if f.y.len() < (w as usize) * (h as usize)
         || f.cb.len() < (cw as usize) * (ch as usize)
         || f.cr.len() < (cw as usize) * (ch as usize)
     {
         return Err(MediaError::Decode("plane size mismatch".into()));
     }
-    let (tcw, tch) = ((tw + 1) / 2, (th + 1) / 2);
+    let (tcw, tch) = (tw.div_ceil(2), th.div_ceil(2));
     let y = resize::plane(&f.y, w, h, tw, th);
     let cb = resize::plane(&f.cb, cw, ch, tcw, tch);
     let cr = resize::plane(&f.cr, cw, ch, tcw, tch);

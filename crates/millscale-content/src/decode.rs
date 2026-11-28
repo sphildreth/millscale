@@ -196,10 +196,10 @@ fn full_or_scaled(
     tw: u32,
     th: u32,
 ) -> Result<(Vec<u8>, u32, u32, DecodePath, u64), DecodeError> {
-    if p.format == Format::Jpeg {
-        if let Some(v) = jpeg_scaled(path, tw, th) {
-            return Ok(v);
-        }
+    if p.format == Format::Jpeg
+        && let Some(v) = jpeg_scaled(path, tw, th)
+    {
+        return Ok(v);
     }
     full_decode(path, p)
 }
@@ -243,7 +243,7 @@ fn full_decode(
     let len = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
     let mut reader = image::ImageReader::open(path)?.with_guessed_format()?;
     let mut limits = image::Limits::default();
-    limits.max_alloc = Some(MAX_DECODE_BYTES as u64);
+    limits.max_alloc = Some(MAX_DECODE_BYTES);
     limits.max_image_width = Some(65_535);
     limits.max_image_height = Some(65_535);
     reader.limits(limits);
@@ -301,8 +301,10 @@ fn resize(
         let s = Image::from_vec_u8(sw, sh, rgb.to_vec(), PixelType::U8x3)
             .map_err(|e| DecodeError::Decode(format!("src image: {e}")))?;
         let mut d = Image::new(tw, th, PixelType::U8x3);
-        let mut opt = ResizeOptions::default();
-        opt.algorithm = q.alg();
+        let opt = ResizeOptions {
+            algorithm: q.alg(),
+            ..Default::default()
+        };
         Resizer::new()
             .resize(&s, &mut d, Some(&opt))
             .map_err(|e| DecodeError::Decode(format!("resize: {e}")))?;
@@ -310,7 +312,7 @@ fn resize(
     };
 
     let mut px = Vec::with_capacity((tw as usize) * (th as usize));
-    for c in buf.chunks_exact(3) {
+    for c in buf.as_chunks::<3>().0 {
         px.push(((c[0] as u32) << 16) | ((c[1] as u32) << 8) | c[2] as u32);
     }
     Ok(px)

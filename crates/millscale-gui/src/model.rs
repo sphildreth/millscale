@@ -58,21 +58,11 @@ impl Mode {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 pub struct Meta {
     pub size: u64,
     pub mtime: i64,
     pub loaded: bool,
-}
-
-impl Default for Meta {
-    fn default() -> Self {
-        Self {
-            size: 0,
-            mtime: 0,
-            loaded: false,
-        }
-    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -83,6 +73,9 @@ pub enum ThumbState {
     Failed,
 }
 
+/// A decoded thumbnail shared with the cache: pixels plus source dimensions.
+pub type ThumbPx = (Arc<Vec<Px>>, u32, u32);
+
 pub struct Pane {
     pub cwd: PathBuf,
     pub table: NameTable,
@@ -91,7 +84,7 @@ pub struct Pane {
     pub meta: Vec<Meta>,
     pub thumbs: Vec<ThumbState>,
     /// Decoded thumbnail per *entry* index, shared with the cache.
-    pub thumb_img: Vec<Option<(Arc<Vec<Px>>, u32, u32)>>,
+    pub thumb_img: Vec<Option<ThumbPx>>,
     /// Earliest time this entry may be retried after a transient failure.
     pub retry_at: Vec<Option<std::time::Instant>>,
     /// Consecutive failures, used to grow the backoff.

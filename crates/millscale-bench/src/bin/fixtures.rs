@@ -87,7 +87,7 @@ fn make_entries(dir: &Path, n: usize) {
         if File::create(&p).is_ok() {
             made += 1;
         }
-        if made % 100_000 == 0 {
+        if made.is_multiple_of(100_000) {
             print!("\r  {:<28} {:>9} / {n}", short(dir), existing + made);
             use std::io::Write;
             let _ = std::io::stdout().flush();
@@ -132,30 +132,30 @@ fn make_photos(dir: &Path, n: usize, master_count: usize, source: Option<&Path>)
     let mut masters: Vec<PathBuf> = Vec::new();
 
     // Real photographs, if the caller pointed us at some.
-    if let Some(src) = source {
-        if let Ok(rd) = std::fs::read_dir(src) {
-            let mut v: Vec<PathBuf> = rd
-                .flatten()
-                .map(|e| e.path())
-                .filter(|p| {
-                    matches!(
-                        p.extension()
-                            .and_then(|e| e.to_str())
-                            .map(|e| e.to_ascii_lowercase())
-                            .as_deref(),
-                        Some("jpg") | Some("jpeg")
-                    )
-                })
-                .collect();
-            v.sort();
-            v.truncate(master_count / 2);
-            for (i, p) in v.into_iter().enumerate() {
-                let dst = mdir.join(format!("real_{i:03}.jpg"));
-                if !dst.exists() {
-                    let _ = std::fs::copy(&p, &dst);
-                }
-                masters.push(dst);
+    if let Some(src) = source
+        && let Ok(rd) = std::fs::read_dir(src)
+    {
+        let mut v: Vec<PathBuf> = rd
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                matches!(
+                    p.extension()
+                        .and_then(|e| e.to_str())
+                        .map(|e| e.to_ascii_lowercase())
+                        .as_deref(),
+                    Some("jpg") | Some("jpeg")
+                )
+            })
+            .collect();
+        v.sort();
+        v.truncate(master_count / 2);
+        for (i, p) in v.into_iter().enumerate() {
+            let dst = mdir.join(format!("real_{i:03}.jpg"));
+            if !dst.exists() {
+                let _ = std::fs::copy(&p, &dst);
             }
+            masters.push(dst);
         }
     }
 
@@ -218,7 +218,7 @@ fn make_photos(dir: &Path, n: usize, master_count: usize, source: Option<&Path>)
         };
         let dst = dir.join(format!("p{i:05}.jpg"));
         let _ = std::fs::copy(src, &dst);
-        if (i - existing) % 500 == 0 {
+        if (i - existing).is_multiple_of(500) {
             print!("\r  {:<28} {:>9} / {n}", short(dir), i);
             use std::io::Write;
             let _ = std::io::stdout().flush();
@@ -304,7 +304,7 @@ fn encode_master(path: &Path, w: u32, h: u32, seed: u64) -> std::io::Result<()> 
     let mut wtr = BufWriter::with_capacity(1 << 20, f);
     let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut wtr, 85);
     enc.encode(&buf, w, h, image::ExtendedColorType::Rgb8)
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))?;
+        .map_err(|e| std::io::Error::other(e.to_string()))?;
     Ok(())
 }
 
@@ -382,5 +382,5 @@ fn make_exif_variant(src: &Path, dst: &Path, orient: u16) -> std::io::Result<()>
 }
 
 fn io_err(e: impl std::fmt::Display) -> std::io::Error {
-    std::io::Error::new(std::io::ErrorKind::Other, e.to_string())
+    std::io::Error::other(e.to_string())
 }

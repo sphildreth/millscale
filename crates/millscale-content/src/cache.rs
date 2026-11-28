@@ -322,15 +322,15 @@ impl DiskCache {
         }
 
         let mut px = Vec::with_capacity((pw * ph) as usize);
-        for c in payload.chunks_exact(4) {
-            px.push(u32::from_le_bytes([c[0], c[1], c[2], c[3]]));
+        for c in payload.as_chunks::<4>().0 {
+            px.push(u32::from_le_bytes(*c));
         }
 
         let t = self.tick.fetch_add(1, Ordering::Relaxed);
-        if let Ok(mut idx) = self.idx.lock() {
-            if let Some(e) = idx.map.get_mut(&key.hash) {
-                e.last = t;
-            }
+        if let Ok(mut idx) = self.idx.lock()
+            && let Some(e) = idx.map.get_mut(&key.hash)
+        {
+            e.last = t;
         }
         Counters::bump(&self.c.hits, 1);
         Some((px, pw, ph, kind, duration_ms))
@@ -406,10 +406,10 @@ impl DiskCache {
 
     fn discard(&self, p: &Path, hash: &u64, _corrupt: bool) {
         let _ = fs::remove_file(p);
-        if let Ok(mut idx) = self.idx.lock() {
-            if let Some(e) = idx.map.remove(hash) {
-                idx.bytes -= e.bytes as usize;
-            }
+        if let Ok(mut idx) = self.idx.lock()
+            && let Some(e) = idx.map.remove(hash)
+        {
+            idx.bytes -= e.bytes as usize;
         }
     }
 

@@ -75,7 +75,7 @@ impl Track {
         let mut lo = 0usize;
         let mut hi = self.stts.len() - 1;
         while lo < hi {
-            let mid = (lo + hi + 1) / 2;
+            let mid = lo + (hi - lo).div_ceil(2);
             if self.stts[mid].first_sample as usize <= i {
                 lo = mid;
             } else {
@@ -114,7 +114,7 @@ impl Track {
         let mut lo = 0usize;
         let mut hi = self.stts.len() - 1;
         while lo < hi {
-            let mid = (lo + hi + 1) / 2;
+            let mid = lo + (hi - lo).div_ceil(2);
             if self.stts[mid].first_time <= target {
                 lo = mid;
             } else {
@@ -139,7 +139,7 @@ impl Track {
         let mut lo = 0usize;
         let mut hi = self.chunk_first.len() - 1;
         while lo < hi {
-            let mid = (lo + hi + 1) / 2;
+            let mid = lo + (hi - lo).div_ceil(2);
             if self.chunk_first[mid] as usize <= i {
                 lo = mid;
             } else {
@@ -148,8 +148,8 @@ impl Track {
         }
         let start = self.chunk_first[lo] as usize;
         let mut off = self.chunk_offsets[lo];
-        for k in start..i {
-            off += self.sizes[k] as u64;
+        if let Some(samples) = self.sizes.get(start..i) {
+            off += samples.iter().map(|&s| s as u64).sum::<u64>();
         }
         Some((off, self.sizes[i]))
     }

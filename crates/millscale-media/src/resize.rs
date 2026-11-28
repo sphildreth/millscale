@@ -36,8 +36,10 @@ pub fn plane(src: &[u8], sw: u32, sh: u32, dw: u32, dh: u32) -> Vec<u8> {
         Err(_) => return vec![0; (dw as usize) * (dh as usize)],
     };
     let mut d = Image::new(dw, dh, PixelType::U8);
-    let mut opt = ResizeOptions::default();
-    opt.algorithm = ResizeAlg::Convolution(FilterType::Bilinear);
+    let opt = ResizeOptions {
+        algorithm: ResizeAlg::Convolution(FilterType::Bilinear),
+        ..Default::default()
+    };
     if Resizer::new().resize(&s, &mut d, Some(&opt)).is_err() {
         return vec![0; (dw as usize) * (dh as usize)];
     }

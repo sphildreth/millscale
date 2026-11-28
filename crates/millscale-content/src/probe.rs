@@ -299,15 +299,16 @@ fn exif_in_tiff(t: &[u8], abs_tiff: u64) -> Option<ExifData> {
                 }
                 Some(())
             });
-            if let (Some(o), Some(l)) = (joff, jlen) {
-                if comp.is_none() || comp == Some(6) {
-                    if l > 0 && l <= MAX_EXIF_THUMB && o > 8 {
-                        thumb = Some(ThumbRef {
-                            offset: abs_tiff + o as u64,
-                            len: l,
-                        });
-                    }
-                }
+            if let (Some(o), Some(l)) = (joff, jlen)
+                && (comp.is_none() || comp == Some(6))
+                && l > 0
+                && l <= MAX_EXIF_THUMB
+                && o > 8
+            {
+                thumb = Some(ThumbRef {
+                    offset: abs_tiff + o as u64,
+                    len: l,
+                });
             }
         }
     }

@@ -1,6 +1,8 @@
 # Millscale
 
-**A bare-metal, Rust-native, multi-pane file manager for Linux.**
+**Engineered for speed. Designed to just work.**
+
+Pure Rust. Bare-metal performance. Zero plugin headaches.
 
 Classic commander productivity. Native image and video thumbnails. No thumbnailer
 plugins, no FFmpeg runtime dependency, no webview, and no unnecessary background work.

@@ -108,7 +108,7 @@ fn fmt_int(n: u64) -> String {
     let s = n.to_string();
     let mut out = String::with_capacity(s.len() + s.len() / 3);
     for (i, c) in s.chars().enumerate() {
-        if i > 0 && (s.len() - i) % 3 == 0 {
+        if i > 0 && (s.len() - i).is_multiple_of(3) {
             out.push(',');
         }
         out.push(c);
@@ -376,7 +376,7 @@ fn main() {
     let needles: Vec<Vec<u8>> = table
         .ents
         .iter()
-        .step_by(997.max(1))
+        .step_by(997)
         .map(|e| {
             let mut k = Vec::new();
             fold_ascii(e.name(&table), &mut k);
@@ -547,7 +547,7 @@ fn main() {
     }
     if clone_ok {
         let ops = 1;
-        let v: Vec<f64> = clone_v.iter().map(|x| *x).collect();
+        let v: Vec<f64> = clone_v.to_vec();
         krows.push(row(&clk, "FICLONE 64 MiB (per file)", ops, v));
     } else {
         println!("  note: FICLONE unsupported on this filesystem; reflink tier skipped");

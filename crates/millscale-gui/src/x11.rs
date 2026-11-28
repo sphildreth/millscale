@@ -190,16 +190,16 @@ impl X11 {
     }
 
     pub fn set_title(&self, title: &str) {
-        if let Ok(a) = self.conn.intern_atom(false, b"_NET_WM_NAME") {
-            if let Ok(r) = a.reply() {
-                let _ = self.conn.change_property8(
-                    PropMode::REPLACE,
-                    self.win,
-                    r.atom,
-                    AtomEnum::STRING,
-                    title.as_bytes(),
-                );
-            }
+        if let Ok(a) = self.conn.intern_atom(false, b"_NET_WM_NAME")
+            && let Ok(r) = a.reply()
+        {
+            let _ = self.conn.change_property8(
+                PropMode::REPLACE,
+                self.win,
+                r.atom,
+                AtomEnum::STRING,
+                title.as_bytes(),
+            );
         }
     }
 
@@ -257,10 +257,7 @@ impl X11 {
     }
 
     pub fn poll_event(&mut self) -> Option<Event> {
-        match self.conn.poll_for_event() {
-            Ok(e) => e,
-            Err(_) => None,
-        }
+        self.conn.poll_for_event().unwrap_or_default()
     }
 
     pub fn flush(&self) {

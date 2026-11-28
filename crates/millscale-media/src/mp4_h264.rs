@@ -129,7 +129,7 @@ pub fn decode_keyframe(path: &std::path::Path, pct: u32) -> Result<(DecodedYuv, 
             // Decoded pictures are macroblock-aligned; allocating the cropped size
             // makes the deblocker read past the plane.
             let aw = sps.pic_width_in_mbs() * 16;
-            let ah = ((ch + 15) / 16) * 16;
+            let ah = ch.div_ceil(16) * 16;
 
             if pic.is_none() {
                 let (mm, rr) = vui_policy(&sps, ch);
@@ -221,7 +221,7 @@ fn picture_to_yuv(pic: &Picture, cw: u32, ch: u32) -> DecodedYuv {
             oy[r * ow + c] = y[r * pw as usize + c].clamp(0, 255) as u8;
         }
     }
-    let (ocw, och) = ((ow + 1) / 2, (oh + 1) / 2);
+    let (ocw, och) = (ow.div_ceil(2), oh.div_ceil(2));
     let mut ocb = vec![128u8; ocw * och];
     let mut ocr = vec![128u8; ocw * och];
     for r in 0..och {

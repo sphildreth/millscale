@@ -274,10 +274,10 @@ fn find_font(candidates: &[&str]) -> Option<(Vec<u8>, String)> {
     }
     for want in candidates {
         for root in &roots {
-            if let Some(p) = walk_find(root, want, 6) {
-                if let Ok(b) = std::fs::read(&p) {
-                    return Some((b, p.display().to_string()));
-                }
+            if let Some(p) = walk_find(root, want, 6)
+                && let Ok(b) = std::fs::read(&p)
+            {
+                return Some((b, p.display().to_string()));
             }
         }
     }
@@ -389,6 +389,8 @@ impl Fonts {
     }
 
     /// Draw at (x, baseline). Returns the advance width.
+    // Flat, by-value arguments keep the innermost glyph loop free of indirection.
+    #[allow(clippy::too_many_arguments)]
     pub fn draw(
         &mut self,
         cv: &mut Canvas,
@@ -429,6 +431,7 @@ impl Fonts {
     }
 
     /// Draw, truncating with an ellipsis to fit `max_w` pixels.
+    #[allow(clippy::too_many_arguments)]
     pub fn draw_fit(
         &mut self,
         cv: &mut Canvas,

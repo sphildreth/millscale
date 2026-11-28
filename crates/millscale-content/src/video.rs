@@ -42,7 +42,7 @@ pub fn decode(path: &Path, tw: u32, th: u32, pct: u32) -> Result<VideoThumb, Str
     };
     let t = millscale_media::thumbnail(path, p).map_err(|e| e.to_string())?;
     let mut px = Vec::with_capacity(t.rgb.len() / 3);
-    for c in t.rgb.chunks_exact(3) {
+    for c in t.rgb.as_chunks::<3>().0 {
         px.push(((c[0] as u32) << 16) | ((c[1] as u32) << 8) | c[2] as u32);
     }
     Ok(VideoThumb {

@@ -237,6 +237,7 @@ impl<'a> Pen<'a> {
             .draw(self.cv, size, bold, x - self.ox, base - self.oy, s, c)
     }
     #[inline]
+    #[allow(clippy::too_many_arguments)]
     fn text_fit(
         &mut self,
         size: f32,
@@ -711,9 +712,9 @@ impl App {
         match ev {
             Event::Expose(_) => self.invalidate_all(),
             Event::ConfigureNotify(c) => {
-                if c.width as u16 != self.x.w || c.height as u16 != self.x.h {
-                    self.x.w = c.width as u16;
-                    self.x.h = c.height as u16;
+                if c.width != self.x.w || c.height != self.x.h {
+                    self.x.w = c.width;
+                    self.x.h = c.height;
                     self.invalidate_all();
                 }
             }
@@ -975,10 +976,8 @@ impl App {
                         p.reason[e] = 0;
                     }
                 }
-                if first {
-                    if let Some(t) = self.nav_t0 {
-                        self.first_thumb_ms = Some(t.elapsed().as_secs_f64() * 1e3);
-                    }
+                if first && let Some(t) = self.nav_t0 {
+                    self.first_thumb_ms = Some(t.elapsed().as_secs_f64() * 1e3);
                 }
                 self.dirty_item_by_entry(pane, e);
                 if is_preview {
@@ -1037,10 +1036,12 @@ impl App {
                 ready += 1;
             }
         }
-        if needed > 0 && ready >= needed && self.viewport_done_ms.is_none() {
-            if let Some(t) = self.nav_t0 {
-                self.viewport_done_ms = Some(t.elapsed().as_secs_f64() * 1e3);
-            }
+        if needed > 0
+            && ready >= needed
+            && self.viewport_done_ms.is_none()
+            && let Some(t) = self.nav_t0
+        {
+            self.viewport_done_ms = Some(t.elapsed().as_secs_f64() * 1e3);
         }
     }
 
@@ -1288,10 +1289,10 @@ impl App {
                     if self.panes[i].thumbs[e] != ThumbState::None {
                         continue;
                     }
-                    if let Some(t) = self.panes[i].retry_at[e] {
-                        if t > now {
-                            continue;
-                        }
+                    if let Some(t) = self.panes[i].retry_at[e]
+                        && t > now
+                    {
+                        continue;
                     }
                 }
 
@@ -1400,15 +1401,15 @@ impl App {
             self.tel.first_paint_ms = Some(self.startup.elapsed().as_secs_f64() * 1000.0);
         }
         for i in 0..2 {
-            if let Some(t) = self.first_paint_pending[i] {
-                if self.panes[i].len() > 0 || self.panes[i].err.is_some() {
-                    // Scan start → the frame that actually shows the listing.
-                    let ms = t.elapsed().as_secs_f64() * 1000.0;
-                    if self.tel.content_paint_ms[i].is_none() {
-                        self.tel.content_paint_ms[i] = Some(ms);
-                    }
-                    self.first_paint_pending[i] = None;
+            if let Some(t) = self.first_paint_pending[i]
+                && (self.panes[i].len() > 0 || self.panes[i].err.is_some())
+            {
+                // Scan start → the frame that actually shows the listing.
+                let ms = t.elapsed().as_secs_f64() * 1000.0;
+                if self.tel.content_paint_ms[i].is_none() {
+                    self.tel.content_paint_ms[i] = Some(ms);
                 }
+                self.first_paint_pending[i] = None;
             }
         }
     }
@@ -1825,21 +1826,20 @@ impl App {
         if per_entry != 0 {
             let txt = format!("no thumbnail: {}", self.reason_text(per_entry));
             pen.text_fit(FS_SMALL, false, lr.x + 10, y + 94, &txt, lr.w - 20, WARN);
-        } else if let Some((reason, _)) = &self.last_failure {
-            if p.dtype(item) != millscale_io::DT_DIR
-                && !reason.is_empty()
-                && p.thumbs.get(e) != Some(&ThumbState::Ready)
-            {
-                pen.text_fit(
-                    FS_SMALL,
-                    false,
-                    lr.x + 10,
-                    y + 94,
-                    &format!("retrying: {reason}"),
-                    lr.w - 20,
-                    WARN,
-                );
-            }
+        } else if let Some((reason, _)) = &self.last_failure
+            && p.dtype(item) != millscale_io::DT_DIR
+            && !reason.is_empty()
+            && p.thumbs.get(e) != Some(&ThumbState::Ready)
+        {
+            pen.text_fit(
+                FS_SMALL,
+                false,
+                lr.x + 10,
+                y + 94,
+                &format!("retrying: {reason}"),
+                lr.w - 20,
+                WARN,
+            );
         }
     }
 
@@ -2046,11 +2046,11 @@ impl App {
 
     fn autopilot(&mut self) {
         if let Some(t0) = self.scroll_start {
-            if let Some(d) = self.args.scroll_bench {
-                if t0.elapsed().as_secs_f64() >= d {
-                    self.running = false;
-                    return;
-                }
+            if let Some(d) = self.args.scroll_bench
+                && t0.elapsed().as_secs_f64() >= d
+            {
+                self.running = false;
+                return;
             }
             if self.scroll_tick.elapsed().as_millis() >= 10 {
                 self.scroll_tick = Instant::now();
@@ -2066,17 +2066,17 @@ impl App {
                 self.scroll_by(0, d);
             }
         }
-        if let Some(ms) = self.args.rescan_every {
-            if self.last_rescan.elapsed().as_millis() as u64 >= ms {
-                self.last_rescan = Instant::now();
-                let p = self.panes[0].cwd.clone();
-                self.navigate(0, p);
-            }
+        if let Some(ms) = self.args.rescan_every
+            && self.last_rescan.elapsed().as_millis() as u64 >= ms
+        {
+            self.last_rescan = Instant::now();
+            let p = self.panes[0].cwd.clone();
+            self.navigate(0, p);
         }
-        if let Some(d) = self.args.exit_after {
-            if self.startup.elapsed().as_secs_f64() >= d {
-                self.running = false;
-            }
+        if let Some(d) = self.args.exit_after
+            && self.startup.elapsed().as_secs_f64() >= d
+        {
+            self.running = false;
         }
     }
 

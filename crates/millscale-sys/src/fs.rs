@@ -108,7 +108,7 @@ pub unsafe fn statx(dirfd: i32, path: *const u8, flags: i32, mask: u32) -> SysRe
 /// Stat an open fd without touching a pathname (`AT_EMPTY_PATH`).
 #[inline(always)]
 pub fn fstatx(fd: i32, flags: i32, mask: u32) -> SysResult<Statx> {
-    unsafe { statx(fd, b"\0".as_ptr(), flags | AT_EMPTY_PATH, mask) }
+    unsafe { statx(fd, c"".as_ptr().cast(), flags | AT_EMPTY_PATH, mask) }
 }
 
 // ------------------------------------------------------------------ mutate

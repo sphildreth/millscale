@@ -223,7 +223,7 @@ fn trailing_padding_is_tolerated() {
     let mut data = std::fs::read(&src).unwrap();
     for pad in 1..=7u8 {
         let mut d = data.clone();
-        d.extend(std::iter::repeat(0u8).take(pad as usize));
+        d.extend(std::iter::repeat_n(0u8, pad as usize));
         let p = std::env::temp_dir().join(format!("pad{pad}.mp4"));
         std::fs::write(&p, &d).unwrap();
         let probe = inventory::probe(&p).unwrap_or_else(|e| panic!("pad {pad}: {e}"));

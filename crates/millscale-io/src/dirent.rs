@@ -141,7 +141,7 @@ pub fn scan(fd: i32, buf: &mut [u8], out: &mut NameTable) -> SysResult<()> {
         if n == 0 {
             return Ok(());
         }
-        parse_into(&mut buf[..n], out, true);
+        parse_into(&buf[..n], out, true);
     }
 }
 

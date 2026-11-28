@@ -99,6 +99,10 @@ pub mod raw {
         ret
     }
 
+    /// Issue syscall `n` with five arguments.
+    ///
+    /// # Safety
+    /// The caller must pass arguments valid for the given syscall number.
     #[inline(always)]
     pub unsafe fn syscall5(
         n: usize,
@@ -111,26 +115,46 @@ pub mod raw {
         unsafe { syscall6(n, a1, a2, a3, a4, a5, 0) }
     }
 
+    /// Issue syscall `n` with four arguments.
+    ///
+    /// # Safety
+    /// The caller must pass arguments valid for the given syscall number.
     #[inline(always)]
     pub unsafe fn syscall4(n: usize, a1: usize, a2: usize, a3: usize, a4: usize) -> isize {
         unsafe { syscall6(n, a1, a2, a3, a4, 0, 0) }
     }
 
+    /// Issue syscall `n` with three arguments.
+    ///
+    /// # Safety
+    /// The caller must pass arguments valid for the given syscall number.
     #[inline(always)]
     pub unsafe fn syscall3(n: usize, a1: usize, a2: usize, a3: usize) -> isize {
         unsafe { syscall6(n, a1, a2, a3, 0, 0, 0) }
     }
 
+    /// Issue syscall `n` with two arguments.
+    ///
+    /// # Safety
+    /// The caller must pass arguments valid for the given syscall number.
     #[inline(always)]
     pub unsafe fn syscall2(n: usize, a1: usize, a2: usize) -> isize {
         unsafe { syscall6(n, a1, a2, 0, 0, 0, 0) }
     }
 
+    /// Issue syscall `n` with one argument.
+    ///
+    /// # Safety
+    /// The caller must pass arguments valid for the given syscall number.
     #[inline(always)]
     pub unsafe fn syscall1(n: usize, a1: usize) -> isize {
         unsafe { syscall6(n, a1, 0, 0, 0, 0, 0) }
     }
 
+    /// Issue syscall `n` with no arguments.
+    ///
+    /// # Safety
+    /// The caller must pass arguments valid for the given syscall number.
     #[inline(always)]
     pub unsafe fn syscall0(n: usize) -> isize {
         unsafe { syscall6(n, 0, 0, 0, 0, 0, 0) }
