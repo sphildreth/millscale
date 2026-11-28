@@ -118,6 +118,7 @@ reported as misses.
 | 100k detailed first useful paint | **52.7 ms** (enumeration 30.3 ms) |
 | Idle 20 s warm | 8 paints, final CPU **0.00%**, 0.40% average incl. startup |
 | Peak worker count | 3; 0 crashes/timeouts/restarts in the soak |
+| 100k scroll after corner AA | p50 3.29 / p95 4.72 / p99 7.29 ms app frame time |
 
 ### 30-minute soak
 

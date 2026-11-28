@@ -195,6 +195,7 @@ compositor/upload cost.
 | 54-tile gallery, warm cache | first thumbnail 23.7 ms, viewport complete **36.6 ms**, app RSS/aggregate 57.8 MiB, 54/54 cache hits |
 | 35-tile gallery (medium), cold / warm | 147.6 ms / 29.4 ms viewport complete |
 | 100k entries, detailed, first useful listing paint | **52.7 ms** (enumeration 30.3 ms, first window paint 13.0 ms, app RSS 73.4 MiB) |
+| 100k entries, scripted scroll, app frame p50/p95/p99 | 3.29 / 4.72 / **7.29 ms** (post-corner release, 8 s, within 16.7 ms target) |
 | Idle 20 s, warm cache, no overlay | 8 paints, final CPU sample **0.00%**, 0.40% average including startup, aggregate RSS 57.7 MiB |
 | Cold format gallery (7 synthetic files) | viewport complete 34.9 ms, 7 decodes, 0 failures |
 
@@ -306,8 +307,9 @@ Real captures in `design/ui/implementation/session-02/`:
 | `11-diagnostics.png` | Worker counters, aggregate RSS, cache/queue |
 | `12-corner-detail.png` | Unretouched 3× pixel enlargement of dialog, focus and button corners |
 
-Fixtures are synthetic; no personal media, paths or caches appear. The WM limited
-the 1920 capture to 1920×1048; other captures are 1600×1000.
+Fixtures are synthetic; no personal media, paths or caches appear. Captures are
+1600×1000 unless the window manager allowed the requested 1920×1080 client area
+(`01` is 1920×1080, `08` is 1920×1048).
 
 ## Known problems and retained backlog
 
