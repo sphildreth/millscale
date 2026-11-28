@@ -4,7 +4,7 @@
 //! `render.rs`; background I/O in `work.rs` and the content engine. The UI
 //! thread never enumerates, stats, decodes or reads a previewed file.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::Receiver;
@@ -23,6 +23,7 @@ use crate::config::{
 };
 use crate::geom::Rect;
 use crate::icons::Icon;
+use crate::keymap::{self, Chord, Context, Keymap, Profile};
 use crate::theme::{self, Metrics};
 use crate::work::{MetaReq, Msg, TextReq, Work};
 
@@ -182,8 +183,9 @@ usage: millscale [options]
   --dump FILE              write telemetry JSON on exit
   -h, --help               this text
 
-keys: Ctrl+K command palette · Ctrl+L path · Ctrl+F filter · Ctrl+, settings
-      Space quick look · F3 viewer · Ctrl+1 detailed · Ctrl+2 thumbnails
+keys: F1 help · F5 copy · F6 move · F7 new folder · F8 trash · F10 menu
+      Space quick look · F3 viewer · Ctrl+1 thumbnails · Ctrl+2 details
+      Ctrl+K palette · Ctrl+L path · Ctrl+, settings · Ctrl+Shift+1..5 layouts
       Tab pane · Alt+Left/Right/Up history/parent · Ctrl+T/W tabs · Ctrl+Q quit"
     );
 }
@@ -207,6 +209,8 @@ pub enum EditTarget {
     Path,
     Filter,
     Palette,
+    HelpSearch,
+    KeyboardSearch,
 }
 
 pub struct Edit {
@@ -231,6 +235,68 @@ pub struct PaletteState {
 pub struct SettingsUi {
     pub cat: usize,
     pub focus: usize,
+    /// Keyboard Shortcuts screen state.
+    pub kb_sel: usize,
+    pub kb_scroll: usize,
+    pub kb_shortcut: usize,
+    pub kb_search: String,
+    pub capture: Option<KeyboardCapture>,
+    pub conflict: Option<KeyboardConflict>,
+    pub kb_show: KeyboardFilter,
+    pub kb_category: Option<commands::Category>,
+    pub reset_arm: Option<Instant>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub enum KeyboardFilter {
+    #[default]
+    All,
+    Assigned,
+    Unassigned,
+    Modified,
+}
+
+impl KeyboardFilter {
+    pub fn label(self) -> &'static str {
+        match self {
+            KeyboardFilter::All => "All",
+            KeyboardFilter::Assigned => "Assigned",
+            KeyboardFilter::Unassigned => "Unassigned",
+            KeyboardFilter::Modified => "Modified",
+        }
+    }
+    pub fn next(self) -> Self {
+        match self {
+            KeyboardFilter::All => KeyboardFilter::Assigned,
+            KeyboardFilter::Assigned => KeyboardFilter::Unassigned,
+            KeyboardFilter::Unassigned => KeyboardFilter::Modified,
+            KeyboardFilter::Modified => KeyboardFilter::All,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum KeyboardCapture {
+    /// Replace the selected shortcut slot.
+    Replace(Cmd, usize),
+    /// Append a new shortcut to the command.
+    Add(Cmd),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct KeyboardConflict {
+    pub cmd: Cmd,
+    pub chord: Chord,
+    pub other: Cmd,
+    pub slot: Option<usize>,
+}
+
+/// Filesystem items placed on the X11 clipboard. This only advertises URIs;
+/// no file content is read or written until a paste is explicitly confirmed.
+#[derive(Clone, Debug)]
+pub struct ClipboardFiles {
+    pub paths: Vec<PathBuf>,
+    pub cut: bool,
 }
 
 pub struct QuickState {
@@ -368,6 +434,15 @@ pub struct App {
     pub menu: MenuState,
     pub hover: Hover,
     pub clipboard: Option<String>,
+    /// File clipboard payload advertised alongside the text path clipboard.
+    pub clipboard_files: Option<ClipboardFiles>,
+    pub keymap: Keymap,
+    pub help_query: String,
+    pub help_scroll: usize,
+    /// Recently closed tabs, newest last, for Ctrl+Shift+T.
+    pub closed_tabs: Vec<(PaneId, Tab)>,
+    /// Keycodes currently held down. Used to suppress non-repeatable commands.
+    pressed_keys: HashSet<u8>,
     pub mouse: (i32, i32),
     pub drag: Option<Drag>,
     pub msg: Option<(String, Instant, bool)>,
@@ -411,6 +486,7 @@ impl App {
             Config::load()
         };
         let mut cfg = cfg;
+        let mut warns = warns;
         if let Some(mb) = args.cache_mb {
             cfg.cache_mb = mb as u32;
         }
@@ -457,6 +533,20 @@ impl App {
         let right = args.right.clone().unwrap_or_else(|| home.clone());
 
         let show_metrics = app_show_metrics(&cfg);
+        let mut keymap = cfg.keymap();
+        let ambiguities = keymap.ambiguities();
+        if let Some((chord, a, b)) = ambiguities.first() {
+            // A hand-edited config can create an ambiguous shortcut. Refuse the
+            // overrides rather than letting registry order decide silently.
+            warns.push(format!(
+                "keyboard shortcuts: {} is assigned to both {} and {}; overrides ignored and profile defaults restored",
+                chord.display(),
+                commands::command(*a).label,
+                commands::command(*b).label
+            ));
+            keymap.reset_all();
+            cfg.set_keymap(&keymap);
+        }
         let mut app = App {
             x,
             fonts: Some(fonts),
@@ -490,6 +580,12 @@ impl App {
             menu: MenuState::default(),
             hover: Hover::None,
             clipboard: None,
+            clipboard_files: None,
+            keymap,
+            help_query: String::new(),
+            help_scroll: 0,
+            closed_tabs: Vec::new(),
+            pressed_keys: HashSet::new(),
             mouse: (0, 0),
             drag: None,
             msg: None,
@@ -537,7 +633,9 @@ impl App {
         }
 
         let isolated = std::env::var_os("MILLSCALE_NO_CONFIG").is_some();
+        let fresh_window = std::env::var_os("MILLSCALE_NO_SESSION_RESTORE").is_some();
         let session = if !isolated
+            && !fresh_window
             && !app.args.no_session
             && app.cfg.restore_session
             && app.cfg.start_location == StartLocation::LastSession
@@ -569,7 +667,7 @@ impl App {
                 "quick" => app.open_quick(false),
                 "viewer" => app.open_quick(true),
                 "props" => app.open_props(),
-                "help" => app.overlay = Overlay::Help,
+                "help" => app.open_help(),
                 "diagnostics" => {
                     app.show_metrics = true;
                     app.overlay = Overlay::Diagnostics;
@@ -739,6 +837,11 @@ impl App {
     pub fn active_tab(&self) -> Option<&Tab> {
         self.active_pane().map(|p| p.tab())
     }
+    pub fn active_pane_mut(&mut self) -> Option<&mut Pane> {
+        let idx = self.pane_idx(self.active)?;
+        self.panes.get_mut(idx)
+    }
+
     pub fn active_tab_mut(&mut self) -> Option<&mut Tab> {
         self.pane_mut(self.active).map(|p| p.tab_mut())
     }
@@ -781,12 +884,66 @@ impl App {
 
     pub fn command_reason(&self, cmd: Cmd) -> Option<&'static str> {
         match cmd {
-            Cmd::Rename | Cmd::NewFolder | Cmd::Copy | Cmd::Move | Cmd::Trash => {
-                Some("File operations are disabled until the M3 safety milestone")
-            }
+            // Write operations remain gated behind the project's M3 safety
+            // milestone. The commands, shortcuts and UI exist and report an
+            // honest reason instead of pretending to work.
+            Cmd::Rename
+            | Cmd::NewFolder
+            | Cmd::Copy
+            | Cmd::Move
+            | Cmd::Trash
+            | Cmd::PermanentDelete
+            | Cmd::PasteFiles => Some("File operations are disabled until the M3 safety milestone"),
+            Cmd::Undo => Some("No supported file operation is available to undo"),
+            Cmd::Redo => Some("Nothing to redo"),
             Cmd::Edit => Some("External editor launch is not enabled in this build"),
             Cmd::Terminal => Some("External terminal launch is not enabled in this build"),
-
+            Cmd::CopyFiles | Cmd::CutFiles => {
+                let t = self.active_tab()?;
+                if t.len() == 0 {
+                    Some("Nothing is selected")
+                } else {
+                    None
+                }
+            }
+            Cmd::ToggleSelection | Cmd::InvertSelection => {
+                let t = self.active_tab()?;
+                if t.len() == 0 {
+                    Some("This folder is empty")
+                } else {
+                    None
+                }
+            }
+            Cmd::NextTab | Cmd::PrevTab => {
+                let p = self.active_pane()?;
+                if p.tabs.len() < 2 {
+                    Some("This pane has only one tab")
+                } else {
+                    None
+                }
+            }
+            Cmd::ReopenTab => {
+                if self.closed_tabs.is_empty() {
+                    Some("No recently closed tab")
+                } else {
+                    None
+                }
+            }
+            Cmd::SwapPanes | Cmd::SyncDir | Cmd::NextDestination => {
+                if self.visible_panes().len() < 2 {
+                    Some("Switch to a layout with at least two panes")
+                } else {
+                    None
+                }
+            }
+            Cmd::ZoomIn | Cmd::ZoomOut | Cmd::ZoomReset => {
+                let t = self.active_tab()?;
+                if t.mode != Mode::Thumbs {
+                    Some("Switch to thumbnail view to change thumbnail size")
+                } else {
+                    None
+                }
+            }
             Cmd::OpenExternal => {
                 let Some(t) = self.active_tab() else {
                     return Some("No active pane");
@@ -819,7 +976,7 @@ impl App {
             return;
         }
         match cmd {
-            Cmd::Help => self.open_overlay(Overlay::Help),
+            Cmd::Help => self.open_help(),
             Cmd::Viewer => self.open_quick(true),
             Cmd::QuickLook => self.open_quick(false),
             Cmd::Open => self.activate_selection(),
@@ -844,26 +1001,29 @@ impl App {
             Cmd::ToggleHidden => self.toggle_hidden(),
             Cmd::Refresh => self.refresh(),
             Cmd::Properties => self.open_props(),
-            Cmd::CopyPath => {
-                let text = self
-                    .active_tab()
-                    .map(|t| {
-                        if t.len() == 0 {
-                            t.cwd.display().to_string()
-                        } else {
-                            let item = t.sel.min(t.len() - 1);
-                            t.path(item).display().to_string()
-                        }
-                    })
-                    .unwrap_or_default();
-                if text.is_empty() {
-                    self.set_msg("Nothing to copy", false);
-                } else {
-                    self.x.own_clipboard();
-                    self.clipboard = Some(text.clone());
-                    self.set_msg("Path copied to clipboard", false);
-                }
+            Cmd::CopyPath => self.copy_paths_text(),
+            Cmd::CopyFiles => self.clipboard_copy(false),
+            Cmd::CutFiles => self.clipboard_copy(true),
+            Cmd::ToggleSelection => self.toggle_selection(),
+            Cmd::InvertSelection => self.invert_selection(),
+            Cmd::Home => {
+                let home = std::env::var_os("HOME")
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| PathBuf::from("/"));
+                self.navigate(home);
             }
+            Cmd::NextTab => self.cycle_tab(1),
+            Cmd::PrevTab => self.cycle_tab(-1),
+            Cmd::ReopenTab => self.reopen_tab(),
+            Cmd::SwapPanes => self.swap_panes(),
+            Cmd::SyncDir => self.sync_dir(),
+            Cmd::NextDestination => self.cycle_destination(),
+            Cmd::ZoomIn => self.zoom_thumbs(1),
+            Cmd::ZoomOut => self.zoom_thumbs(-1),
+            Cmd::ZoomReset => self.zoom_thumbs(0),
+            Cmd::ContextMenu => self.open_context_menu(),
+            Cmd::Quit => self.running = false,
+            Cmd::NewWindow => self.spawn_new_window(),
             Cmd::ToggleSidebar => {
                 self.cfg.sidebar = match self.cfg.sidebar {
                     SidebarMode::Expanded => SidebarMode::Rail,
@@ -909,7 +1069,300 @@ impl App {
             | Cmd::Move
             | Cmd::NewFolder
             | Cmd::Trash
+            | Cmd::PermanentDelete
+            | Cmd::PasteFiles
+            | Cmd::Undo
+            | Cmd::Redo
             | Cmd::Terminal => {}
+        }
+    }
+
+    // ------------------------------------------------------- command actions
+
+    fn open_help(&mut self) {
+        self.overlay = Overlay::Help;
+        self.help_query.clear();
+        self.help_scroll = 0;
+        self.edit = Some(Edit {
+            target: EditTarget::HelpSearch,
+            text: String::new(),
+            cursor: 0,
+            saved: String::new(),
+            select_all: false,
+        });
+        self.invalidate_all();
+    }
+
+    fn selected_paths(&self) -> Vec<PathBuf> {
+        let Some(t) = self.active_tab() else {
+            return Vec::new();
+        };
+        if t.len() == 0 {
+            return vec![t.cwd.clone()];
+        }
+        let mut entries: Vec<u32> = t.selected.iter().copied().collect();
+        if entries.is_empty() {
+            entries.push(t.entry(t.sel.min(t.len() - 1)));
+        }
+        entries.retain(|&e| (e as usize) < t.len());
+        entries.sort_unstable();
+        entries.into_iter().map(|e| t.path(e as usize)).collect()
+    }
+
+    fn copy_paths_text(&mut self) {
+        let paths = self.selected_paths();
+        if paths.is_empty() {
+            self.set_msg("Nothing to copy", false);
+            return;
+        }
+        let text = paths
+            .iter()
+            .map(|p| p.display().to_string())
+            .collect::<Vec<_>>()
+            .join("\n");
+        self.x.own_clipboard();
+        self.clipboard = Some(text);
+        self.clipboard_files = None;
+        let n = paths.len();
+        self.set_msg(
+            &if n == 1 {
+                "Path copied to clipboard".to_string()
+            } else {
+                format!("{n} paths copied to clipboard")
+            },
+            false,
+        );
+    }
+
+    /// Advertise selected files as `text/uri-list` plus the GNOME/KDE cut
+    /// markers. This is non-destructive: no file is read, copied or moved
+    /// until a paste operation (which remains M3-gated) is requested.
+    fn clipboard_copy(&mut self, cut: bool) {
+        let paths = self.selected_paths();
+        if paths.is_empty() {
+            self.set_msg("Nothing to copy", false);
+            return;
+        }
+        self.x.own_clipboard();
+        // The text fallback is the newline-separated path list. File managers
+        // read the URI targets first; plain-text editors get a useful value.
+        self.clipboard = Some(
+            paths
+                .iter()
+                .map(|p| p.display().to_string())
+                .collect::<Vec<_>>()
+                .join("\n"),
+        );
+        self.clipboard_files = Some(ClipboardFiles {
+            paths: paths.clone(),
+            cut,
+        });
+        let n = paths.len();
+        self.set_msg(
+            &if cut {
+                format!("{n} item(s) cut to clipboard")
+            } else {
+                format!("{n} item(s) copied to clipboard")
+            },
+            false,
+        );
+        self.invalidate_all();
+    }
+
+    fn toggle_selection(&mut self) {
+        let Some(t) = self.active_tab_mut() else {
+            return;
+        };
+        if t.len() == 0 {
+            return;
+        }
+        let e = t.entry(t.sel.min(t.len() - 1));
+        if t.selected.contains(&e) {
+            t.selected.remove(&e);
+            // Keep the cursor item selected at minimum.
+            if t.selected.is_empty() {
+                t.selected.insert(e);
+            }
+        } else {
+            t.selected.insert(e);
+        }
+        let n = t.selected.len();
+        self.set_msg(&format!("{n} items selected"), false);
+        self.invalidate_all();
+    }
+
+    fn invert_selection(&mut self) {
+        let Some(t) = self.active_tab_mut() else {
+            return;
+        };
+        let visible: BTreeSet<u32> = t.view.iter().copied().collect();
+        let next: BTreeSet<u32> = visible.difference(&t.selected).copied().collect();
+        t.selected = next;
+        if t.selected.is_empty() {
+            let e = t.entry(t.sel.min(t.len().saturating_sub(1)));
+            t.selected.insert(e);
+        }
+        let n = t.selected.len();
+        self.set_msg(&format!("{n} items selected"), false);
+        self.invalidate_all();
+    }
+
+    fn cycle_tab(&mut self, dir: i32) {
+        let Some(p) = self.active_pane_mut() else {
+            return;
+        };
+        if p.tabs.len() < 2 {
+            return;
+        }
+        let n = p.tabs.len() as i32;
+        p.active = ((p.active as i32 + dir).rem_euclid(n)) as usize;
+        self.content.bump_generation();
+        self.invalidate_all();
+    }
+
+    fn reopen_tab(&mut self) {
+        let Some((pane, tab)) = self.closed_tabs.pop() else {
+            return;
+        };
+        if self.pane(pane).is_none() {
+            // The pane disappeared with a layout change; restore into the
+            // active pane rather than dropping the user's closed tab.
+            let Some(active) = self.active_pane().map(|p| p.id) else {
+                return;
+            };
+            let key = tab.key;
+            let path = tab.cwd.clone();
+            if let Some(p) = self.pane_mut(active) {
+                p.tabs.push(tab);
+                p.active = p.tabs.len() - 1;
+            }
+            self.work.gens.bump(key);
+            self.load_tab(key, path, false);
+        } else if let Some(p) = self.pane_mut(pane) {
+            let key = tab.key;
+            let path = tab.cwd.clone();
+            p.tabs.push(tab);
+            p.active = p.tabs.len() - 1;
+            self.work.gens.bump(key);
+            self.load_tab(key, path, false);
+        }
+        self.set_msg("Tab restored", false);
+        self.invalidate_all();
+    }
+
+    /// Swap complete pane workspaces: tabs, histories, view settings and focus.
+    fn swap_panes(&mut self) {
+        let ids = self.visible_panes();
+        if ids.len() < 2 {
+            return;
+        }
+        let a = self.active;
+        let b = self.target;
+        let (Some(ia), Some(ib)) = (self.pane_idx(a), self.pane_idx(b)) else {
+            return;
+        };
+        if ia == ib {
+            return;
+        }
+        self.panes.swap(ia, ib);
+        self.active = b;
+        self.target = a;
+        self.content.bump_generation();
+        self.invalidate_all();
+    }
+
+    /// Navigate the destination pane to the active pane's directory. Does not
+    /// copy, move or delete anything and does not change keyboard focus.
+    fn sync_dir(&mut self) {
+        let (Some(cwd), target) = (self.active_tab().map(|t| t.cwd.clone()), self.target) else {
+            return;
+        };
+        if target == self.active || !self.visible_panes().contains(&target) {
+            self.set_msg("No valid destination pane", false);
+            return;
+        }
+        self.navigate_to_pane(target, cwd);
+        self.set_msg("Destination pane synchronized", false);
+    }
+
+    fn cycle_destination(&mut self) {
+        let ids = self.visible_panes();
+        let candidates: Vec<PaneId> = ids.into_iter().filter(|&id| id != self.active).collect();
+        if candidates.is_empty() {
+            return;
+        }
+        let next = candidates
+            .iter()
+            .position(|&id| id == self.target)
+            .map(|i| candidates[(i + 1) % candidates.len()])
+            .unwrap_or(candidates[0]);
+        self.target = next;
+        self.set_msg(
+            &format!(
+                "Destination pane: {}",
+                self.active_tab_for(next)
+                    .map(|t| t.cwd.display().to_string())
+                    .unwrap_or_default()
+            ),
+            false,
+        );
+        self.invalidate_all();
+    }
+
+    fn active_tab_for(&self, id: PaneId) -> Option<&Tab> {
+        self.pane(id).map(|p| p.tab())
+    }
+
+    fn zoom_thumbs(&mut self, dir: i32) {
+        use crate::theme::ThumbSize;
+        let next = match (dir, self.cfg.thumb_size) {
+            (0, _) => ThumbSize::Medium,
+            (1, ThumbSize::Small) => ThumbSize::Medium,
+            (1, ThumbSize::Medium) => ThumbSize::Large,
+            (1, ThumbSize::Large) => ThumbSize::ExtraLarge,
+            (1, ThumbSize::ExtraLarge) => ThumbSize::ExtraLarge,
+            (-1, ThumbSize::ExtraLarge) => ThumbSize::Large,
+            (-1, ThumbSize::Large) => ThumbSize::Medium,
+            (-1, ThumbSize::Medium) => ThumbSize::Small,
+            (-1, ThumbSize::Small) => ThumbSize::Small,
+            _ => self.cfg.thumb_size,
+        };
+        if next == self.cfg.thumb_size && dir != 0 {
+            return;
+        }
+        self.cfg.thumb_size = next;
+        self.apply_live_settings();
+        self.save_config();
+        self.set_msg(&format!("Thumbnail size: {}", next.label()), false);
+        self.invalidate_all();
+    }
+
+    fn open_context_menu(&mut self) {
+        let (rects, _) = self.pane_rects();
+        let anchor = rects
+            .iter()
+            .find(|(id, _)| *id == self.active)
+            .map(|(_, r)| (r.x + 24, r.y + 120))
+            .unwrap_or((self.mouse.0, self.mouse.1));
+        self.menu = MenuState {
+            sel: 0,
+            context: true,
+            anchor,
+        };
+        self.open_overlay(Overlay::Menu);
+    }
+
+    fn spawn_new_window(&mut self) {
+        let Ok(exe) = std::env::current_exe() else {
+            self.set_msg("Cannot locate the Millscale binary", true);
+            return;
+        };
+        match std::process::Command::new(exe)
+            .env("MILLSCALE_NO_SESSION_RESTORE", "1")
+            .spawn()
+        {
+            Ok(_) => self.set_msg("Opened a new Millscale window", false),
+            Err(e) => self.set_msg(&format!("cannot open a new window: {e}"), true),
         }
     }
 
@@ -1128,8 +1581,24 @@ impl App {
             .unwrap_or_default();
         let mut matches = Vec::new();
         for (i, c) in commands::COMMANDS.iter().enumerate() {
-            let hay =
-                format!("{} {} {} {}", c.label, c.desc, c.category, c.shortcut).to_lowercase();
+            if !c.palette {
+                continue;
+            }
+            let shortcuts = self
+                .keymap
+                .effective(c.id)
+                .iter()
+                .map(Chord::display)
+                .collect::<Vec<_>>()
+                .join(" ");
+            let hay = format!(
+                "{} {} {} {}",
+                c.label,
+                c.desc,
+                c.category.label(),
+                shortcuts
+            )
+            .to_lowercase();
             if q.is_empty() || hay.contains(&q) {
                 matches.push(i);
             }
@@ -1152,6 +1621,8 @@ impl App {
                 .map(|t| t.filter.clone())
                 .unwrap_or_default(),
             EditTarget::Palette => String::new(),
+            EditTarget::HelpSearch => self.help_query.clone(),
+            EditTarget::KeyboardSearch => self.settings_ui.kb_search.clone(),
         };
         self.edit = Some(Edit {
             target,
@@ -1213,6 +1684,14 @@ impl App {
             }
             EditTarget::Palette => {
                 self.run_palette_selection();
+            }
+            EditTarget::HelpSearch => {
+                self.help_query = edit.text;
+            }
+            EditTarget::KeyboardSearch => {
+                self.settings_ui.kb_search = edit.text;
+                self.settings_ui.kb_sel = 0;
+                self.settings_ui.kb_scroll = 0;
             }
         }
         self.invalidate_all();
@@ -1390,16 +1869,25 @@ impl App {
         if self.active == id {
             return;
         }
-        let prev = self.active;
+        let visible = self.visible_panes();
+        if !visible.contains(&id) {
+            return;
+        }
         self.active = id;
-        if self.visible_panes().contains(&prev) && prev != id {
-            self.target = prev;
-        } else if self.target == id {
-            self.target = self
-                .visible_panes()
-                .into_iter()
-                .find(|&p| p != id)
-                .unwrap_or(id);
+        // In a two-pane layout the other pane is unambiguously the destination.
+        // With three or four panes the user's explicit destination is kept; it
+        // must not drift with historical focus changes.
+        if visible.len() == 2 {
+            if let Some(&other) = visible.iter().find(|&&p| p != id) {
+                self.target = other;
+            }
+        } else {
+            if self.target == id
+                && let Some(&other) = visible.iter().find(|&&p| p != id)
+            {
+                self.target = other;
+            }
+            debug_assert_ne!(self.target, self.active);
         }
         self.invalidate_all();
     }
@@ -1506,20 +1994,28 @@ impl App {
     }
 
     fn close_active_tab(&mut self) {
-        let Some(id) = self.pane_idx(self.active).map(|i| self.panes[i].id) else {
+        let Some(pane_id) = self.pane_idx(self.active).map(|i| self.panes[i].id) else {
             return;
         };
-        let removed = {
-            let Some(p) = self.pane_mut(id) else { return };
+        let removed_tab = {
+            let Some(p) = self.pane_mut(pane_id) else {
+                return;
+            };
             if p.tabs.len() <= 1 {
                 self.set_msg("A pane always keeps one tab", false);
                 return;
             }
-            let removed = p.tabs.remove(p.active);
+            let tab = p.tabs.remove(p.active);
             p.active = p.active.min(p.tabs.len() - 1);
-            removed.key
+            tab
         };
-        self.work.gens.remove(removed);
+        self.work.gens.remove(removed_tab.key);
+        // Keep a bounded reopen history. The tab object carries its directory
+        // and view state, so Ctrl+Shift+T restores more than just a path.
+        self.closed_tabs.push((pane_id, removed_tab));
+        if self.closed_tabs.len() > 16 {
+            self.closed_tabs.remove(0);
+        }
         self.content.bump_generation();
         self.invalidate_all();
     }
@@ -1581,7 +2077,21 @@ impl App {
     fn set_preset(&mut self, preset: LayoutPreset) {
         self.preset = preset;
         let n = preset.panes();
-        while self.panes.len() < n {
+        // Preserve the current visual order. `panes` is a storage vector and a
+        // workspace swap can reorder it; layout positions must follow
+        // `visible_panes()`, not storage order.
+        let mut ids = self.visible_panes();
+        if ids.len() < n {
+            for p in &self.panes {
+                if ids.len() >= n {
+                    break;
+                }
+                if !ids.contains(&p.id) {
+                    ids.push(p.id);
+                }
+            }
+        }
+        while ids.len() < n {
             let id = self.alloc_pane_id();
             let cwd = self
                 .active_tab()
@@ -1594,9 +2104,10 @@ impl App {
             let key = tab.key;
             let path = tab.cwd.clone();
             self.panes.push(Pane::new(id, tab));
+            ids.push(id);
             self.scan_now(key, tab_gen, path);
         }
-        let ids: Vec<PaneId> = self.panes.iter().take(n).map(|p| p.id).collect();
+        ids.truncate(n);
         self.layout = LayoutNode::from_preset(preset, &ids);
         if !ids.contains(&self.active) {
             self.active = ids[0];
@@ -1846,6 +2357,25 @@ impl App {
     }
 
     /// Function-key buttons shared by painting and hit-testing.
+    /// Resolve a function-key slot through the active profile rather than the
+    /// registry's default binding. In the Linux Desktop profile F5 is Refresh,
+    /// so the strip must show and run Refresh, not the default Copy.
+    pub fn fkey_command(&self, num: u8) -> Option<Cmd> {
+        // Slots are the canonical F1–F10 positions; the command occupying a
+        // slot comes from the active profile, so F5 can be Copy or Refresh.
+        commands::by_fkey(num)?;
+        self.keymap.resolve(Chord::new(keymap::Key::F(num)))
+    }
+
+    pub fn shortcut_text(&self, cmd: Cmd) -> String {
+        self.keymap
+            .effective(cmd)
+            .iter()
+            .map(Chord::display)
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+
     pub fn fkey_rects(&self) -> Vec<(Rect, u8)> {
         let c = self.chrome();
         let r = c.fkeys;
@@ -1876,6 +2406,29 @@ impl App {
     }
 
     /// Per-pane list/grid selector inside the pane breadcrumb bar.
+    /// Textual pane role and its hit rectangle. With three or four panes a
+    /// non-destination pane exposes a restrained "SET TARGET" control; with two
+    /// panes the other pane is implicit and no extra control is shown.
+    pub fn pane_role(&self, id: PaneId, pr: Rect) -> Option<(&'static str, Rect)> {
+        let active = id == self.active;
+        let is_target = id == self.target && !active;
+        let multi = self.visible_panes().len() > 2;
+        let role = if active {
+            "ACTIVE"
+        } else if is_target {
+            "TARGET →"
+        } else if multi {
+            "SET TARGET"
+        } else {
+            return None;
+        };
+        let strip = self.tab_strip_rect(pr);
+        Some((
+            role,
+            Rect::new(pr.right() - 114, strip.y + (strip.h - 20) / 2, 104, 20),
+        ))
+    }
+
     pub fn pane_view_buttons(&self, id: PaneId, crumb: Rect) -> (Rect, Rect) {
         let (refresh, _) = self.crumb_buttons(id, crumb);
         let size = 26;
@@ -2026,19 +2579,41 @@ impl App {
             }
             Event::SelectionRequest(ev) => {
                 let text = self.clipboard.clone();
-                self.x.respond_selection(&ev, text.as_deref());
+                let files = self.clipboard_files.as_ref();
+                self.x.respond_selection(
+                    &ev,
+                    text.as_deref(),
+                    files.map(|f| f.paths.as_slice()),
+                    files.map(|f| f.cut).unwrap_or(false),
+                );
             }
             Event::SelectionClear(_) => {
+                // Clipboard ownership moved to another application. Drop the
+                // stale cut indicator and payload rather than pretending the
+                // files are still on our clipboard.
                 self.clipboard = None;
+                self.clipboard_files = None;
+                self.invalidate_all();
             }
             Event::KeyPress(k) => {
                 let st = k.state;
                 let shift = st.contains(KeyButMask::SHIFT);
                 let ctrl = st.contains(KeyButMask::CONTROL);
                 let alt = st.contains(KeyButMask::MOD1);
+                let sup = st.contains(KeyButMask::MOD4);
+                let repeat = !self.pressed_keys.insert(k.detail);
                 if let Some(sym) = self.x.keys.lookup(k.detail, shift) {
-                    self.key(sym, shift, ctrl, alt);
+                    self.key(sym, shift, ctrl, alt, sup, repeat);
                 }
+            }
+            Event::KeyRelease(k) => {
+                self.pressed_keys.remove(&k.detail);
+            }
+            Event::FocusOut(_) => {
+                // A release can be lost when focus moves to another window.
+                // Clear the held-key set so a later press is not mistaken for
+                // auto-repeat and silently ignored.
+                self.pressed_keys.clear();
             }
             Event::ButtonPress(b) => {
                 let (x, y) = (b.event_x as i32, b.event_y as i32);
@@ -2320,6 +2895,10 @@ impl App {
                 Overlay::Quick => {
                     self.quick_step(dir);
                 }
+                Overlay::Help => {
+                    self.help_scroll = self.help_scroll.saturating_add_signed(dir as isize);
+                    self.invalidate_all();
+                }
                 _ => {}
             }
             return;
@@ -2363,7 +2942,7 @@ impl App {
         if c.fkeys.contains(x, y) && self.cfg.fkey_strip {
             for (r, num) in self.fkey_rects() {
                 if r.contains(x, y)
-                    && let Some(cmd) = commands::by_fkey(num)
+                    && let Some(cmd) = self.fkey_command(num)
                 {
                     self.run_command(cmd);
                 }
@@ -2394,6 +2973,25 @@ impl App {
         for (id, pr) in rects {
             if !pr.contains(x, y) {
                 continue;
+            }
+            // Designate a destination pane without stealing keyboard focus.
+            if id != self.active
+                && let Some((role, chip)) = self.pane_role(id, pr)
+                && role == "SET TARGET"
+                && chip.contains(x, y)
+            {
+                self.target = id;
+                self.set_msg(
+                    &format!(
+                        "Destination pane: {}",
+                        self.active_tab_for(id)
+                            .map(|t| t.cwd.display().to_string())
+                            .unwrap_or_default()
+                    ),
+                    false,
+                );
+                self.invalidate_all();
+                return;
             }
             self.focus_pane(id);
             let strip = self.tab_strip_rect(pr);
@@ -2691,99 +3289,108 @@ impl App {
 
     // ------------------------------------------------------------ keyboard
 
-    pub fn key(&mut self, sym: u32, shift: bool, ctrl: bool, alt: bool) {
+    /// Route one key press. Text controls and modal dialogs own the event
+    /// before the global shortcut table is consulted, so Ctrl+C in a path field
+    /// copies text and F8 inside a dialog cannot reach the file listing.
+    pub fn key(
+        &mut self,
+        sym: u32,
+        shift: bool,
+        ctrl: bool,
+        alt: bool,
+        super_: bool,
+        repeat: bool,
+    ) {
         if self.edit.is_some() {
             self.edit_key(sym, shift, ctrl);
+            return;
+        }
+        if let Some(capture) = self.settings_ui.capture {
+            self.capture_key(capture, sym, shift, ctrl, alt, super_);
             return;
         }
         if self.overlay != Overlay::None {
             self.overlay_key(sym, shift, ctrl);
             return;
         }
-        // Function keys.
-        if let Some(n) = fkey_number(sym)
-            && let Some(cmd) = commands::by_fkey(n)
-        {
-            self.run_command(cmd);
+        let Some(chord) = keymap::from_x11(sym, shift, ctrl, alt, super_) else {
+            return;
+        };
+        // Pure navigation keys stay physical: they move the cursor, extend a
+        // selection or page the listing, and are deliberately not rebindable
+        // in this iteration.
+        if !chord.ctrl && !chord.alt && !chord.super_ {
+            match chord.key {
+                Some(keymap::Key::Up) => {
+                    let (cols, _, _) = self.metrics_for_active();
+                    let step = if self.active_tab().map(|t| t.mode) == Some(Mode::Thumbs) {
+                        cols as i32
+                    } else {
+                        1
+                    };
+                    self.move_cursor(self.active, -step, shift);
+                    return;
+                }
+                Some(keymap::Key::Down) => {
+                    let (cols, _, _) = self.metrics_for_active();
+                    let step = if self.active_tab().map(|t| t.mode) == Some(Mode::Thumbs) {
+                        cols as i32
+                    } else {
+                        1
+                    };
+                    self.move_cursor(self.active, step, shift);
+                    return;
+                }
+                Some(keymap::Key::Left) => {
+                    self.move_cursor(self.active, -1, shift);
+                    return;
+                }
+                Some(keymap::Key::Right) => {
+                    self.move_cursor(self.active, 1, shift);
+                    return;
+                }
+                Some(keymap::Key::PageUp) => {
+                    let id = self.active;
+                    let (cols, _, _) = self.metrics_for_active();
+                    let rows = (self.list_rect(id).h / self.metrics.row_h.max(1)).max(1);
+                    self.move_cursor(id, -(rows * cols as i32), shift);
+                    return;
+                }
+                Some(keymap::Key::PageDown) => {
+                    let id = self.active;
+                    let (cols, _, _) = self.metrics_for_active();
+                    let rows = (self.list_rect(id).h / self.metrics.row_h.max(1)).max(1);
+                    self.move_cursor(id, rows * cols as i32, shift);
+                    return;
+                }
+                Some(keymap::Key::Home) => {
+                    self.set_cursor(self.active, 0, shift);
+                    return;
+                }
+                Some(keymap::Key::End) => {
+                    let n = self.active_tab().map(|t| t.len()).unwrap_or(0);
+                    if n > 0 {
+                        self.set_cursor(self.active, n - 1, shift);
+                    }
+                    return;
+                }
+                _ => {}
+            }
+        }
+        if sym == KEY_BACKSPACE {
+            self.up();
             return;
         }
-        match (sym, ctrl, alt) {
-            (KEY_TAB, false, false) => self.cycle_pane(!shift),
-            (KEY_UP, false, false) => {
-                let id = self.active;
-                self.move_cursor(id, -1, shift);
-            }
-            (KEY_DOWN, false, false) => {
-                let id = self.active;
-                self.move_cursor(id, 1, shift);
-            }
-            (KEY_LEFT, false, false) => {
-                let Some(id) = Some(self.active) else { return };
-                let (cols, _, _) = self.metrics_for_active();
-                let d = if self.active_tab().map(|t| t.mode) == Some(Mode::Thumbs) {
-                    -1
-                } else {
-                    let _ = cols;
-                    -1
-                };
-                self.move_cursor(id, d, shift);
-            }
-            (KEY_RIGHT, false, false) => {
-                let id = self.active;
-                self.move_cursor(id, 1, shift);
-            }
-            (KEY_PRIOR, false, false) => {
-                let id = self.active;
-                let (cols, _, _) = self.metrics_for_active();
-                let rows = (self.list_rect(id).h / self.metrics.row_h.max(1)).max(1);
-                self.move_cursor(id, -(rows * cols as i32), shift);
-            }
-            (KEY_NEXT, false, false) => {
-                let id = self.active;
-                let (cols, _, _) = self.metrics_for_active();
-                let rows = (self.list_rect(id).h / self.metrics.row_h.max(1)).max(1);
-                self.move_cursor(id, rows * cols as i32, shift);
-            }
-            (KEY_HOME, false, false) => {
-                let id = self.active;
-                self.set_cursor(id, 0, shift);
-            }
-            (KEY_END, false, false) => {
-                let id = self.active;
-                let n = self.active_tab().map(|t| t.len()).unwrap_or(0);
-                if n > 0 {
-                    self.set_cursor(id, n - 1, shift);
-                }
-            }
-            (KEY_RETURN, false, false) => self.activate_selection(),
-            (KEY_SPACE, false, false) => self.run_command(Cmd::QuickLook),
-            (KEY_BACKSPACE, false, false) => self.up(),
-            (KEY_ESCAPE, false, false) => self.dismiss(),
-            (KEY_UP, false, true) => self.up(),
-            (KEY_LEFT, false, true) => self.history_step(-1),
-            (KEY_RIGHT, false, true) => self.history_step(1),
-            (0x71, true, false) => self.running = false, // Ctrl+Q
-            (0x6b, true, false) => self.run_command(Cmd::Palette),
-            (0x6c, true, false) => self.run_command(Cmd::PathEdit),
-            (0x66, true, false) => self.run_command(Cmd::Filter),
-            (0x2c, true, false) => self.run_command(Cmd::Settings),
-            (0x74, true, false) => self.run_command(Cmd::NewTab),
-            (0x77, true, false) => self.run_command(Cmd::CloseTab),
-            (0x61, true, false) => self.run_command(Cmd::SelectAll),
-            (0x68, true, false) => self.run_command(Cmd::ToggleHidden),
-            (0x72, true, false) => self.run_command(Cmd::Refresh),
-            (0x69, true, false) => self.run_command(Cmd::Properties),
-            (0x62, true, false) => self.run_command(Cmd::ToggleSidebar),
-            (0x64, true, false) => self.run_command(Cmd::AddBookmark),
-            (0x31, true, false) => self.run_command(Cmd::ViewList),
-            (0x32, true, false) => self.run_command(Cmd::ViewGrid),
-            (0x44, true, _) if shift => self.run_command(Cmd::ToggleDiagnostics),
-            (0x63, true, _) if shift => self.run_command(Cmd::CopyPath),
-            (0x71, false, false) if !shift => {
-                // Plain q is deliberately not a quit key in the product shell.
-            }
-            _ => {}
+        let Some(cmd) = self.keymap.resolve_in(Context::FileListing, chord) else {
+            return;
+        };
+        // Key auto-repeat is useful for navigation but must never fire a
+        // destructive or dialog-opening command more than once.
+        let meta = commands::command(cmd);
+        if repeat && (!meta.repeatable || meta.destructive) {
+            return;
         }
+        self.run_command(cmd);
     }
 
     fn metrics_for_active(&self) -> (usize, i32, i32) {
@@ -2795,10 +3402,73 @@ impl App {
     }
 
     fn edit_key(&mut self, sym: u32, shift: bool, ctrl: bool) {
-        let _ = (shift, ctrl);
+        let _ = shift;
+        if sym == 0xffbe && self.overlay == Overlay::Help {
+            self.overlay = Overlay::None;
+            self.edit = None;
+            self.invalidate_all();
+            return;
+        }
         let Some(mut edit) = self.edit.take() else {
             return;
         };
+        let lower = char::from_u32(sym).map(|c| c.to_ascii_lowercase() as u32);
+        if ctrl {
+            match lower {
+                Some(0x61) => {
+                    // Ctrl+A selects the field text, never the file listing.
+                    edit.select_all = true;
+                    edit.cursor = edit.text.chars().count();
+                    self.edit = Some(edit);
+                    self.invalidate_all();
+                    return;
+                }
+                Some(0x63) => {
+                    self.clipboard = Some(edit.text.clone());
+                    self.clipboard_files = None;
+                    self.x.own_clipboard();
+                    self.edit = Some(edit);
+                    self.set_msg("Text copied", false);
+                    return;
+                }
+                Some(0x78) => {
+                    self.clipboard = Some(edit.text.clone());
+                    self.clipboard_files = None;
+                    self.x.own_clipboard();
+                    edit.text.clear();
+                    edit.cursor = 0;
+                    edit.select_all = false;
+                    self.edit = Some(edit);
+                    self.invalidate_all();
+                    return;
+                }
+                Some(0x76) => {
+                    if let Some(paste) = self.clipboard.clone() {
+                        if edit.select_all {
+                            edit.text.clear();
+                            edit.cursor = 0;
+                            edit.select_all = false;
+                        }
+                        let byte = char_to_byte(&edit.text, edit.cursor);
+                        edit.text.insert_str(byte, &paste);
+                        edit.cursor += paste.chars().count();
+                        let changed = true;
+                        let target = edit.target;
+                        let text = edit.text.clone();
+                        self.edit = Some(edit);
+                        if changed {
+                            self.apply_edit_text(target, text);
+                        }
+                        self.invalidate_all();
+                    } else {
+                        self.edit = Some(edit);
+                        self.set_msg("Clipboard has no text to paste", false);
+                    }
+                    return;
+                }
+                _ => {}
+            }
+        }
         let mut changed = false;
         match sym {
             KEY_ESCAPE => {
@@ -2809,8 +3479,11 @@ impl App {
                         t.filter = saved;
                         t.rebuild_view();
                     }
-                } else if target == EditTarget::Palette {
+                } else if target == EditTarget::Palette || target == EditTarget::HelpSearch {
                     self.overlay = Overlay::None;
+                    self.help_query.clear();
+                } else if target == EditTarget::KeyboardSearch {
+                    self.settings_ui.kb_search.clear();
                 }
                 self.edit = None;
                 self.invalidate_all();
@@ -2857,6 +3530,30 @@ impl App {
                 edit.cursor = edit.text.chars().count();
                 edit.select_all = false;
             }
+            KEY_UP if edit.target == EditTarget::HelpSearch => {
+                self.help_scroll = self.help_scroll.saturating_sub(1);
+                self.edit = Some(edit);
+                self.invalidate_all();
+                return;
+            }
+            KEY_DOWN if edit.target == EditTarget::HelpSearch => {
+                self.help_scroll = self.help_scroll.saturating_add(1);
+                self.edit = Some(edit);
+                self.invalidate_all();
+                return;
+            }
+            KEY_PRIOR if edit.target == EditTarget::HelpSearch => {
+                self.help_scroll = self.help_scroll.saturating_sub(3);
+                self.edit = Some(edit);
+                self.invalidate_all();
+                return;
+            }
+            KEY_NEXT if edit.target == EditTarget::HelpSearch => {
+                self.help_scroll = self.help_scroll.saturating_add(3);
+                self.edit = Some(edit);
+                self.invalidate_all();
+                return;
+            }
             KEY_UP if edit.target == EditTarget::Palette => {
                 if self.palette.sel > 0 {
                     self.palette.sel -= 1;
@@ -2872,7 +3569,8 @@ impl App {
                 }
             }
             _ => {
-                if ((0x20..0x7f).contains(&sym) || (0xa0..0x100).contains(&sym))
+                if !ctrl
+                    && ((0x20..0x7f).contains(&sym) || (0xa0..0x100).contains(&sym))
                     && let Some(ch) = char::from_u32(sym)
                 {
                     if edit.select_all {
@@ -2891,19 +3589,42 @@ impl App {
         let text = edit.text.clone();
         self.edit = Some(edit);
         if changed {
-            if target == EditTarget::Filter {
-                if let Some(t) = self.active_tab_mut() {
-                    t.filter = text;
-                    t.rebuild_view();
-                }
-            } else if target == EditTarget::Palette {
-                self.refresh_palette();
-            }
+            self.apply_edit_text(target, text);
         }
         self.invalidate_all();
     }
 
+    fn apply_edit_text(&mut self, target: EditTarget, text: String) {
+        match target {
+            EditTarget::Filter => {
+                if let Some(t) = self.active_tab_mut() {
+                    t.filter = text;
+                    t.rebuild_view();
+                }
+            }
+            EditTarget::Palette => self.refresh_palette(),
+            EditTarget::HelpSearch => {
+                self.help_query = text;
+                // A new query starts at the first section, never at a stale
+                // scroll offset from the previous result set.
+                self.help_scroll = 0;
+            }
+            EditTarget::KeyboardSearch => {
+                self.settings_ui.kb_search = text;
+                self.settings_ui.kb_sel = 0;
+                self.settings_ui.kb_scroll = 0;
+            }
+            EditTarget::Path => {}
+        }
+    }
+
     fn overlay_key(&mut self, sym: u32, shift: bool, ctrl: bool) {
+        // A conflict card owns Escape and the resolution keys. Without this
+        // guard the generic Escape arm would close Settings and lose context.
+        if self.settings_ui.cat == KEYBOARD_CAT && self.settings_ui.conflict.is_some() {
+            self.keyboard_settings_key(sym, shift, ctrl, false);
+            return;
+        }
         match self.overlay {
             Overlay::Palette => {
                 if sym == KEY_ESCAPE {
@@ -2920,6 +3641,9 @@ impl App {
                         (self.settings_ui.cat + 1) % cats.len()
                     };
                     self.settings_ui.focus = 0;
+                }
+                _ if self.settings_ui.cat == KEYBOARD_CAT => {
+                    self.keyboard_settings_key(sym, shift, ctrl, false);
                 }
                 KEY_UP => self.settings_ui.focus = self.settings_ui.focus.saturating_sub(1),
                 KEY_DOWN => {
@@ -2966,6 +3690,471 @@ impl App {
                 let _ = (shift, ctrl);
             }
         }
+        self.invalidate_all();
+    }
+
+    // ------------------------------------------------- keyboard settings
+
+    pub fn keyboard_visible_cmds(&self) -> Vec<Cmd> {
+        let q = self.settings_ui.kb_search.to_lowercase();
+        commands::COMMANDS
+            .iter()
+            .filter(|c| {
+                let chords = self.keymap.effective(c.id);
+                let assigned = !chords.is_empty();
+                let keep = match self.settings_ui.kb_show {
+                    KeyboardFilter::All => true,
+                    KeyboardFilter::Assigned => assigned,
+                    KeyboardFilter::Unassigned => !assigned,
+                    KeyboardFilter::Modified => self.keymap.is_customized(c.id),
+                };
+                if !keep {
+                    return false;
+                }
+                if let Some(cat) = self.settings_ui.kb_category
+                    && c.category != cat
+                {
+                    return false;
+                }
+                if q.is_empty() {
+                    return true;
+                }
+                let shortcuts = chords
+                    .iter()
+                    .map(|c| c.display())
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                let haystack = format!(
+                    "{} {} {} {} {}",
+                    c.label,
+                    c.desc,
+                    c.category.label(),
+                    c.key,
+                    shortcuts
+                )
+                .to_lowercase();
+                haystack.contains(&q)
+            })
+            .map(|c| c.id)
+            .collect()
+    }
+
+    pub fn keyboard_profile_rects(&self, body: Rect) -> Vec<(Profile, Rect)> {
+        let gap = 8;
+        let w = (body.w - gap * 3) / 4;
+        Profile::ALL
+            .iter()
+            .enumerate()
+            .map(|(i, &p)| {
+                (
+                    p,
+                    Rect::new(body.x + i as i32 * (w + gap), body.y + 60, w, 50),
+                )
+            })
+            .collect()
+    }
+
+    pub fn keyboard_search_rect(&self, body: Rect) -> Rect {
+        Rect::new(body.x, body.y + 122, body.w, 34)
+    }
+
+    pub fn keyboard_filter_rects(&self, body: Rect) -> Vec<(KeyboardFilter, Rect)> {
+        let all = [
+            KeyboardFilter::All,
+            KeyboardFilter::Assigned,
+            KeyboardFilter::Unassigned,
+            KeyboardFilter::Modified,
+        ];
+        let mut x = body.x;
+        all.iter()
+            .map(|&f| {
+                let label = f.label();
+                let w = (label.len() as i32 * 8 + 30).max(74);
+                let r = Rect::new(x, body.y + 164, w, 26);
+                x += w + 6;
+                (f, r)
+            })
+            .collect()
+    }
+
+    pub fn keyboard_category_rect(&self, body: Rect) -> Rect {
+        let filters = self.keyboard_filter_rects(body);
+        let x = filters
+            .last()
+            .map(|(_, r)| r.right() + 12)
+            .unwrap_or(body.x);
+        Rect::new(x, body.y + 164, 190, 26)
+    }
+
+    pub fn keyboard_list_geometry(&self, body: Rect) -> (usize, Vec<Rect>) {
+        let top = body.y + 202;
+        let bottom = body.bottom() - 100;
+        let cap = (((bottom - top) / 36).max(1)) as usize;
+        let total = self.keyboard_visible_cmds().len();
+        let start = self.settings_ui.kb_scroll.min(total.saturating_sub(cap));
+        let rects = (0..(total - start).min(cap))
+            .map(|i| Rect::new(body.x, top + i as i32 * 36, body.w, 34))
+            .collect();
+        (start, rects)
+    }
+
+    pub fn keyboard_action_rects(&self, body: Rect) -> [Rect; 4] {
+        let y = body.bottom() - 72;
+        let w = (body.w - 112 - 18) / 4;
+        [
+            Rect::new(body.x, y, w, 28),
+            Rect::new(body.x + (w + 6), y, w, 28),
+            Rect::new(body.x + (w + 6) * 2, y, w, 28),
+            Rect::new(body.x + (w + 6) * 3, y, w, 28),
+        ]
+    }
+
+    pub fn keyboard_capture_rect(&self, body: Rect) -> Rect {
+        let w = 460.min(body.w - 20);
+        Rect::new(body.x + (body.w - w) / 2, body.y + 120, w, 190)
+    }
+
+    pub fn keyboard_conflict_rect(&self, body: Rect) -> Rect {
+        let w = 500.min(body.w - 20);
+        Rect::new(body.x + (body.w - w) / 2, body.y + 130, w, 184)
+    }
+
+    fn keyboard_current_cmd(&self) -> Option<Cmd> {
+        let cmds = self.keyboard_visible_cmds();
+        cmds.get(self.settings_ui.kb_sel.min(cmds.len().saturating_sub(1)))
+            .copied()
+    }
+
+    fn keyboard_settings_key(&mut self, sym: u32, shift: bool, ctrl: bool, alt: bool) {
+        if let Some(conflict) = self.settings_ui.conflict {
+            match char::from_u32(sym).map(|c| c.to_ascii_lowercase()) {
+                Some('r') | Some('\r') => self.keyboard_replace_conflict(),
+                Some('c') => {
+                    self.settings_ui.conflict = None;
+                    self.keyboard_capture_start(KeyboardCapture::Replace(
+                        conflict.cmd,
+                        conflict.slot.unwrap_or(usize::MAX),
+                    ));
+                }
+                Some('\u{1b}') => self.settings_ui.conflict = None,
+                _ => {}
+            }
+            self.invalidate_all();
+            return;
+        }
+        if let Some(cap) = self.settings_ui.capture {
+            // Handled before this method by `key`; kept for direct callers.
+            let _ = cap;
+            return;
+        }
+        let n = self.keyboard_visible_cmds().len();
+        match sym {
+            KEY_ESCAPE => {
+                self.overlay = Overlay::None;
+                return;
+            }
+            KEY_UP => {
+                self.settings_ui.kb_sel = self.settings_ui.kb_sel.saturating_sub(1);
+            }
+            KEY_DOWN => {
+                if n > 0 {
+                    self.settings_ui.kb_sel = (self.settings_ui.kb_sel + 1).min(n - 1);
+                }
+            }
+            KEY_LEFT => {
+                self.settings_ui.kb_shortcut = self.settings_ui.kb_shortcut.saturating_sub(1);
+            }
+            KEY_RIGHT => {
+                if let Some(cmd) = self.keyboard_current_cmd() {
+                    let len = self.keymap.effective(cmd).len();
+                    if len > 0 {
+                        self.settings_ui.kb_shortcut =
+                            (self.settings_ui.kb_shortcut + 1).min(len - 1);
+                    }
+                }
+            }
+            KEY_RETURN => {
+                if let Some(cmd) = self.keyboard_current_cmd() {
+                    let slot = self.settings_ui.kb_shortcut;
+                    self.keyboard_capture_start(KeyboardCapture::Replace(cmd, slot));
+                }
+            }
+            _ => {
+                let Some(ch) = char::from_u32(sym) else {
+                    return;
+                };
+                if ctrl {
+                    return;
+                }
+                match ch {
+                    '/' => {
+                        self.start_edit(EditTarget::KeyboardSearch);
+                    }
+                    'a' => {
+                        if let Some(cmd) = self.keyboard_current_cmd() {
+                            self.keyboard_capture_start(KeyboardCapture::Add(cmd));
+                        }
+                    }
+                    'd' => self.keyboard_remove_selected(),
+                    'r' if !shift => self.keyboard_reset_command(),
+                    'R' | 'r' => self.keyboard_reset_all(),
+                    'p' => {
+                        let i = Profile::ALL
+                            .iter()
+                            .position(|&p| p == self.keymap.profile)
+                            .unwrap_or(0);
+                        let next = Profile::ALL[(i + 1) % Profile::ALL.len()];
+                        self.keymap.set_profile(next);
+                        self.save_keymap();
+                    }
+                    'f' => {
+                        self.settings_ui.kb_show = self.settings_ui.kb_show.next();
+                        self.settings_ui.kb_sel = 0;
+                    }
+                    'c' => {
+                        self.settings_ui.kb_category = match self.settings_ui.kb_category {
+                            None => Some(commands::Category::ORDER[0]),
+                            Some(cat) => {
+                                let i = commands::Category::ORDER
+                                    .iter()
+                                    .position(|&c| c == cat)
+                                    .unwrap_or(0);
+                                commands::Category::ORDER.get(i + 1).copied()
+                            }
+                        };
+                        self.settings_ui.kb_sel = 0;
+                        self.settings_ui.kb_scroll = 0;
+                    }
+                    'x' => self.keyboard_export(),
+                    'i' => self.keyboard_import(),
+                    _ => {}
+                }
+            }
+        }
+        let n = self.keyboard_visible_cmds().len();
+        if n > 0 {
+            self.settings_ui.kb_sel = self.settings_ui.kb_sel.min(n - 1);
+        }
+        let r = self.settings_rect();
+        let (_, _, body) = self.settings_geometry(r);
+        let (start, rects) = self.keyboard_list_geometry(body);
+        let cap = rects.len().max(1);
+        if self.settings_ui.kb_sel < start {
+            self.settings_ui.kb_scroll = self.settings_ui.kb_sel;
+        } else if self.settings_ui.kb_sel >= start + cap {
+            self.settings_ui.kb_scroll = self.settings_ui.kb_sel + 1 - cap;
+        }
+        let _ = alt;
+        self.invalidate_all();
+    }
+
+    fn keyboard_capture_start(&mut self, capture: KeyboardCapture) {
+        self.settings_ui.capture = Some(capture);
+        self.settings_ui.conflict = None;
+        self.edit = None;
+        self.invalidate_all();
+    }
+
+    fn capture_key(
+        &mut self,
+        capture: KeyboardCapture,
+        sym: u32,
+        shift: bool,
+        ctrl: bool,
+        alt: bool,
+        super_: bool,
+    ) {
+        // Pure modifiers cannot be a shortcut. Escape is an intentional cancel
+        // in the capture field; the screen offers a separate "Assign Escape"
+        // control so Escape itself is still assignable.
+        const MODIFIERS: [u32; 12] = [
+            0xffe1, 0xffe2, 0xffe3, 0xffe4, 0xffe7, 0xffe8, 0xffe9, 0xffea, 0xffeb, 0xffec, 0xffed,
+            0xffee,
+        ];
+        if MODIFIERS.contains(&sym) {
+            return;
+        }
+        if sym == KEY_ESCAPE {
+            self.settings_ui.capture = None;
+            self.invalidate_all();
+            return;
+        }
+        let Some(chord) = keymap::from_x11(sym, shift, ctrl, alt, super_) else {
+            return;
+        };
+        if chord.is_modifier_only() {
+            return;
+        }
+        self.keyboard_apply_capture(capture, chord);
+    }
+
+    fn keyboard_assign_escape(&mut self) {
+        if let Some(capture) = self.settings_ui.capture {
+            self.keyboard_apply_capture(capture, Chord::new(keymap::Key::Escape));
+        }
+    }
+
+    fn keyboard_apply_capture(&mut self, capture: KeyboardCapture, chord: Chord) {
+        let (cmd, slot) = match capture {
+            KeyboardCapture::Replace(cmd, slot) => (cmd, Some(slot)),
+            KeyboardCapture::Add(cmd) => (cmd, None),
+        };
+        if let Some(other) = self.keymap.conflict(cmd, chord) {
+            self.settings_ui.conflict = Some(KeyboardConflict {
+                cmd,
+                chord,
+                other,
+                slot,
+            });
+            self.settings_ui.capture = None;
+            self.invalidate_all();
+            return;
+        }
+        let mut chords = self.keymap.effective(cmd).to_vec();
+        match slot {
+            Some(i) if i < chords.len() => chords[i] = chord,
+            _ => {
+                if !chords.contains(&chord) {
+                    chords.push(chord);
+                }
+            }
+        }
+        self.keymap.set_override(cmd, chords);
+        self.settings_ui.capture = None;
+        self.settings_ui.conflict = None;
+        self.save_keymap();
+        self.set_msg(
+            &format!(
+                "{}: {}",
+                commands::command(cmd).label,
+                self.keymap
+                    .effective(cmd)
+                    .iter()
+                    .map(Chord::display)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+            false,
+        );
+        self.invalidate_all();
+    }
+
+    fn keyboard_replace_conflict(&mut self) {
+        let Some(conflict) = self.settings_ui.conflict.take() else {
+            return;
+        };
+        // Remove the chord from the previous owner first, then assign it. This
+        // never silently leaves two commands sharing the same listing shortcut.
+        let mut other = self.keymap.effective(conflict.other).to_vec();
+        other.retain(|c| *c != conflict.chord);
+        self.keymap.set_override(conflict.other, other);
+        self.keyboard_apply_capture(
+            KeyboardCapture::Replace(conflict.cmd, conflict.slot.unwrap_or(usize::MAX)),
+            conflict.chord,
+        );
+        self.save_keymap();
+        self.invalidate_all();
+    }
+
+    fn keyboard_remove_selected(&mut self) {
+        let Some(cmd) = self.keyboard_current_cmd() else {
+            return;
+        };
+        let mut chords = self.keymap.effective(cmd).to_vec();
+        if chords.is_empty() {
+            return;
+        }
+        let i = self.settings_ui.kb_shortcut.min(chords.len() - 1);
+        chords.remove(i);
+        self.keymap.set_override(cmd, chords);
+        self.settings_ui.kb_shortcut = self.settings_ui.kb_shortcut.saturating_sub(1);
+        self.save_keymap();
+        self.set_msg(
+            &format!("{} unassigned", commands::command(cmd).label),
+            false,
+        );
+        self.invalidate_all();
+    }
+
+    fn keyboard_reset_command(&mut self) {
+        let Some(cmd) = self.keyboard_current_cmd() else {
+            return;
+        };
+        self.keymap.clear_override(cmd);
+        self.settings_ui.kb_shortcut = 0;
+        self.save_keymap();
+        self.set_msg(
+            &format!("{} reset to profile defaults", commands::command(cmd).label),
+            false,
+        );
+        self.invalidate_all();
+    }
+
+    fn keyboard_reset_all(&mut self) {
+        // Two presses within three seconds: a lightweight, keyboard-accessible
+        // confirmation for a potentially destructive configuration change.
+        let now = Instant::now();
+        if let Some(at) = self.settings_ui.reset_arm
+            && at.elapsed() < Duration::from_secs(3)
+        {
+            self.keymap.reset_all();
+            self.settings_ui.reset_arm = None;
+            self.save_keymap();
+            self.set_msg("All shortcuts reset to profile defaults", false);
+        } else {
+            self.settings_ui.reset_arm = Some(now);
+            self.set_msg("Press R again to reset all shortcuts", false);
+        }
+        self.invalidate_all();
+    }
+
+    fn keyboard_export(&mut self) {
+        let path = crate::config::config_dir().join("keyboard-shortcuts");
+        match crate::config::atomic_write(&path, self.keymap.export().as_bytes()) {
+            Ok(()) => self.set_msg(&format!("Shortcuts exported to {}", path.display()), false),
+            Err(e) => self.set_msg(&format!("cannot export shortcuts: {e}"), true),
+        }
+    }
+
+    fn keyboard_import(&mut self) {
+        let path = crate::config::config_dir().join("keyboard-shortcuts");
+        let text = match std::fs::read_to_string(&path) {
+            Ok(t) => t,
+            Err(e) => {
+                self.set_msg(&format!("cannot read {}: {e}", path.display()), true);
+                return;
+            }
+        };
+        match Keymap::import(&text) {
+            Ok((profile, base, overrides)) => {
+                // Validate the imported map before touching the live one.
+                let candidate = Keymap::new(profile, base, overrides.clone());
+                let conflicts = candidate.ambiguities();
+                if !conflicts.is_empty() {
+                    let (chord, a, b) = &conflicts[0];
+                    self.set_msg(
+                        &format!(
+                            "import rejected: {} is assigned to {} and {}",
+                            chord.display(),
+                            commands::command(*a).label,
+                            commands::command(*b).label
+                        ),
+                        true,
+                    );
+                    return;
+                }
+                self.keymap = candidate;
+                self.save_keymap();
+                self.set_msg("Shortcuts imported", false);
+            }
+            Err(e) => self.set_msg(&format!("import rejected: {e}"), true),
+        }
+        self.invalidate_all();
+    }
+
+    fn save_keymap(&mut self) {
+        self.cfg.set_keymap(&self.keymap);
+        self.save_config();
         self.invalidate_all();
     }
 
@@ -3060,7 +4249,24 @@ impl App {
             }
             Overlay::Settings => self.settings_click(x, y),
             Overlay::Quick => self.quick_click(x, y),
-            Overlay::Props | Overlay::Help | Overlay::Diagnostics => {
+            Overlay::Help => {
+                if self.point_in_close(x, y) {
+                    self.overlay = Overlay::None;
+                    self.edit = None;
+                    self.invalidate_all();
+                    return;
+                }
+                let r = self.help_rect();
+                let customize = Rect::new(r.right() - 224, r.bottom() - 46, 204, 32);
+                if customize.contains(x, y) {
+                    self.overlay = Overlay::Settings;
+                    self.settings_ui = SettingsUi::default();
+                    self.settings_ui.cat = KEYBOARD_CAT;
+                    self.edit = None;
+                    self.invalidate_all();
+                }
+            }
+            Overlay::Props | Overlay::Diagnostics => {
                 if self.point_in_close(x, y) {
                     self.overlay = Overlay::None;
                     self.props = None;
@@ -3366,7 +4572,7 @@ impl App {
     }
 
     pub fn help_rect(&self) -> Rect {
-        self.dialog_rect(0.5, 0.7)
+        self.dialog_rect(0.78, 0.84)
     }
 
     pub fn diagnostics_rect(&self) -> Rect {
@@ -3398,14 +4604,18 @@ impl App {
                 (Cmd::QuickLook, "Quick Look"),
                 (Cmd::Viewer, "Open in viewer"),
                 (Cmd::Properties, "Properties"),
+                (Cmd::CopyFiles, "Copy"),
+                (Cmd::CutFiles, "Cut"),
+                (Cmd::PasteFiles, "Paste"),
                 (Cmd::CopyPath, "Copy path"),
-                (Cmd::OpenExternal, "Open externally"),
                 (Cmd::Refresh, "Refresh"),
-                (Cmd::AddBookmark, "Bookmark this folder"),
+                (Cmd::SwapPanes, "Swap with destination pane"),
+                (Cmd::SyncDir, "Synchronize destination directory"),
                 (Cmd::Rename, "Rename…"),
-                (Cmd::Copy, "Copy to target"),
-                (Cmd::Move, "Move to target"),
+                (Cmd::Copy, "Copy to pane"),
+                (Cmd::Move, "Move to pane"),
                 (Cmd::Trash, "Move to Trash"),
+                (Cmd::PermanentDelete, "Delete permanently…"),
             ]
         } else {
             menu_items().to_vec()
@@ -4698,31 +5908,27 @@ fn char_to_byte(s: &str, char_idx: usize) -> usize {
         .unwrap_or(s.len())
 }
 
-fn fkey_number(sym: u32) -> Option<u8> {
-    const F: [u32; 10] = [
-        0xffbe, 0xffbf, 0xffc0, 0xffc1, 0xffc2, 0xffc3, 0xffc4, 0xffc5, 0xffc6, 0xffc7,
-    ];
-    F.iter().position(|&s| s == sym).map(|i| i as u8 + 1)
-}
-
 pub fn menu_items() -> &'static [(Cmd, &'static str)] {
+    // Curated to stay usable at the 900x600 minimum window size. Every
+    // remaining command is still reachable from the context menu, the command
+    // palette, its shortcut and Keyboard Shortcuts settings.
     &[
         (Cmd::NewTab, "New tab"),
+        (Cmd::NewWindow, "New window"),
         (Cmd::Refresh, "Refresh"),
         (Cmd::PathEdit, "Go to path"),
         (Cmd::Filter, "Filter"),
         (Cmd::ToggleHidden, "Toggle hidden files"),
-        (Cmd::AddBookmark, "Bookmark this folder"),
+        (Cmd::CopyFiles, "Copy"),
+        (Cmd::CutFiles, "Cut"),
+        (Cmd::PasteFiles, "Paste"),
+        (Cmd::SwapPanes, "Swap panes"),
+        (Cmd::SyncDir, "Synchronize directory"),
         (Cmd::Properties, "Properties"),
-        (Cmd::ToggleSidebar, "Toggle sidebar"),
         (Cmd::Settings, "Settings"),
         (Cmd::ToggleDiagnostics, "Diagnostics"),
-        (Cmd::LayoutSingle, "Layout: single pane"),
-        (Cmd::LayoutDualH, "Layout: two panes side by side"),
-        (Cmd::LayoutDualV, "Layout: two panes stacked"),
-        (Cmd::LayoutTriple, "Layout: three panes"),
-        (Cmd::LayoutQuad, "Layout: four-pane grid"),
-        (Cmd::Help, "Help"),
+        (Cmd::Help, "Keyboard shortcuts"),
+        (Cmd::Quit, "Quit"),
     ]
 }
 
@@ -4900,12 +6106,16 @@ pub struct SettingRow {
     pub desc: &'static str,
 }
 
+pub const KEYBOARD_CAT: usize = 3;
+
 pub fn settings_category_desc(cat: usize) -> &'static str {
     match cat {
         0 => "Startup, navigation and shell elements. Changes take effect immediately.",
         1 => "Typography, density and gallery sizing. The preview updates as you change values.",
         2 => "Pane layout defaults and divider management.",
-        3 => "Read-only reference for the current key map. Rebinding is tracked in the backlog.",
+        3 => {
+            "Choose a keyboard profile, search every command and assign or remove shortcuts. Changes apply immediately."
+        }
         4 => {
             "Native image and video thumbnails. No external thumbnailer or FFmpeg runtime is used."
         }
@@ -4918,7 +6128,7 @@ pub fn settings_categories() -> &'static [&'static str] {
         "General",
         "Appearance",
         "Panes",
-        "Keyboard",
+        "Keyboard Shortcuts",
         "Media",
         "Performance",
     ]
@@ -4983,8 +6193,8 @@ pub fn settings_rows(cat: usize) -> &'static [SettingRow] {
     ];
     const KEYBOARD: &[SettingRow] = &[SettingRow {
         key: SettingKey::KeyboardHelp,
-        label: "Shortcut reference",
-        desc: "Editable bindings are not implemented in this build",
+        label: "Keyboard shortcuts",
+        desc: "Profiles, search and shortcut editing",
     }];
     const MEDIA: &[SettingRow] = &[
         SettingRow {
@@ -5131,7 +6341,8 @@ impl App {
                 };
             }
             SettingKey::KeyboardHelp => {
-                self.overlay = Overlay::Help;
+                self.open_help();
+                return;
             }
             SettingKey::ResetLayout => {
                 let ids: Vec<PaneId> = self
@@ -5230,6 +6441,11 @@ impl App {
                 return;
             }
         }
+        if self.settings_ui.cat == KEYBOARD_CAT {
+            let (_, _, body) = self.settings_geometry(r);
+            self.settings_keyboard_click(x, y, body);
+            return;
+        }
         for (i, rr) in rows.iter().enumerate() {
             if rr.contains(x, y) {
                 self.settings_ui.focus = i;
@@ -5240,8 +6456,99 @@ impl App {
         }
     }
 
+    fn settings_keyboard_click(&mut self, x: i32, y: i32, body: Rect) {
+        if let Some(_capture) = self.settings_ui.capture {
+            let r = self.keyboard_capture_rect(body);
+            let escape = Rect::new(r.x + 20, r.bottom() - 44, 160, 28);
+            if escape.contains(x, y) {
+                self.keyboard_assign_escape();
+            } else if !r.contains(x, y) {
+                self.settings_ui.capture = None;
+                self.invalidate_all();
+            }
+            return;
+        }
+        if self.settings_ui.conflict.is_some() {
+            let r = self.keyboard_conflict_rect(body);
+            let bw = (r.w - 56) / 3;
+            let by = r.bottom() - 48;
+            if Rect::new(r.x + 16, by, bw, 30).contains(x, y) {
+                self.keyboard_replace_conflict();
+            } else if Rect::new(r.x + 24 + bw, by, bw, 30).contains(x, y) {
+                if let Some(c) = self.settings_ui.conflict {
+                    self.settings_ui.conflict = None;
+                    self.keyboard_capture_start(KeyboardCapture::Add(c.cmd));
+                }
+            } else if Rect::new(r.x + 32 + bw * 2, by, bw, 30).contains(x, y) {
+                self.settings_ui.conflict = None;
+                self.invalidate_all();
+            }
+            return;
+        }
+        for (p, r) in self.keyboard_profile_rects(body) {
+            if r.contains(x, y) {
+                self.keymap.set_profile(p);
+                self.save_keymap();
+                self.set_msg(&format!("Keyboard profile: {}", p.label()), false);
+                return;
+            }
+        }
+        if self.keyboard_search_rect(body).contains(x, y) {
+            self.start_edit(EditTarget::KeyboardSearch);
+            return;
+        }
+        for (f, r) in self.keyboard_filter_rects(body) {
+            if r.contains(x, y) {
+                self.settings_ui.kb_show = f;
+                self.settings_ui.kb_sel = 0;
+                self.settings_ui.kb_scroll = 0;
+                self.invalidate_all();
+                return;
+            }
+        }
+        if self.keyboard_category_rect(body).contains(x, y) {
+            self.settings_ui.kb_category = match self.settings_ui.kb_category {
+                None => Some(commands::Category::ORDER[0]),
+                Some(cat) => {
+                    let i = commands::Category::ORDER
+                        .iter()
+                        .position(|&c| c == cat)
+                        .unwrap_or(0);
+                    commands::Category::ORDER.get(i + 1).copied()
+                }
+            };
+            self.settings_ui.kb_sel = 0;
+            self.settings_ui.kb_scroll = 0;
+            self.invalidate_all();
+            return;
+        }
+        let (start, rows) = self.keyboard_list_geometry(body);
+        for (i, r) in rows.iter().enumerate() {
+            if r.contains(x, y) {
+                self.settings_ui.kb_sel = start + i;
+                self.settings_ui.kb_shortcut = 0;
+                if let Some(cmd) = self.keyboard_current_cmd() {
+                    self.keyboard_capture_start(KeyboardCapture::Replace(cmd, 0));
+                }
+                return;
+            }
+        }
+        let actions = self.keyboard_action_rects(body);
+        for (i, r) in actions.iter().enumerate() {
+            if r.contains(x, y) {
+                match i {
+                    0 => self.keyboard_reset_command(),
+                    1 => self.keyboard_reset_all(),
+                    2 => self.keyboard_export(),
+                    _ => self.keyboard_import(),
+                }
+                return;
+            }
+        }
+    }
+
     pub fn settings_geometry(&self, r: Rect) -> (Vec<Rect>, Vec<Rect>, Rect) {
-        let nav = Rect::new(r.x + 1, r.y + 56, 196, r.h - 57);
+        let nav = Rect::new(r.x + 1, r.y + 56, 224, r.h - 57);
         let body = Rect::new(
             nav.right() + 20,
             r.y + 56,

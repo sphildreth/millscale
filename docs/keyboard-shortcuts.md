@@ -1,98 +1,355 @@
 # Keyboard shortcuts
 
-Shortcuts are consistent across the toolbar, F-key strip, menu, context menu and
-command palette. F1–F10 are also shown as clickable buttons at the bottom of the
-window. Disabled commands display a reason instead of silently doing nothing.
+Millscale has one command system. The keyboard, F-key strip, main menu, context
+menu, command palette and toolbar all invoke the same command implementation and
+display the shortcut from the active keyboard profile.
 
-## General
+Press `F1` at any time for the searchable **Keyboard shortcuts** reference.
+Open **Settings → Keyboard Shortcuts** (`Ctrl+,`) to choose a profile, search
+commands and assign or remove shortcuts.
 
-| Shortcut | Action |
+On this build, file-changing commands (`F2`, `F5`, `F6`, `F7`, `F8`,
+`Shift+Delete`, `Ctrl+V`, undo/redo) are present, discoverable and honestly
+disabled until the M3 safety milestone. Their shortcuts are reserved, not
+silently ignored. Browsing, previews, selection, clipboard copy/cut, panes,
+tabs and layouts are fully enabled.
+
+## Profiles
+
+Millscale ships three immutable built-in profiles plus a **Custom** profile:
+
+| Profile | Character |
 |---|---|
-| `F1` | Help / shortcut reference |
-| `F10` or `Ctrl+K` | Menu / command palette |
-| `Ctrl+,` | Settings |
-| `Ctrl+Q` | Quit (window close also saves) |
-| `Escape` | Close the top overlay; cancel path/palette editing; clear a filter |
+| **Millscale** (default) | Modern Linux desktop shortcuts combined with traditional commander controls. |
+| **Classic Commander** | Function-key, pane-to-pane workflow; `Space`/`Insert` toggle selection, `Shift+Space` opens Quick Look. |
+| **Linux Desktop** | Dolphin/GNOME Files/Thunar/Nemo conventions; `F5` and `Ctrl+R` refresh. |
+| **Custom** | Your overrides, based on the built-in profile you started from. |
 
-## Navigation
+Changing a shortcut while a built-in profile is active switches to **Custom** and
+keeps the built-in profile as its base. Built-in profiles are never mutated.
+`P` in the Keyboard Shortcuts screen cycles profiles; the profile chips are also
+clickable.
 
-| Shortcut | Action |
+## Millscale default profile
+
+### Function keys
+
+| Key | Command |
 |---|---|
-| `↑` `↓` | Move the selection |
-| `←` `→` | Move by one item (grid: previous/next cell) |
-| `Shift` + arrows | Extend the selection from the anchor |
-| `Home` / `End` | First / last item |
-| `PgUp` / `PgDn` | Page up / down |
-| `Enter` | Enter directory; open Quick Look for a file |
-| `Alt+Up` / `Backspace` | Parent directory |
+| `F1` | Keyboard shortcuts / help |
+| `F2` | Rename (M3-gated) |
+| `F3` | Viewer |
+| `F4` | Edit (external editor launch not enabled) |
+| `F5` | Copy to destination pane (M3-gated) |
+| `F6` | Move to destination pane (M3-gated) |
+| `F7` | New folder (M3-gated) |
+| `F8` | Move to trash (M3-gated) |
+| `F9` | Terminal here (external terminal launch not enabled) |
+| `F10` | Application menu |
+
+`F10` never quits. `Ctrl+Q` is quit.
+
+### Navigation
+
+| Shortcut | Command |
+|---|---|
+| `Enter` | Open the focused item |
+| `Alt+Up` | Parent directory |
 | `Alt+Left` / `Alt+Right` | Back / forward in pane history |
-| `Tab` / `Shift+Tab` | Next / previous pane (browse mode) |
-| `Ctrl+L` | Edit the current path; Enter navigates, Escape cancels |
-| `Ctrl+F` | Filter the active listing |
-| `Ctrl+H` | Show/hide dotfiles |
-| `Ctrl+R` | Rescan the active directory |
-| `Ctrl+Shift+C` | Copy the selected path to the clipboard |
+| `Alt+Home` | Home directory |
+| `Ctrl+L` | Go to path |
+| `Ctrl+R` | Refresh |
+| `Ctrl+D` | Bookmark the current folder |
+| `Ctrl+F` | Filter the current folder by name |
+| `↑` `↓` `←` `→` | Move the file cursor |
+| `Home` / `End` | First / last item |
+| `PgUp` / `PgDn` | Page within the listing |
+| `Escape` | Dismiss the most immediate interaction |
 
-## Views and selection
+Filtering (`Ctrl+F`) applies to the current directory only. Millscale does not
+currently ship a recursive search; the filter does not pretend to be one.
 
-| Shortcut | Action |
+### File operations
+
+| Shortcut | Command |
 |---|---|
-| `Ctrl+1` | Detailed list |
-| `Ctrl+2` | Thumbnail gallery |
+| `F2` | Rename |
+| `F5` | Copy to destination pane |
+| `F6` | Move to destination pane |
+| `F7` / `Ctrl+Shift+N` | New folder |
+| `F8` / `Delete` | Move to trash |
+| `Shift+Delete` | Delete permanently |
+| `Alt+Enter` / `Ctrl+I` | Properties |
+| `Ctrl+Z` / `Ctrl+Shift+Z` | Undo / redo a supported file operation |
+
+Aliases invoke the same command. `Delete` and `F8` are the same trash command;
+`Shift+Delete` is never treated as ordinary trash. Confirmation and safety
+policies are unchanged.
+
+### Clipboard
+
+| Shortcut | Command |
+|---|---|
+| `Ctrl+C` | Put selected file URIs on the system clipboard |
+| `Ctrl+X` | Put selected file URIs on the clipboard with move intent |
+| `Ctrl+V` | Paste clipboard items into the active directory |
+| `Ctrl+Shift+C` | Copy selected paths as text |
+
+`Ctrl+C` and `Ctrl+X` advertise `text/uri-list`, UTF-8 text and the GNOME
+`x-special/gnome-copied-files` and KDE cut markers. They do not read or modify
+file contents. `Ctrl+Shift+C` copies newline-separated absolute paths as text.
+
+`F5` and `F6` are pane-to-pane operations and do not touch the clipboard.
+Clipboard shortcuts respect focus: in a path or filter field, `Ctrl+C`, `Ctrl+X`,
+`Ctrl+V`, `Ctrl+A` and `Ctrl+Z` operate on the text, not on files.
+
+### Selection
+
+| Shortcut | Command |
+|---|---|
 | `Ctrl+A` | Select all visible items |
-| `Escape` | Clear the filter (when no overlay is open) |
+| `Ctrl+Space` | Toggle selection of the focused item |
+| `Ctrl+Shift+A` | Invert selection |
+| `Shift+Arrow` | Extend selection from the anchor |
+| `Ctrl+Click` / `Shift+Click` | Toggle / extend with the mouse |
+
+`Ctrl+Shift+A` is a Millscale convention, not a universal Linux standard.
+Selection never changes the destination pane.
+
+### Preview and viewing
+
+| Shortcut | Command |
+|---|---|
 | `Space` | Quick Look |
-| `F3` | Larger native viewer |
+| `F3` | Native viewer |
+| `F4` | Edit with the configured editor |
+| `Alt+Enter` / `Ctrl+I` | Properties |
 
-## Tabs
+`Space` opens Quick Look only when the file listing has focus; in a text field it
+inserts a space. `Escape` closes Quick Look first.
 
-| Shortcut | Action |
+### View and sorting
+
+| Shortcut | Command |
 |---|---|
-| `Ctrl+T` | New tab in the active pane |
-| `Ctrl+W` | Close the active tab (a pane keeps at least one) |
+| `Ctrl+1` | Thumbnail view |
+| `Ctrl+2` | Detailed view |
+| `Ctrl+H` | Toggle hidden files |
+| `Ctrl+B` | Cycle the sidebar |
+| `Ctrl+Plus` | Increase thumbnail size |
+| `Ctrl+Minus` | Decrease thumbnail size |
+| `Ctrl+0` | Reset thumbnail size |
 
-## Panels and diagnostics
+`Ctrl+Plus` accepts both the shifted `=` key and the numeric keypad. Thumbnail
+size commands are available in thumbnail view and respect the supported range.
 
-| Shortcut | Action |
+### Panes and layouts
+
+| Shortcut | Command |
 |---|---|
-| `Ctrl+B` | Cycle sidebar: expanded → icon rail → hidden |
-| `Ctrl+D` | Add/remove the current folder as a bookmark |
-| `Ctrl+I` | Read-only Properties |
-| `Ctrl+Shift+D` | Toggle the measured diagnostics panel |
+| `Tab` / `Shift+Tab` | Next / previous visible pane |
+| `Ctrl+Shift+1` | Single pane |
+| `Ctrl+Shift+2` | Two panes side by side |
+| `Ctrl+Shift+3` | Three panes |
+| `Ctrl+Shift+4` | Four-pane grid |
+| `Ctrl+Shift+5` | Two panes stacked |
+| `Ctrl+U` | Swap active and destination panes |
+| `Ctrl+Shift+L` | Synchronize the destination pane's directory |
 
-## Disabled in this build
+`Tab` cycles panes only when the file listing has focus. In Settings it moves
+between categories. In a text field it is reserved and never inserts whitespace;
+the current single-field editors do not expose a Tab focus ring.
 
-These keys are reserved and report why:
+### Tabs and windows
 
-| Shortcut | Command | Reason |
-|---|---|---|
-| `F2` | Rename | File operations await M3 approval |
-| `F4` | Edit | External editor launch is not enabled |
-| `F5` / `F6` | Copy / Move to target | File operations await M3 approval |
-| `F7` | New folder | File operations await M3 approval |
-| `F8` | Trash | File operations await M3 approval |
-| `F9` | Terminal here | External terminal launch is not enabled |
+| Shortcut | Command |
+|---|---|
+| `Ctrl+T` | New tab |
+| `Ctrl+W` | Close tab |
+| `Ctrl+Tab` / `Ctrl+Shift+Tab` | Next / previous tab |
+| `Ctrl+Shift+T` | Reopen the most recently closed tab |
+| `Ctrl+N` | New window |
+
+A pane always keeps at least one tab. Reopening a closed tab restores its
+directory and supported view state. `Ctrl+N` starts a new Millscale process with
+a fresh workspace.
+
+### Tools and application
+
+| Shortcut | Command |
+|---|---|
+| `Ctrl+K` | Command palette |
+| `Ctrl+,` | Settings |
+| `F1` / `Ctrl+?` | Keyboard shortcuts |
+| `Shift+F10` / Menu key | Context menu |
+| `F9` | Terminal here |
+| `F10` | Main menu |
+| `Ctrl+Q` | Quit |
+| `Escape` | Dismiss |
+
+Diagnostics has no default shortcut. It remains available from the status-bar
+chip, the menu and the command palette, and can be assigned in Settings.
+
+## Profile differences
+
+### Classic Commander
+
+Starts from Millscale and intentionally changes selection and preview:
+
+| Shortcut | Command |
+|---|---|
+| `Space` / `Insert` | Toggle selection |
+| `Shift+Space` | Quick Look |
+| `F5` / `F6` | Copy / move to destination pane |
+| `F7` / `F8` | New folder / trash |
+| `Tab` / `Shift+Tab` | Next / previous pane |
+| `Ctrl+U` | Swap panes |
+
+Standard clipboard shortcuts remain available.
+
+### Linux Desktop
+
+Starts from Millscale and removes the commander `F5` conflict:
+
+| Shortcut | Command |
+|---|---|
+| `F5` / `Ctrl+R` | Refresh |
+| `Delete` | Trash |
+| `Shift+Delete` | Permanently delete |
+| `Ctrl+C` / `Ctrl+X` / `Ctrl+V` | Copy / cut / paste |
+| `Ctrl+Shift+N` | New folder |
+| `Ctrl+L` | Go to path |
+| `Alt+Enter` | Properties |
+| `Ctrl+T` / `Ctrl+W` | New tab / close tab |
+
+Copy to pane and move to pane remain available from the menu, context menu,
+command palette and Settings; they simply have no default shortcut in this
+profile.
+
+## Multi-pane interaction
+
+Exactly one visible pane is **active** for keyboard operations. The pane border,
+tab strip and textual `ACTIVE` chip identify it without relying on colour alone.
+
+A separate **destination** pane receives commander operations:
+
+- **Single pane:** `F5`/`F6` require an explicit destination when file operations
+  are enabled; they never silently target the same directory.
+- **Two panes:** the other visible pane is the destination automatically.
+- **Three or four panes:** the destination is explicit. Non-destination panes show
+  a `SET TARGET` control in the tab strip; click it (or use
+  **Next destination pane** in the palette) to designate one. The destination
+  shows `TARGET →`. It is never inferred from historical focus.
+- If a layout change removes the destination, the destination is resolved to a
+  visible pane deterministically.
+- Changing the layout preserves existing pane workspaces, tabs, histories, view
+  modes, sorting and hidden-file preferences.
+
+`Tab` traversal follows visual reading order: left to right, then top to bottom
+(`top-left → top-right → bottom-left → bottom-right` in the four-pane grid).
+
+`Ctrl+U` swaps complete pane workspaces (tabs, histories, view settings and
+focus), not just directory paths. `Ctrl+Shift+L` navigates the destination pane to
+the active directory; it never copies or moves files and does not steal focus.
+
+## Customizing shortcuts
+
+In **Settings → Keyboard Shortcuts**:
+
+- Type in the search field (or press `/`) to match command names, descriptions,
+  categories, stable command ids and current shortcuts.
+- Filter with **All**, **Assigned**, **Unassigned** or **Modified**.
+- Filter by category with the category chip or `C`; `C` cycles All → Navigation →
+  File operations → … → Application → All.
+- Select a command and press `Enter` to replace the selected shortcut slot.
+- Press `A` to add another shortcut; `D` removes the selected shortcut.
+- `R` resets the selected command to its profile defaults.
+- `P` cycles profiles.
+- `X` exports and `I` imports the shortcut document.
+- `Escape` cancels capture. A captured shortcut never executes while it is being
+  captured. **Assign Escape** is a separate control so `Escape` itself remains
+  assignable.
+
+Shortcut conflicts are never resolved silently. Millscale names the current owner
+and offers **Replace assignment**, **Choose another** or **Cancel**. Invalid
+imports are rejected atomically and leave the working configuration untouched.
+
+### Import and export
+
+Shortcuts are exported to:
+
+```
+$XDG_CONFIG_HOME/millscale/keyboard-shortcuts
+```
+
+(usually `~/.config/millscale/keyboard-shortcuts`). The format is versioned,
+human-readable `key = value` text containing the profile, custom base, command
+identifiers and overrides. It contains no paths, history, credentials or unrelated
+settings. Use **Export** and **Import** in the Keyboard Shortcuts screen; import
+validates the schema, command ids, shortcut syntax and conflicts before applying.
+
+## Persistence and migration
+
+The active profile, custom base, explicit overrides and explicitly unassigned
+commands are stored in the main configuration file. Changes apply immediately
+without a restart and are used by the help dialog, Settings, menus, context menus,
+tooltips, command palette, F-key strip and key handling.
+
+Changes apply immediately in the window where they are made. `Ctrl+N` opens a
+separate process with its own window; it reads the same configuration at startup,
+but existing windows are not live-synced with each other in this build.
+
+A pre-profile configuration remains valid. Existing settings are preserved, and
+users without custom shortcuts receive the revised Millscale defaults. A
+hand-edited configuration whose overrides assign one chord to two commands is
+refused with a warning and the active profile's defaults are restored; the
+ambiguous assignment is never resolved by registry order. Because
+older versions never persisted rebindings, there are no old overrides to
+misinterpret. The revised view defaults are:
+
+| Before | Now |
+|---|---|
+| `Ctrl+1` detailed | `Ctrl+1` thumbnails |
+| `Ctrl+2` thumbnails | `Ctrl+2` details |
+| `Ctrl+Shift+D` diagnostics | no default (still in menu/palette) |
+| `Ctrl+I` properties | retained, now with `Alt+Enter` alias |
+
+`Ctrl+Shift+L` rather than `Ctrl+Equal` synchronizes directories, avoiding a
+conflict with thumbnail zoom.
 
 ## Mouse
 
-| Action | Result |
+| Interaction | Behaviour |
 |---|---|
-| Click | Select item / focus pane / activate control |
-| Double-click | Enter directory; Quick Look for a file |
-| `Ctrl`+click | Toggle an item in the multi-selection |
+| Click | Focus a pane or select an item |
+| Double-click | Open a folder or preview a file |
+| `Ctrl`+click | Toggle an item in the selection |
 | `Shift`+click | Extend selection from the anchor |
 | Right-click | Context menu for the selection or pane |
 | Wheel | Scroll the pane under the pointer |
 | Drag divider | Resize adjacent panes |
-| Click tab / `×` / `+` | Switch / close / create a tab |
-| Click breadcrumb | Navigate to that segment; current segment opens path editing |
-| Click column header | Sort by that column; click again to reverse |
-| Drag the Name/Size boundary | Resize the detailed name column |
-| Click F-key | Run the command (disabled buttons show a reason) |
+| Click tab / `+` / `×` | Switch, create or close a tab |
+| Click breadcrumb | Navigate; the current segment opens path editing |
+| Click column header | Sort; click again to reverse |
+| Click F-key | Run the command shown in the strip |
+| Click `SET TARGET` | Designate a destination pane (three/four panes) |
 
 ## Text fields
 
-Path, filter and palette fields support printable characters, `Backspace`,
-`Delete`, `←`, `→`, `Home`, `End`, `Enter` (commit) and `Escape` (cancel). A path
-field starts with its contents selected, so typing replaces the path. `Tab` is left
-for focus traversal and does not insert whitespace.
+Path, filter, palette, help-search and keyboard-search fields support printable
+characters, `Backspace`, `Delete`, `←`, `→`, `Home`, `End`, `Enter` and `Escape`,
+plus `Ctrl+A` select-all, `Ctrl+C` copy, `Ctrl+X` cut and `Ctrl+V` paste for the
+field text. A path field starts with its contents selected, so typing replaces the
+path. `Tab` is reserved and never inserts whitespace.
+
+## Accessibility
+
+- Active and destination panes carry textual chips in addition to colour.
+- Every shortcut-related control is reachable from the keyboard.
+- Focus is visible; dialogs return focus to the file listing on dismissal.
+- The shortcut reference never grays out commands based on current selection.
+- Unassigned commands are hidden from the reference but always present in
+  Settings.
+- Key auto-repeat cannot fire destructive commands or dialogs repeatedly.
+- Modals isolate keyboard handling; destructive shortcuts cannot leak into the
+  listing behind a dialog.

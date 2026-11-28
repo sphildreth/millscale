@@ -7,13 +7,19 @@ image/video thumbnail engine. It combines classic commander keyboard productivit
 with a mouse-friendly multi-pane shell: no webview, no JavaScript runtime,
 no FFmpeg runtime, no desktop thumbnail service and no thumbnailer plugins.
 
-> **Status: polished read-only alpha (0.0.1, Session 02).** Browsing, previews and
-> thumbnail generation are enabled. Rename, copy, move, new folder, trash,
-> permission changes and external editor/terminal launch are deliberately
+> **Status: polished read-only alpha (0.0.1, Session 03).** Browsing, previews,
+> thumbnail generation, selection, panes, tabs, URI clipboard copy/cut and the
+> full keyboard/customization system are enabled. Rename, copy/move to pane,
+> new folder, trash, permanent delete, paste and undo/redo are deliberately
 > unavailable; their commands are visibly disabled with a reason. M3 (safe file
-> operations) needs explicit maintainer approval before it is enabled.
+> operations) needs explicit maintainer approval before they are enabled.
 
-![Millscale main window](design/ui/implementation/session-02/01-main-dual-pane.png)
+![Millscale main window](design/ui/implementation/session-03/10-fkey-default.png)
+
+More keyboard evidence: [help dialog](design/ui/implementation/session-03/01-keyboard-help.png),
+[Keyboard Shortcuts settings](design/ui/implementation/session-03/04-settings-keyboard.png),
+[profile selector](design/ui/implementation/session-03/05-profile-selector.png),
+[shortcut conflict](design/ui/implementation/session-03/07-shortcut-conflict.png).
 
 ## Run it
 
@@ -50,14 +56,21 @@ the cache is a Millscale-owned XDG directory and is safe to leave enabled.
 - Filter (`Ctrl+F`), path entry (`Ctrl+L`), hidden files (`Ctrl+H`), bookmarks,
   Places/Devices sidebar, workspace/session restore and persisted settings.
 - One command registry behind the keyboard, F-key strip, menus, context menu and
-  command palette (`Ctrl+K`), including honest disabled states.
+  command palette (`Ctrl+K`), with Millscale, Classic Commander and Linux Desktop
+  keyboard profiles, searchable categorized shortcut help (`F1`), editable
+  bindings, conflict resolution, import/export and honest disabled states.
+- Native X11 file clipboard copy/cut (`text/uri-list`, GNOME and KDE markers),
+  text path copy, and pane-to-pane commands that stay independent of the clipboard.
+- Deterministic multi-pane destinations with textual `ACTIVE` / `TARGET →` /
+  `SET TARGET` chips, reading-order Tab traversal, pane-workspace swapping and
+  destination-directory synchronization.
 - Application-owned, self-healing thumbnail cache with ownership checks, atomic
   writes, bounded reads, codec/duration identity and no recursive deletion of
   arbitrary directories.
 - OS-isolated decoder workers with kernel limits, deadlines, crash/hang recovery
   and no orphan processes; aggregate app + worker memory is reported separately.
-- Measured diagnostics (`Ctrl+Shift+D` or the status-bar chip) with no idle
-  rendering or background indexing.
+- Measured diagnostics (status-bar chip or the command palette; assignable in
+  Settings) with no idle rendering or background indexing.
 
 Supported media (see [docs/supported-formats.md](docs/supported-formats.md)):
 JPEG/PNG/WebP/GIF/BMP/TIFF images; MP4/H.264, MP4/HEVC, MKV/H.264, MKV/HEVC,
@@ -71,18 +84,20 @@ refused; WMV3/VC-1 are untested; fragmented MP4, MOV and WebM are not supported.
 | [Installation](docs/installation.md) | Build, run and desktop setup |
 | [Getting started](docs/getting-started.md) | First session, panes, navigation |
 | [Configuration](docs/configuration.md) | XDG files, settings, cache |
-| [Keyboard shortcuts](docs/keyboard-shortcuts.md) | Complete shortcut table |
+| [Keyboard shortcuts](docs/keyboard-shortcuts.md) | Profiles, defaults, customization, panes |
 | [Workspaces](docs/workspaces.md) | Session restore and layout presets |
 | [Supported formats](docs/supported-formats.md) | Media support and limitations |
 | [Troubleshooting](docs/troubleshooting.md) | Common failures and diagnostics |
 | [Design system](design/ui/DESIGN-SYSTEM.md) | Palette, metrics, icons, states |
 | [UX specification](design/ui/UX-SPEC.md) | Shell behaviour and interaction contract |
+| [Keyboard architecture](design/keyboard.md) | Command registry, resolution, profiles, clipboard, panes |
 | [Product requirements](design/PRD.md) | What Millscale should become |
 | [Technical specification](design/SPEC.md) | Architecture and safety invariants |
 | [Implementation plan](design/IMPLEMENTATION.md) | Remaining milestones |
 | [Roadmap](design/ROADMAP.md) | Version milestones and backlog |
 | [Performance](design/PERFORMANCE.md) | Targets and measurement protocol |
 | [ADRs](design/adr/README.md) | Foundational decisions |
+| [Session 03 record](design/development/SESSION-03.md) | Keyboard overhaul evidence and limitations |
 | [Session record](design/development/SESSION-02.md) | What Session 02 measured and did not |
 | [Session 01 record](design/development/SESSION-01.md) | Foundation build record |
 | [Third-party notices](THIRD_PARTY.md) | Licences, vendored patch, fixtures |

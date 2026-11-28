@@ -111,18 +111,26 @@ command palette resolve through the same entries; no duplicated action logic.
 | Enter | Open selection | available |
 | Tab / Shift+Tab | Next / previous pane | available |
 | Alt+Up / Alt+Left / Alt+Right | Parent / back / forward | available |
-| Ctrl+1 / Ctrl+2 | Detailed / grid | available |
+| Ctrl+1 / Ctrl+2 | Thumbnail / detailed view | available |
 | Ctrl+K / Ctrl+L / Ctrl+F / Ctrl+, | Palette / path / filter / settings | available |
 | Ctrl+T / Ctrl+W | New / close tab | available |
 | Ctrl+A | Select all | available |
 | Ctrl+H | Hidden files | available |
-| Ctrl+Shift+C | Copy path | available (X11 CLIPBOARD, path text only) |
+| Ctrl+C / Ctrl+X | File clipboard copy / cut | available (URI list + GNOME/KDE markers) |
+| Ctrl+V | Paste | disabled (M3) |
+| Ctrl+Shift+C | Copy path as text | available |
+| Ctrl+Shift+1..5 | Single / dual horizontal / triple / quad / stacked | available |
+| Ctrl+U / Ctrl+Shift+L | Swap panes / synchronize directory | available |
 | Escape | Dismiss overlay/edit/filter | available |
 
+Shortcuts are resolved from the active profile (Millscale, Classic Commander,
+Linux Desktop or Custom). The reference dialog and Settings always render the
+resolved assignment, never a built-in default.
+
 Command palette: centred overlay, focus in the query field, rows show icon, label,
-description, shortcut and mouse affordance. Arrows move, Enter runs, Escape closes,
-unavailable commands are listed dimmed with the reason. Matching is case-insensitive
-substring over label, description and category.
+description, active shortcut and availability. Arrows move, Enter runs, Escape
+closes, unavailable commands are listed with the reason. Matching is
+case-insensitive substring over label, description, category and active shortcut.
 
 ## 6. Panes, tabs and workspaces
 

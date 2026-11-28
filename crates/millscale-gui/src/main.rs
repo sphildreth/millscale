@@ -11,6 +11,7 @@ mod config;
 mod geom;
 mod gfx;
 mod icons;
+mod keymap;
 mod model;
 mod render;
 mod telemetry;

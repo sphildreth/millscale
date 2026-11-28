@@ -1,10 +1,18 @@
 # Implementation plan — where to start
 
-> Session 02 status: the read-only alpha has a refined multi-pane shell,
+> Session 03 status: the read-only alpha now has a centralized command registry,
+> profile-driven keyboard resolution (Millscale, Classic Commander, Linux Desktop,
+> Custom), a searchable categorized shortcut reference, an editable Keyboard
+> Shortcuts settings screen, URI clipboard copy/cut, deterministic multi-pane
+> destination selection and layout shortcuts. Write operations remain unapproved:
+> paste, rename, copy/move to pane, trash, permanent delete and undo/redo are
+> present but disabled with an explicit reason. See
+> [`development/SESSION-03.md`](development/SESSION-03.md) and
+> [`keyboard.md`](keyboard.md); Session 02 remains the previous record.
+>
+> Session 02 status: the read-only alpha had a refined multi-pane shell,
 > OS-isolated decoder workers, codec/duration cache identity, a 30-minute soak and
-> extended format coverage. Write operations remain unapproved. See
-> [`development/SESSION-02.md`](development/SESSION-02.md) for exact pass/partial/
-> blocked status and measurements; Session 01 remains the foundation record.
+> extended format coverage. Write operations remain unapproved.
 
 ## M0 — import and verify (first session)
 
@@ -92,6 +100,27 @@ M2: expand native codecs and one-to-four-pane UI, design-approved styling, navig
 and workspace polish. M3: implement safe file operations, desktop integration,
 Wayland, change monitoring. M4: package a daily-driver beta after reliability and
 performance acceptance. Details and backlog in [ROADMAP.md](ROADMAP.md).
+
+## Session 03 — keyboard, commands and usability (KB-01..KB-12)
+
+| Package | Status | Evidence |
+|---|---|---|
+| KB-01 audit/baseline | complete | Registry/keyboard inventory in `keyboard.md`; baseline tests and launch recorded in `development/SESSION-03.md` |
+| KB-02 command architecture | complete | `commands.rs` registry; `App::run_command`/`command_reason` dispatcher |
+| KB-03 resolution/context | complete | `keymap.rs`; text/modal isolation, repeat suppression, conflict detection |
+| KB-04 default bindings | complete for read-only commands; write commands reserved and disabled | `Command.shortcuts`, help/settings resolve live map |
+| KB-05 clipboard/file operations | partial: URI copy/cut complete; paste and write operations blocked by M3 | `x11.rs` URI tests; disabled reasons in `command_reason` |
+| KB-06 multi-pane interaction | complete for navigation/destination/swap/sync/layout state; file operations blocked | pane model tests, screenshots 12–13 |
+| KB-07 profiles/persistence/migration | complete | config version 2 tests; export/import tests |
+| KB-08 help redesign | complete | categorized/searchable/keycap reference; screenshots 01–03 |
+| KB-09 shortcuts settings | complete | profile chips, search/filter/category, capture, conflict, reset, import/export; screenshots 04–08 |
+| KB-10 application integration | complete | menu/context/palette/tooltips/F-key strip derive from `Keymap` |
+| KB-11 testing/accessibility | partial | resolver/config/clipboard/model tests; real desktop clipboard interoperability not automated |
+| KB-12 documentation/verification | complete except M3-dependent claims | `docs/keyboard-shortcuts.md`, `design/keyboard.md`, ADR 0007, screenshots |
+
+Undo/redo is intentionally not simulated. No filesystem-changing operation can
+succeed in this build, so no eligible journal entry exists; the commands report
+that state instead of offering a fake reversal.
 
 ## How to work
 

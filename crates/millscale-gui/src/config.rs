@@ -10,6 +10,8 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
+use crate::commands::{self, Cmd};
+use crate::keymap::{self, Builtin, Chord, Keymap, Profile};
 use crate::theme::{Density, TextScale, ThumbSize};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -125,6 +127,11 @@ pub struct Config {
     pub cache_mb: u32,
     pub diagnostics: bool,
     pub bookmarks: Vec<PathBuf>,
+    /// Active keyboard profile and user overrides. Built-in definitions are in
+    /// `commands.rs`; only the active profile and explicit overrides persist.
+    pub keyboard_profile: Profile,
+    pub keyboard_base: Builtin,
+    pub keyboard_overrides: std::collections::BTreeMap<Cmd, Vec<Chord>>,
 }
 
 impl Default for Config {
@@ -148,7 +155,26 @@ impl Default for Config {
             cache_mb: 256,
             diagnostics: false,
             bookmarks: Vec::new(),
+            keyboard_profile: Profile::Millscale,
+            keyboard_base: Builtin::Millscale,
+            keyboard_overrides: std::collections::BTreeMap::new(),
         }
+    }
+}
+
+impl Config {
+    pub fn keymap(&self) -> Keymap {
+        Keymap::new(
+            self.keyboard_profile,
+            self.keyboard_base,
+            self.keyboard_overrides.clone(),
+        )
+    }
+
+    pub fn set_keymap(&mut self, k: &Keymap) {
+        self.keyboard_profile = k.profile;
+        self.keyboard_base = k.custom_base;
+        self.keyboard_overrides = k.overrides().clone();
     }
 }
 
@@ -184,7 +210,14 @@ impl Config {
                 warnings.push(format!("line {}: invalid value for {k}", n + 1));
             };
             match k {
-                "version" => {}
+                "version" => match v.parse::<u32>() {
+                    Ok(ver) if ver <= 2 => {}
+                    Ok(ver) => warnings.push(format!(
+                        "line {}: unsupported config version {ver}; known fields still apply",
+                        n + 1
+                    )),
+                    Err(_) => warnings.push(format!("line {}: invalid version", n + 1)),
+                },
                 "start_location" => {
                     cfg.start_location = match v {
                         "home" => StartLocation::Home,
@@ -284,6 +317,44 @@ impl Config {
                     Some(p) => cfg.bookmarks.push(p),
                     None => bad(&mut warnings),
                 },
+                "keyboard_profile" => match Profile::from_key(v) {
+                    Some(p) => cfg.keyboard_profile = p,
+                    None => {
+                        warnings.push(format!("line {}: unknown keyboard profile {v}", n + 1));
+                        continue;
+                    }
+                },
+                "keyboard_base" => match Builtin::from_key(v) {
+                    Some(b) => cfg.keyboard_base = b,
+                    None => {
+                        warnings.push(format!("line {}: unknown keyboard base {v}", n + 1));
+                        continue;
+                    }
+                },
+                _ if k.starts_with("keyboard_override.") => {
+                    let id = &k["keyboard_override.".len()..];
+                    let Some(cmd) = commands::by_key(id) else {
+                        warnings.push(format!("line {}: unknown command {id}", n + 1));
+                        continue;
+                    };
+                    let mut chords = Vec::new();
+                    let mut ok = true;
+                    if !v.is_empty() {
+                        for part in v.split(',') {
+                            match keymap::parse_chord(part.trim()) {
+                                Some(c) => chords.push(c),
+                                None => {
+                                    bad(&mut warnings);
+                                    ok = false;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    if ok {
+                        cfg.keyboard_overrides.insert(cmd.id, chords);
+                    }
+                }
                 _ => warnings.push(format!("line {}: unknown key {k}", n + 1)),
             }
         }
@@ -303,7 +374,10 @@ impl Config {
     pub fn save_to(&self, path: &Path) -> Result<(), String> {
         let mut s = String::new();
         s.push_str("# Millscale configuration. Written by the application.\n");
-        s.push_str("version = 1\n");
+        // Version 2 introduced persisted keyboard profiles. Version 1 files are
+        // read normally: absent keyboard fields mean the Millscale defaults,
+        // which is exactly the migration policy for uncustomised users.
+        s.push_str("version = 2\n");
         s.push_str(&format!("start_location = {}\n", self.start_location.key()));
         s.push_str(&format!("restore_session = {}\n", self.restore_session));
         s.push_str(&format!("show_hidden = {}\n", self.show_hidden));
@@ -345,6 +419,23 @@ impl Config {
         s.push_str(&format!("diagnostics = {}\n", self.diagnostics));
         for b in &self.bookmarks {
             s.push_str(&format!("bookmark = {}\n", escape_path(b)));
+        }
+        s.push_str(&format!(
+            "keyboard_profile = {}\n",
+            self.keyboard_profile.key()
+        ));
+        s.push_str(&format!("keyboard_base = {}\n", self.keyboard_base.key()));
+        for (cmd, chords) in &self.keyboard_overrides {
+            let value = chords
+                .iter()
+                .map(Chord::display)
+                .collect::<Vec<_>>()
+                .join(",");
+            s.push_str(&format!(
+                "keyboard_override.{} = {}\n",
+                commands::command(*cmd).key,
+                value
+            ));
         }
         atomic_write(path, s.as_bytes())
     }
@@ -684,6 +775,61 @@ mod tests {
         assert_eq!(got.cache_mb, 4096);
         assert_eq!(got.bookmarks, vec![PathBuf::from("/tmp")]);
         assert!(warns.len() >= 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn version_one_config_migrates_to_the_millscale_profile() {
+        let dir = std::env::temp_dir().join(format!("ms-cfg-v1-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config");
+        // A pre-keyboard config: no keyboard fields and the old view shortcuts
+        // were hard-coded, never persisted. New defaults must apply.
+        std::fs::write(&path, "version = 1\nshow_hidden = true\n").unwrap();
+        let (cfg, warns) = Config::load_from(&path);
+        assert!(warns.is_empty(), "{warns:?}");
+        assert!(cfg.show_hidden);
+        assert_eq!(cfg.keyboard_profile, Profile::Millscale);
+        assert_eq!(cfg.keyboard_base, Builtin::Millscale);
+        assert!(cfg.keyboard_overrides.is_empty());
+        let k = cfg.keymap();
+        assert_eq!(
+            k.resolve(keymap::parse_chord("Ctrl+1").unwrap()),
+            Some(Cmd::ViewGrid)
+        );
+        assert_eq!(
+            k.resolve(keymap::parse_chord("Ctrl+2").unwrap()),
+            Some(Cmd::ViewList)
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn keyboard_profile_and_overrides_round_trip() {
+        let dir = std::env::temp_dir().join(format!("ms-cfg-kb-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("config");
+        let mut cfg = Config::default();
+        let mut k = cfg.keymap();
+        k.set_override(
+            Cmd::Rename,
+            vec![keymap::parse_chord("Ctrl+Shift+R").unwrap()],
+        );
+        k.set_override(Cmd::ToggleDiagnostics, vec![]);
+        cfg.set_keymap(&k);
+        cfg.save_to(&path).unwrap();
+        let (got, warns) = Config::load_from(&path);
+        assert!(warns.is_empty(), "{warns:?}");
+        assert_eq!(got.keyboard_profile, Profile::Custom);
+        let restored = got.keymap();
+        assert_eq!(
+            restored.resolve(keymap::parse_chord("Ctrl+Shift+R").unwrap()),
+            Some(Cmd::Rename)
+        );
+        assert!(restored.effective(Cmd::ToggleDiagnostics).is_empty());
+        // Unrelated settings survive the keyboard fields.
+        assert_eq!(got.cache_mb, cfg.cache_mb);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

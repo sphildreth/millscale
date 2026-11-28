@@ -577,13 +577,15 @@ impl LayoutNode {
                 }),
                 ratio: 0.5,
             },
-            LayoutPreset::Quad => LayoutNode::H {
-                a: Box::new(LayoutNode::V {
+            // Two rows of two. `leaves()` then yields reading order:
+            // top-left, top-right, bottom-left, bottom-right.
+            LayoutPreset::Quad => LayoutNode::V {
+                a: Box::new(LayoutNode::H {
                     a: Box::new(leaf(0)),
                     b: Box::new(leaf(1)),
                     ratio: 0.5,
                 }),
-                b: Box::new(LayoutNode::V {
+                b: Box::new(LayoutNode::H {
                     a: Box::new(leaf(2)),
                     b: Box::new(leaf(3)),
                     ratio: 0.5,
@@ -843,6 +845,34 @@ fn contains_ci(hay: &[u8], needle: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn layout_leaves_follow_visual_reading_order() {
+        let ids = [1u64, 2, 3, 4];
+        // Five presets share the pane vector; the visible pane order must be
+        // deterministic for Tab cycling and destination defaults.
+        assert_eq!(
+            LayoutNode::from_preset(LayoutPreset::Single, &ids).leaves(),
+            vec![1]
+        );
+        assert_eq!(
+            LayoutNode::from_preset(LayoutPreset::DualH, &ids).leaves(),
+            vec![1, 2]
+        );
+        assert_eq!(
+            LayoutNode::from_preset(LayoutPreset::DualV, &ids).leaves(),
+            vec![1, 2]
+        );
+        assert_eq!(
+            LayoutNode::from_preset(LayoutPreset::Triple, &ids).leaves(),
+            vec![1, 2, 3]
+        );
+        // Top-left, top-right, bottom-left, bottom-right.
+        assert_eq!(
+            LayoutNode::from_preset(LayoutPreset::Quad, &ids).leaves(),
+            vec![1, 2, 3, 4]
+        );
+    }
 
     #[test]
     fn history_truncates_forward_entries() {

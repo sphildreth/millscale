@@ -30,11 +30,11 @@ target concept is visible now but transfer commands remain disabled until M3.
 
 ## Views
 
-- `Ctrl+1` detailed list: Name, Size, Type, Modified. Click a column header to
+- `Ctrl+2` detailed list: Name, Size, Type, Modified. Click a column header to
   sort; click again to reverse. Symlinks keep their own type; unknown metadata is
   shown as `…`, never as zero bytes.
-- `Ctrl+2` thumbnail gallery: real image/video thumbnails with duration badges.
-  Thumbnail size is adjustable in Settings → Appearance.
+- `Ctrl+1` thumbnail gallery: real image/video thumbnails with duration badges.
+  `Ctrl+Plus`/`Ctrl+Minus` adjust the size; `Ctrl+0` resets it.
 - Each pane keeps its own mode. A second pane can stay in detailed mode while the
   first browses a gallery.
 

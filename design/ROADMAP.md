@@ -108,3 +108,21 @@ measurements are in `design/development/SESSION-02.md`.
 
 Do not treat this table as permission to publish a release, tag, or enable write
 operations.
+
+## Status after Session 03 (keyboard and command architecture)
+
+Engineering progress, not milestone acceptance. Write operations remain gated by
+M3 approval. Evidence is in `development/SESSION-03.md`, `keyboard.md` and ADR 0007.
+
+| Item | Status | Evidence / remaining work |
+|---|---|---|
+| MS-103 — UX/visual design | passed (design review pending) | Searchable keyboard reference, Keyboard Shortcuts settings, profile selector, function-key strip that follows the active profile |
+| MS-106 — rebinding | passed for shortcuts; named workspaces still open | Three immutable profiles + Custom overrides, conflict UI, import/export, versioned config, tests |
+| MS-107 — clipboard actions | partial | File URI copy/cut with `text/uri-list`, GNOME and KDE markers; paste remains M3; desktop interoperability not automated |
+| MS-201 — safe file operations | blocked (M3 approval required) | Commands and confirmation surfaces exist but perform no filesystem change; undo/redo reports no eligible operation |
+| MS-202 — desktop integration | blocked (M3 approval required) | Clipboard write path complete; paste/drag-drop/associations remain |
+| MS-108 — aggregate memory ceiling | open | Unchanged |
+| MS-011/MS-013/MS-022/MS-031/MS-032/MS-040/MS-101/MS-102 — media/safety items | unchanged | See Session 02 |
+
+Do not treat this table as permission to publish a release, tag, or enable write
+operations.

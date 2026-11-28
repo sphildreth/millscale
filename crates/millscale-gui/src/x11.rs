@@ -6,6 +6,7 @@
 //! If frame times ever show the upload dominating, SHM is the next step and this
 //! module is the only place that changes.
 
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::io::AsRawFd;
 
 use x11rb::connection::Connection;
@@ -27,6 +28,10 @@ pub struct ClipboardAtoms {
     pub clipboard: Atom,
     pub targets: Atom,
     pub utf8: Atom,
+    pub text_plain: Atom,
+    pub uri_list: Atom,
+    pub gnome_copied: Atom,
+    pub kde_cut: Atom,
 }
 
 pub struct KeyMap {
@@ -146,6 +151,10 @@ impl X11 {
         let class_hint = atom("WM_CLASS")?;
         let clipboard = atom("CLIPBOARD")?;
         let clipboard_targets = atom("TARGETS")?;
+        let text_plain = atom("text/plain;charset=utf-8")?;
+        let uri_list = atom("text/uri-list")?;
+        let gnome_copied = atom("x-special/gnome-copied-files")?;
+        let kde_cut = atom("application/x-kde-cutselection")?;
 
         conn.change_property8(PropMode::REPLACE, win, net_wm_name, utf8, title.as_bytes())?;
         conn.change_property32(
@@ -212,6 +221,10 @@ impl X11 {
                 clipboard,
                 targets: clipboard_targets,
                 utf8,
+                text_plain,
+                uri_list,
+                gnome_copied,
+                kde_cut,
             },
             keys,
             max_request_bytes,
@@ -230,10 +243,16 @@ impl X11 {
         self.flush();
     }
 
-    /// Answer a SelectionRequest with TARGETS or UTF8_STRING. This is a
-    /// non-destructive, explicitly user-initiated action: only the path text is
-    /// shared, never file contents.
-    pub fn respond_selection(&self, ev: &SelectionRequestEvent, text: Option<&str>) {
+    /// Answer a SelectionRequest with text, `text/uri-list` and the GNOME/KDE
+    /// copy/cut markers. This is non-destructive and explicitly user-initiated:
+    /// only names and metadata are shared, never file contents.
+    pub fn respond_selection(
+        &self,
+        ev: &SelectionRequestEvent,
+        text: Option<&str>,
+        files: Option<&[std::path::PathBuf]>,
+        cut: bool,
+    ) {
         use x11rb::protocol::xproto::SelectionNotifyEvent;
         if ev.selection != self.clipboard_atoms.clipboard {
             return;
@@ -245,13 +264,23 @@ impl X11 {
         } else {
             ev.property
         };
+        let uris: Vec<String> = files
+            .map(|list| list.iter().map(|p| path_to_uri(p)).collect())
+            .unwrap_or_default();
         let mut ok = false;
         if ev.target == self.clipboard_atoms.targets {
-            let atoms = [
+            let mut atoms = vec![
                 self.clipboard_atoms.utf8,
                 string,
                 self.clipboard_atoms.targets,
+                self.clipboard_atoms.text_plain,
+                self.clipboard_atoms.uri_list,
+                self.clipboard_atoms.gnome_copied,
+                self.clipboard_atoms.kde_cut,
             ];
+            if files.is_none() {
+                atoms.truncate(4);
+            }
             ok = self
                 .conn
                 .change_property32(
@@ -262,13 +291,57 @@ impl X11 {
                     &atoms,
                 )
                 .is_ok();
-        } else if (ev.target == self.clipboard_atoms.utf8 || ev.target == string)
+        } else if ev.target == self.clipboard_atoms.uri_list && !uris.is_empty() {
+            let body = format!("{}\r\n", uris.join("\r\n"));
+            ok = self
+                .conn
+                .change_property8(
+                    PropMode::REPLACE,
+                    ev.requestor,
+                    property,
+                    self.clipboard_atoms.uri_list,
+                    body.as_bytes(),
+                )
+                .is_ok();
+        } else if ev.target == self.clipboard_atoms.gnome_copied && !uris.is_empty() {
+            let body = format!(
+                "{}\n{}\n",
+                if cut { "cut" } else { "copy" },
+                uris.join("\n")
+            );
+            ok = self
+                .conn
+                .change_property8(
+                    PropMode::REPLACE,
+                    ev.requestor,
+                    property,
+                    self.clipboard_atoms.gnome_copied,
+                    body.as_bytes(),
+                )
+                .is_ok();
+        } else if ev.target == self.clipboard_atoms.kde_cut && !uris.is_empty() {
+            let body = if cut { "1" } else { "0" };
+            ok = self
+                .conn
+                .change_property8(
+                    PropMode::REPLACE,
+                    ev.requestor,
+                    property,
+                    self.clipboard_atoms.kde_cut,
+                    body.as_bytes(),
+                )
+                .is_ok();
+        } else if (ev.target == self.clipboard_atoms.utf8
+            || ev.target == string
+            || ev.target == self.clipboard_atoms.text_plain)
             && let Some(t) = text
         {
-            let ty = if ev.target == self.clipboard_atoms.utf8 {
-                self.clipboard_atoms.utf8
-            } else {
+            let ty = if ev.target == string {
                 string
+            } else if ev.target == self.clipboard_atoms.text_plain {
+                self.clipboard_atoms.text_plain
+            } else {
+                self.clipboard_atoms.utf8
             };
             ok = self
                 .conn
@@ -400,6 +473,53 @@ pub fn wait_readable(fd: i32, timeout_ms: i32) {
     }
 }
 
+/// Serialise an absolute local path as an RFC 3986 `file:` URI. Bytes that are
+/// not unreserved are percent-encoded, so spaces, `%` and non-UTF-8 names all
+/// round-trip through `text/uri-list`.
+pub fn path_to_uri(path: &std::path::Path) -> String {
+    let mut out = String::from("file://");
+    for &b in path.as_os_str().as_bytes() {
+        let unreserved = b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~' | b'/');
+        if unreserved {
+            out.push(b as char);
+        } else {
+            out.push('%');
+            out.push_str(&format!("{b:02X}"));
+        }
+    }
+    out
+}
+
+/// Parse a single `file:` URI back into a path. Rejects remote hosts and
+/// malformed percent escapes; callers must treat unsupported input as a
+/// rejected paste rather than guessing. Used by the M3 paste path and by the
+/// clipboard round-trip tests.
+#[allow(dead_code)]
+pub fn uri_to_path(uri: &str) -> Option<std::path::PathBuf> {
+    let rest = uri.strip_prefix("file://")?;
+    if !rest.starts_with('/') {
+        return None;
+    }
+    let bytes = rest.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            if i + 2 >= bytes.len() {
+                return None;
+            }
+            let h = (bytes[i + 1] as char).to_digit(16)?;
+            let l = (bytes[i + 2] as char).to_digit(16)?;
+            out.push((h * 16 + l) as u8);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    Some(std::path::PathBuf::from(std::ffi::OsString::from_vec(out)))
+}
+
 // ---------------------------------------------------------------- keysyms
 
 pub const KEY_BACKSPACE: u32 = 0xff08;
@@ -415,5 +535,34 @@ pub const KEY_PRIOR: u32 = 0xff55;
 pub const KEY_NEXT: u32 = 0xff56;
 pub const KEY_END: u32 = 0xff57;
 pub const KEY_F10: u32 = 0xffc7;
+
 pub const KEY_SPACE: u32 = 0x20;
 pub const KEY_DELETE: u32 = 0xffff;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn file_uris_encode_spaces_unicode_and_percent() {
+        let p = std::path::PathBuf::from("/tmp/a b/ü 100%/x\u{1f600}");
+        let u = path_to_uri(&p);
+        assert_eq!(u, "file:///tmp/a%20b/%C3%BC%20100%25/x%F0%9F%98%80");
+        assert_eq!(uri_to_path(&u), Some(p));
+    }
+
+    #[test]
+    fn malformed_and_remote_uris_are_rejected() {
+        assert!(uri_to_path("http://example.com/a").is_none());
+        assert!(uri_to_path("file://host/a").is_none());
+        assert!(uri_to_path("file:///tmp/%zz").is_none());
+        assert!(uri_to_path("file:///tmp/%2").is_none());
+    }
+
+    #[test]
+    fn non_utf8_paths_round_trip() {
+        let p = std::path::PathBuf::from(std::ffi::OsString::from_vec(b"/tmp/a\xffb".to_vec()));
+        let u = path_to_uri(&p);
+        assert_eq!(uri_to_path(&u), Some(p));
+    }
+}

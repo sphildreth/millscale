@@ -55,6 +55,7 @@ without configuring thumbnailers, clearing caches or installing plugins.
 | R11 | Native Wayland backend, HiDPI and input/accessibility review; X11 remains supported | M3 |
 | R12 | Native RPM, user configuration, documentation, security review | M4 |
 | R13 | Optional explicit external commands and batch rename; no automatic plugin ecosystem | Later |
+| R14 | One command registry; Millscale/Classic/Linux keyboard profiles; discoverable, customizable, conflict-free shortcuts; native file clipboard; deterministic multi-pane destinations | M2–M3 |
 
 ### Scope of v0.1.0
 
@@ -69,8 +70,10 @@ compatibility with all Linux systems.
 
 Use dense, readable typography, clear active/target indicators, familiar F-key
 commands, independent view modes and status bars. Modern graphite/orange industrial
-branding is a candidate direction; final logo, visual design, shortcut mapping,
-accessibility and interactions require approval before high-fidelity implementation.
+branding is the implemented direction. The keyboard model is intentional rather than
+incidental: one command registry, three built-in profiles plus custom overrides, a
+searchable reference, editable bindings, native file clipboard copy/cut and explicit
+active/destination pane semantics. Filesystem-changing operations remain M3-gated.
 No decorative animations that slow navigation. Every command shows what it acts on;
 copy/move must visibly indicate the destination and require confirmation when
 ambiguous. File preview is a still-image view, not a general video player.

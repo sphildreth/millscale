@@ -122,6 +122,22 @@ cache or soft-mount settings; `AT_STATX_DONT_SYNC` may be useful for display, no
 fresh destructive checks. A timed-out hard NFS operation can remain blocked in the
 kernel. Bound abandoned workers and keep other panes operational; show errors/stale state.
 
+## Command and keyboard contracts
+
+`commands.rs` is the single command registry; `App::run_command` is the single
+dispatcher and `App::command_reason` the single availability authority. `keymap.rs`
+normalises X11 key events into profile-independent chords, resolves them through an
+index rebuilt only on configuration change, and isolates text/modal contexts before
+dispatch. Built-in profiles are immutable; user overrides are stored separately and
+keyed by stable command id. Conflicts are detected, never silently resolved. Config
+version 2 persists profile, custom base and overrides; version 1 loads with the
+Millscale defaults. The help reference and Settings resolve the live map, so no
+surface owns a second shortcut list. File clipboard copy/cut advertise
+`text/uri-list` plus GNOME/KDE markers without reading file content. Pane
+active/destination roles are explicit and textual; two-pane destination is implicit,
+three/four-pane destination is user-designated. See [`keyboard.md`](keyboard.md) and
+[ADR 0007](adr/0007-command-registry-and-keyboard-profiles.md).
+
 ## File operations (design only until M3)
 
 Separate plan, validate, execute and report. Use directory-relative FDs, safe traversal,

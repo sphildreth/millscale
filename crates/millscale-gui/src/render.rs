@@ -183,20 +183,38 @@ pub fn scene(app: &App, p: &mut Pen) {
 
 // ---------------------------------------------------------------- tooltip
 
-fn tool_label(tool: Tool) -> (&'static str, &'static str) {
+fn tool_label(tool: Tool) -> &'static str {
     match tool {
-        Tool::Back => ("Back", "Alt+Left"),
-        Tool::Forward => ("Forward", "Alt+Right"),
-        Tool::Up => ("Parent folder", "Alt+Up"),
-        Tool::Home => ("Home folder", ""),
-        Tool::Filter => ("Filter this pane", "Ctrl+F"),
-        Tool::ViewList => ("Detailed list", "Ctrl+1"),
-        Tool::ViewGrid => ("Thumbnail gallery", "Ctrl+2"),
-        Tool::Layout => ("Layout and panes", ""),
-        Tool::Palette => ("Command palette", "Ctrl+K"),
-        Tool::Settings => ("Settings", "Ctrl+,"),
-        Tool::Menu => ("Application menu", "F10"),
-        Tool::Path => ("Edit path", "Ctrl+L"),
+        Tool::Back => "Back",
+        Tool::Forward => "Forward",
+        Tool::Up => "Parent folder",
+        Tool::Home => "Home folder",
+        Tool::Filter => "Filter this pane",
+        Tool::ViewList => "Detailed list",
+        Tool::ViewGrid => "Thumbnail gallery",
+        Tool::Layout => "Layout and panes",
+        Tool::Palette => "Command palette",
+        Tool::Settings => "Settings",
+        Tool::Menu => "Application menu",
+        Tool::Path => "Edit path",
+    }
+}
+
+fn tool_command(tool: Tool) -> Option<commands::Cmd> {
+    use commands::Cmd;
+    match tool {
+        Tool::Back => Some(Cmd::Back),
+        Tool::Forward => Some(Cmd::Forward),
+        Tool::Up => Some(Cmd::Parent),
+        Tool::Home => Some(Cmd::Home),
+        Tool::Filter => Some(Cmd::Filter),
+        Tool::ViewList => Some(Cmd::ViewList),
+        Tool::ViewGrid => Some(Cmd::ViewGrid),
+        Tool::Palette => Some(Cmd::Palette),
+        Tool::Settings => Some(Cmd::Settings),
+        Tool::Menu => Some(Cmd::Menu),
+        Tool::Path => Some(Cmd::PathEdit),
+        Tool::Layout => None,
     }
 }
 
@@ -206,9 +224,10 @@ fn draw_tooltip(app: &App, p: &mut Pen) {
     let mut reason: Option<String> = None;
     match app.hover {
         Hover::Tool(tool) => {
-            let (l, h) = tool_label(tool);
-            label = Some(l.to_string());
-            hint = h.into();
+            label = Some(tool_label(tool).to_string());
+            hint = tool_command(tool)
+                .map(|c| app.shortcut_text(c))
+                .unwrap_or_default();
             if let Some(t) = app.active_tab() {
                 let disabled = match tool {
                     Tool::Back => !t.history.can_back(),
@@ -228,7 +247,7 @@ fn draw_tooltip(app: &App, p: &mut Pen) {
             }
         }
         Hover::Fkey(num) => {
-            if let Some(cmd) = commands::by_fkey(num) {
+            if let Some(cmd) = app.fkey_command(num) {
                 let meta = commands::command(cmd);
                 label = Some(meta.label.to_string());
                 hint = format!("F{num}");
@@ -244,7 +263,11 @@ fn draw_tooltip(app: &App, p: &mut Pen) {
                 }
                 .into(),
             );
-            hint = if grid { "Ctrl+2" } else { "Ctrl+1" }.into();
+            hint = app.shortcut_text(if grid {
+                commands::Cmd::ViewGrid
+            } else {
+                commands::Cmd::ViewList
+            });
             let _ = id;
         }
         Hover::ThumbSlider(id) => {
@@ -255,7 +278,7 @@ fn draw_tooltip(app: &App, p: &mut Pen) {
         }
         Hover::Refresh(_) => {
             label = Some("Refresh this pane".into());
-            hint = "Ctrl+R".into();
+            hint = app.shortcut_text(commands::Cmd::Refresh);
         }
         Hover::SortLabel(_) => {
             label = Some("Sort column".into());
@@ -263,7 +286,8 @@ fn draw_tooltip(app: &App, p: &mut Pen) {
         }
         Hover::Diagnostics => {
             label = Some("Diagnostics".into());
-            hint = "Ctrl+Shift+D".into();
+            let sc = app.shortcut_text(commands::Cmd::ToggleDiagnostics);
+            hint = if sc.is_empty() { "click".into() } else { sc };
         }
         Hover::Sidebar(i) => {
             if let Some((_, item)) = app.sidebar_layout().get(i) {
@@ -282,11 +306,11 @@ fn draw_tooltip(app: &App, p: &mut Pen) {
         }
         Hover::TabClose(_, _) => {
             label = Some("Close tab".into());
-            hint = "Ctrl+W".into();
+            hint = app.shortcut_text(commands::Cmd::CloseTab);
         }
         Hover::NewTab(_) => {
             label = Some("New tab".into());
-            hint = "Ctrl+T".into();
+            hint = app.shortcut_text(commands::Cmd::NewTab);
         }
         _ => {}
     }
@@ -449,9 +473,9 @@ fn draw_toolbar(app: &App, p: &mut Pen) {
                 th::C_DIR,
             );
             let name_w = p.text(15.0, true, tr.crumb.x + 34, base, &name, th::TEXT);
-            let hint = "Ctrl+L";
+            let hint = app.shortcut_text(commands::Cmd::PathEdit);
             let hint_w = if tr.crumb.w > 360 {
-                p.width(p.m.type_.tiny, false, hint) + 18
+                p.width(p.m.type_.tiny, false, &hint) + 18
             } else {
                 0
             };
@@ -474,7 +498,7 @@ fn draw_toolbar(app: &App, p: &mut Pen) {
                     false,
                     tr.crumb.right() - hint_w + 4,
                     base,
-                    hint,
+                    &hint,
                     th::TEXT_FAINT,
                 );
             }
@@ -539,7 +563,7 @@ fn draw_toolbar(app: &App, p: &mut Pen) {
                 false,
                 r.right() - 46,
                 base,
-                "Ctrl+F",
+                &app.shortcut_text(commands::Cmd::Filter),
                 th::TEXT_FAINT,
             );
         } else {
@@ -873,7 +897,6 @@ fn draw_pane(app: &App, p: &mut Pen, id: PaneId, pr: Rect) {
     let Some(pane) = app.pane(id) else { return };
     let tab = pane.tab();
     let active = id == app.active;
-    let is_target = id == app.target && id != app.active;
     p.rect(pr, th::PANE);
     p.stroke(
         pr,
@@ -946,35 +969,25 @@ fn draw_pane(app: &App, p: &mut Pen, id: PaneId, pr: Rect) {
         14,
         if hot_plus { th::TEXT } else { th::TEXT_DIM },
     );
-    // Explicit textual pane role in addition to the border colour.
-    let role = if active && is_target {
-        "ACTIVE · TARGET"
-    } else if active {
-        "ACTIVE"
-    } else if is_target {
-        "TARGET →"
-    } else {
-        ""
-    };
-    if !role.is_empty() {
-        let rw = p.width(p.m.type_.tiny, true, role) + 16;
-        let chip = Rect::new(pr.right() - rw - 10, strip.y + (strip.h - 20) / 2, rw, 20);
-        p.round(
-            chip,
-            th::RADIUS,
-            if active { th::ORANGE } else { th::ORANGE_SOFT },
-        );
+    // Explicit textual pane role in addition to the border colour. Active and
+    // destination are never communicated by colour alone.
+    if let Some((role, chip)) = app.pane_role(id, pr) {
+        let (fill, stroke, fg) = if active {
+            (th::ORANGE, th::ORANGE, th::SEL_TEXT)
+        } else if role == "TARGET →" {
+            (th::ORANGE_SOFT, th::ORANGE, th::ORANGE_TEXT)
+        } else {
+            (th::PANE, th::BORDER, th::TEXT_DIM)
+        };
+        p.round(chip, th::RADIUS, fill);
+        p.stroke_round(chip, th::RADIUS, stroke, 1);
         p.text_center(
             p.m.type_.tiny,
             true,
             chip.x + chip.w / 2,
             p.base(chip, p.m.type_.tiny),
             role,
-            if active {
-                th::SEL_TEXT
-            } else {
-                th::ORANGE_TEXT
-            },
+            fg,
         );
     }
 
@@ -1002,22 +1015,27 @@ fn draw_pane(app: &App, p: &mut Pen, id: PaneId, pr: Rect) {
             (
                 Icon::Filter,
                 "No items match the filter",
-                "Clear the filter with Escape",
+                "Clear the filter with Escape".to_string(),
             )
         } else if !tab.show_hidden {
+            let sc = app.shortcut_text(commands::Cmd::ToggleHidden);
             (
                 Icon::FolderOpen,
                 "This folder is empty",
-                "Hidden files may be filtered — press Ctrl+H",
+                if sc.is_empty() {
+                    "Hidden files may be filtered; assign a shortcut or use the menu".to_string()
+                } else {
+                    format!("Hidden files may be filtered — press {sc}")
+                },
             )
         } else {
             (
                 Icon::FolderOpen,
                 "This folder is empty",
-                "There is nothing here",
+                "There is nothing here".to_string(),
             )
         };
-        draw_state_message(p, lr, icon, title, sub, th::TEXT_DIM);
+        draw_state_message(p, lr, icon, title, &sub, th::TEXT_DIM);
     } else {
         match tab.mode {
             Mode::Detailed => draw_detailed(app, p, id, lr),
@@ -1650,7 +1668,7 @@ fn draw_fkeys(app: &App, p: &mut Pen) {
     p.rect(r, th::WINDOW);
     p.hline(r.x, r.y, r.w, th::BORDER);
     for (br, num) in app.fkey_rects() {
-        let Some(cmd) = commands::by_fkey(num) else {
+        let Some(cmd) = app.fkey_command(num) else {
             continue;
         };
         let meta = commands::command(cmd);
@@ -1703,7 +1721,7 @@ fn draw_fkeys(app: &App, p: &mut Pen) {
             false,
             br.x + 38 + key_w + 8,
             p.base(br, p.m.type_.small),
-            meta.label,
+            meta.short_label(),
             br.w - 56 - key_w,
             label_col,
         );
@@ -1747,6 +1765,23 @@ fn command_icon(cmd: commands::Cmd) -> Icon {
         LayoutSingle => Icon::Columns,
         LayoutDualV | LayoutTriple => Icon::SplitV,
         ToggleFkeys => Icon::Menu,
+        Home => Icon::Home,
+        PermanentDelete => Icon::Trash,
+        Undo => Icon::Back,
+        Redo => Icon::Forward,
+        CopyFiles => Icon::Copy,
+        CutFiles => Icon::Move,
+        PasteFiles => Icon::Copy,
+        ToggleSelection | InvertSelection => Icon::Check,
+        ZoomIn => Icon::Plus,
+        ZoomOut => Icon::Close,
+        ZoomReset => Icon::Refresh,
+        SwapPanes => Icon::SplitH,
+        SyncDir => Icon::Refresh,
+        NextDestination => Icon::Move,
+        NextTab | PrevTab | ReopenTab | NewWindow => Icon::Plus,
+        ContextMenu => Icon::Menu,
+        Quit => Icon::Close,
     }
 }
 
@@ -1788,7 +1823,7 @@ fn draw_palette(app: &App, p: &mut Pen) {
         false,
         r.right() - 52,
         r.y + 31,
-        "Ctrl+K",
+        &app.shortcut_text(commands::Cmd::Palette),
         th::TEXT_FAINT,
     );
     // Query field.
@@ -1896,8 +1931,9 @@ fn draw_palette(app: &App, p: &mut Pen) {
                 dim
             },
         );
-        if !cmd.shortcut.is_empty() {
-            let label = cmd.shortcut;
+        let shortcut = app.shortcut_text(cmd.id);
+        if !shortcut.is_empty() {
+            let label = shortcut.as_str();
             let cw = p.width(p.m.type_.tiny, false, label) + 14;
             let chip = Rect::new(rr.right() - cw - 12, rr.y + 10, cw, 20);
             p.round(chip, th::RADIUS_SMALL, th::PANE);
@@ -2017,8 +2053,8 @@ fn draw_settings(app: &App, p: &mut Pen) {
         th::TEXT_FAINT,
     );
     let (cats, rows, body) = app.settings_geometry(r);
-    p.rect(Rect::new(r.x + 1, r.y + 56, 196, r.h - 57), th::PANE);
-    p.vline(r.x + 197, r.y + 56, r.h - 57, th::BORDER);
+    p.rect(Rect::new(r.x + 1, r.y + 56, 224, r.h - 57), th::PANE);
+    p.vline(r.x + 225, r.y + 56, r.h - 57, th::BORDER);
     let cats_list = settings_categories();
     for (i, cr) in cats.iter().enumerate() {
         let active = i == app.settings_ui.cat;
@@ -2057,6 +2093,10 @@ fn draw_settings(app: &App, p: &mut Pen) {
         body.w,
         th::TEXT_DIM,
     );
+    if app.settings_ui.cat == KEYBOARD_CAT {
+        draw_keyboard_settings(app, p, body);
+        return;
+    }
     let items = settings_rows(app.settings_ui.cat);
     for (i, rr) in rows.iter().enumerate() {
         let item = &items[i];
@@ -2379,48 +2419,6 @@ fn draw_settings(app: &App, p: &mut Pen) {
                     "Default layout changes apply to new sessions; the current workspace is saved on exit.",
                     th::TEXT_FAINT,
                 );
-            }
-        }
-        3 => {
-            // Compact shortcut reference, generated from the same registry as
-            // the keyboard and palette. Read-only until rebinding ships.
-            let card = Rect::new(body.x, below, body.w, body.bottom() - below - 8);
-            p.round(card, th::RADIUS, th::PANE);
-            p.stroke_round(card, th::RADIUS, th::BORDER, 1);
-            let col_w = (card.w - 48) / 2;
-            let half = commands::COMMANDS.len().div_ceil(2);
-            for (i, c) in commands::COMMANDS.iter().enumerate() {
-                let col = i / half;
-                let row = i % half;
-                let x = card.x + 16 + col as i32 * (col_w + 16);
-                let y = card.y + 20 + row as i32 * 20;
-                if y > card.bottom() - 16 {
-                    continue;
-                }
-                let disabled = app.command_reason(c.id).is_some();
-                p.text_fit(
-                    p.m.type_.tiny,
-                    false,
-                    x,
-                    y,
-                    c.label,
-                    col_w - 90,
-                    if disabled {
-                        th::TEXT_FAINT
-                    } else {
-                        th::TEXT_DIM
-                    },
-                );
-                if !c.shortcut.is_empty() {
-                    p.text_right(
-                        p.m.type_.tiny,
-                        false,
-                        x + col_w - 4,
-                        y,
-                        c.shortcut,
-                        th::TEXT_FAINT,
-                    );
-                }
             }
         }
         _ => {}
@@ -2998,6 +2996,429 @@ fn draw_props_generic(p: &mut Pen, r: Rect, path: &std::path::Path, meta: Option
     }
 }
 
+fn draw_keyboard_settings(app: &App, p: &mut Pen, body: Rect) {
+    // Profile selector.
+    for (profile, r) in app.keyboard_profile_rects(body) {
+        let active = app.keymap.profile == profile;
+        p.round(
+            r,
+            th::RADIUS,
+            if active { th::ORANGE_SOFT } else { th::PANE },
+        );
+        p.stroke_round(
+            r,
+            th::RADIUS,
+            if active { th::ORANGE } else { th::BORDER },
+            1,
+        );
+        p.text_fit(
+            p.m.type_.small,
+            active,
+            r.x + 10,
+            r.y + 18,
+            profile.label(),
+            r.w - 20,
+            if active { th::ORANGE_TEXT } else { th::TEXT },
+        );
+        p.text_fit(
+            p.m.type_.tiny,
+            false,
+            r.x + 10,
+            r.y + 36,
+            match profile {
+                crate::keymap::Profile::Millscale => "Modern + commander",
+                crate::keymap::Profile::ClassicCommander => "Function-key workflow",
+                crate::keymap::Profile::LinuxDesktop => "Desktop conventions",
+                crate::keymap::Profile::Custom => "Your overrides",
+            },
+            r.w - 20,
+            th::TEXT_DIM,
+        );
+    }
+
+    // Search and filters.
+    let search = app.keyboard_search_rect(body);
+    p.round(search, th::RADIUS, th::WINDOW);
+    p.stroke_round(
+        search,
+        th::RADIUS,
+        if app
+            .edit
+            .as_ref()
+            .map(|e| e.target == EditTarget::KeyboardSearch)
+            .unwrap_or(false)
+        {
+            th::FOCUS
+        } else {
+            th::BORDER
+        },
+        1,
+    );
+    p.icon(
+        Icon::Search,
+        search.x + 11,
+        search.y + (search.h - 16) / 2,
+        16,
+        th::TEXT_DIM,
+    );
+    if app.settings_ui.kb_search.is_empty() {
+        p.text(
+            p.m.type_.small,
+            false,
+            search.x + 36,
+            p.base(search, p.m.type_.small),
+            "Search commands or shortcuts…",
+            th::TEXT_FAINT,
+        );
+    } else {
+        p.text(
+            p.m.type_.small,
+            false,
+            search.x + 36,
+            p.base(search, p.m.type_.small),
+            &app.settings_ui.kb_search,
+            th::TEXT,
+        );
+    }
+    p.text_right(
+        p.m.type_.tiny,
+        false,
+        search.right() - 10,
+        p.base(search, p.m.type_.tiny),
+        "/ to search",
+        th::TEXT_FAINT,
+    );
+    for (filter, r) in app.keyboard_filter_rects(body) {
+        let active = app.settings_ui.kb_show == filter;
+        p.round(
+            r,
+            th::RADIUS_SMALL,
+            if active { th::ORANGE_SOFT } else { th::PANE },
+        );
+        p.stroke_round(
+            r,
+            th::RADIUS_SMALL,
+            if active { th::ORANGE } else { th::BORDER },
+            1,
+        );
+        p.text_center(
+            p.m.type_.tiny,
+            active,
+            r.x + r.w / 2,
+            p.base(r, p.m.type_.tiny),
+            filter.label(),
+            if active {
+                th::ORANGE_TEXT
+            } else {
+                th::TEXT_DIM
+            },
+        );
+    }
+    let cr = app.keyboard_category_rect(body);
+    let active = app.settings_ui.kb_category.is_some();
+    p.round(
+        cr,
+        th::RADIUS_SMALL,
+        if active { th::ORANGE_SOFT } else { th::PANE },
+    );
+    p.stroke_round(
+        cr,
+        th::RADIUS_SMALL,
+        if active { th::ORANGE } else { th::BORDER },
+        1,
+    );
+    let cat_label = app
+        .settings_ui
+        .kb_category
+        .map(|c| c.label())
+        .unwrap_or("All categories");
+    p.text_center(
+        p.m.type_.tiny,
+        active,
+        cr.x + cr.w / 2,
+        p.base(cr, p.m.type_.tiny),
+        cat_label,
+        if active {
+            th::ORANGE_TEXT
+        } else {
+            th::TEXT_DIM
+        },
+    );
+
+    // Command table.
+    let (start, row_rects) = app.keyboard_list_geometry(body);
+    let cmds = app.keyboard_visible_cmds();
+    if cmds.is_empty() {
+        p.text_center(
+            p.m.type_.small,
+            false,
+            body.x + body.w / 2,
+            body.y + 260,
+            "No commands match this filter",
+            th::TEXT_DIM,
+        );
+    }
+    for (i, rr) in row_rects.iter().enumerate() {
+        let Some(&cmd) = cmds.get(start + i) else {
+            break;
+        };
+        let meta = commands::command(cmd);
+        let selected = start + i == app.settings_ui.kb_sel;
+        let customized =
+            app.keymap.profile == crate::keymap::Profile::Custom && app.keymap.is_customized(cmd);
+        if selected {
+            p.round(*rr, th::RADIUS_SMALL, th::ELEVATED);
+            p.stroke_round(*rr, th::RADIUS_SMALL, th::FOCUS, 1);
+            p.rect(Rect::new(rr.x, rr.y + 5, 3, rr.h - 10), th::ORANGE);
+        }
+        p.text_fit(
+            p.m.type_.small,
+            selected,
+            rr.x + 12,
+            rr.y + 16,
+            meta.label,
+            rr.w / 2,
+            th::TEXT,
+        );
+        p.text_fit(
+            p.m.type_.tiny,
+            false,
+            rr.x + 12,
+            rr.y + 30,
+            meta.category.label(),
+            rr.w / 2,
+            th::TEXT_FAINT,
+        );
+        let chords = app.keymap.effective(cmd);
+        if chords.is_empty() {
+            p.text_right(
+                p.m.type_.tiny,
+                false,
+                rr.right() - 12,
+                rr.y + 24,
+                "Unassigned",
+                th::TEXT_FAINT,
+            );
+        } else {
+            draw_chords_right(p, rr.right() - 12, rr.y + 8, chords, rr.w / 2);
+        }
+        if customized {
+            p.text_right(
+                p.m.type_.tiny,
+                true,
+                rr.right() - 12,
+                rr.y + 30,
+                "changed",
+                th::ORANGE_TEXT,
+            );
+        }
+    }
+
+    // Actions.
+    let actions = app.keyboard_action_rects(body);
+    for (i, r) in actions.iter().enumerate() {
+        let label = ["Reset command", "Reset all", "Export", "Import"][i];
+        p.round(*r, th::RADIUS_SMALL, th::PANE);
+        p.stroke_round(*r, th::RADIUS_SMALL, th::BORDER, 1);
+        p.text_center(
+            p.m.type_.tiny,
+            false,
+            r.x + r.w / 2,
+            p.base(*r, p.m.type_.tiny),
+            label,
+            th::TEXT,
+        );
+    }
+    if let Some((msg, error)) = app.status_text() {
+        p.text_right(
+            p.m.type_.tiny,
+            false,
+            body.right(),
+            body.bottom() - 86,
+            &msg,
+            if error { th::WARN } else { th::TEXT_FAINT },
+        );
+    }
+    p.text(
+        p.m.type_.tiny,
+        false,
+        body.x,
+        body.bottom() - 86,
+        "Enter edits · A adds · D removes · R resets · P profile · C category",
+        th::TEXT_FAINT,
+    );
+
+    // Shortcut capture card.
+    if let Some(capture) = app.settings_ui.capture {
+        p.blend(body.x, body.y, body.w, body.h, 0, 90);
+        let r = app.keyboard_capture_rect(body);
+        p.round(r, th::RADIUS, th::ELEVATED);
+        p.stroke_round(r, th::RADIUS, th::ORANGE, 1);
+        let cmd = match capture {
+            KeyboardCapture::Replace(c, _) | KeyboardCapture::Add(c) => c,
+        };
+        p.text(
+            p.m.type_.dialog,
+            true,
+            r.x + 20,
+            r.y + 30,
+            if matches!(capture, KeyboardCapture::Add(_)) {
+                "Add shortcut"
+            } else {
+                "Assign shortcut"
+            },
+            th::TEXT,
+        );
+        p.text(
+            p.m.type_.small,
+            true,
+            r.x + 20,
+            r.y + 62,
+            commands::command(cmd).label,
+            th::ORANGE_TEXT,
+        );
+        let current = app.keymap.effective(cmd);
+        let current_text = if current.is_empty() {
+            "Current: unassigned".to_string()
+        } else {
+            format!(
+                "Current: {}",
+                current
+                    .iter()
+                    .map(crate::keymap::Chord::display)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        };
+        p.text(
+            p.m.type_.tiny,
+            false,
+            r.x + 20,
+            r.y + 86,
+            &current_text,
+            th::TEXT_DIM,
+        );
+        p.text(
+            p.m.type_.body,
+            false,
+            r.x + 20,
+            r.y + 120,
+            "Press the desired key combination…",
+            th::TEXT,
+        );
+        p.text(
+            p.m.type_.tiny,
+            false,
+            r.x + 20,
+            r.y + 140,
+            "It will not run while being captured. Escape cancels.",
+            th::TEXT_FAINT,
+        );
+        let esc = Rect::new(r.x + 20, r.bottom() - 44, 160, 28);
+        p.round(esc, th::RADIUS_SMALL, th::PANE);
+        p.stroke_round(esc, th::RADIUS_SMALL, th::BORDER, 1);
+        p.text_center(
+            p.m.type_.tiny,
+            false,
+            esc.x + esc.w / 2,
+            p.base(esc, p.m.type_.tiny),
+            "Assign Escape",
+            th::TEXT_DIM,
+        );
+    }
+
+    // Conflict resolution card.
+    if let Some(conflict) = app.settings_ui.conflict {
+        p.blend(body.x, body.y, body.w, body.h, 0, 100);
+        let r = app.keyboard_conflict_rect(body);
+        p.round(r, th::RADIUS, th::ELEVATED);
+        p.stroke_round(r, th::RADIUS, th::WARN, 1);
+        p.text(
+            p.m.type_.dialog,
+            true,
+            r.x + 20,
+            r.y + 30,
+            "Shortcut conflict",
+            th::TEXT,
+        );
+        p.text_fit(
+            p.m.type_.small,
+            false,
+            r.x + 20,
+            r.y + 62,
+            &format!(
+                "{} is already assigned to {}.",
+                conflict.chord.display(),
+                commands::command(conflict.other).label
+            ),
+            r.w - 40,
+            th::TEXT,
+        );
+        p.text_fit(
+            p.m.type_.small,
+            false,
+            r.x + 20,
+            r.y + 84,
+            &format!(
+                "Assigning it to {} removes it from {}.",
+                commands::command(conflict.cmd).label,
+                commands::command(conflict.other).label
+            ),
+            r.w - 40,
+            th::TEXT_DIM,
+        );
+        p.text(
+            p.m.type_.tiny,
+            false,
+            r.x + 20,
+            r.y + 106,
+            "Choose how to resolve this conflict.",
+            th::TEXT_FAINT,
+        );
+        let bw = (r.w - 56) / 3;
+        let by = r.bottom() - 48;
+        let buttons = [
+            (Rect::new(r.x + 16, by, bw, 30), "Replace assignment"),
+            (Rect::new(r.x + 24 + bw, by, bw, 30), "Choose another"),
+            (Rect::new(r.x + 32 + bw * 2, by, bw, 30), "Cancel"),
+        ];
+        for (i, (br, label)) in buttons.iter().enumerate() {
+            p.round(
+                *br,
+                th::RADIUS_SMALL,
+                if i == 0 { th::ORANGE } else { th::PANE },
+            );
+            p.stroke_round(
+                *br,
+                th::RADIUS_SMALL,
+                if i == 0 { th::ORANGE } else { th::BORDER },
+                1,
+            );
+            p.text_center(
+                p.m.type_.tiny,
+                false,
+                br.x + br.w / 2,
+                p.base(*br, p.m.type_.tiny),
+                label,
+                if i == 0 { th::SEL_TEXT } else { th::TEXT },
+            );
+        }
+    }
+
+    // Close affordance consistent with the rest of Settings.
+    let close = Rect::new(body.right() - 72, body.bottom() - 38, 92, 28);
+    p.round(close, th::RADIUS_SMALL, th::PANE);
+    p.stroke_round(close, th::RADIUS_SMALL, th::BORDER, 1);
+    p.text_center(
+        p.m.type_.tiny,
+        false,
+        close.x + close.w / 2,
+        p.base(close, p.m.type_.tiny),
+        "Close",
+        th::TEXT_DIM,
+    );
+}
+
 fn draw_menu(app: &App, p: &mut Pen) {
     let r = app.menu_rect();
     p.blend(0, 0, app.x.w as i32, app.x.h as i32, 0, 20);
@@ -3032,15 +3453,14 @@ fn draw_menu(app: &App, p: &mut Pen) {
             rr.w - 100,
             if disabled { th::TEXT_FAINT } else { th::TEXT },
         );
-        if let Some(sc) =
-            (!commands::command(cmd).shortcut.is_empty()).then(|| commands::command(cmd).shortcut)
-        {
+        let shortcut = app.shortcut_text(cmd);
+        if !shortcut.is_empty() {
             p.text_right(
                 p.m.type_.tiny,
                 false,
                 rr.right() - 10,
                 p.base(*rr, p.m.type_.tiny),
-                sc,
+                &shortcut,
                 th::TEXT_FAINT,
             );
         }
@@ -3057,51 +3477,343 @@ fn draw_menu(app: &App, p: &mut Pen) {
     }
 }
 
+enum HelpItem {
+    Command(&'static commands::Command),
+    Mouse(&'static str, &'static str),
+}
+
+struct HelpSection {
+    header: &'static str,
+    rows: Vec<HelpItem>,
+}
+
+const MOUSE_HELP: &[(&str, &str)] = &[
+    ("Click", "Focus or select an item"),
+    ("Double-click", "Open a folder or preview a file"),
+    ("Ctrl+Click", "Toggle an item in the selection"),
+    ("Shift+Click", "Extend the selection from the anchor"),
+    ("Right-click", "Context menu for the selection or pane"),
+    ("Wheel", "Scroll the pane under the pointer"),
+    ("Drag divider", "Resize adjacent panes"),
+    ("Click tab / + / x", "Switch, create or close a tab"),
+    ("Click F-key", "Run the command shown in the strip"),
+];
+
+fn help_sections(app: &App) -> Vec<HelpSection> {
+    let q = app.help_query.to_lowercase();
+    let matches = |hay: &str| q.is_empty() || hay.to_lowercase().contains(&q);
+    let mut sections = Vec::new();
+    for cat in commands::Category::ORDER {
+        let mut rows = Vec::new();
+        for c in commands::category_commands(cat) {
+            if !c.reference {
+                continue;
+            }
+            let chords = app.keymap.effective(c.id);
+            if chords.is_empty() {
+                continue;
+            }
+            let shortcut = chords
+                .iter()
+                .map(|ch| ch.display())
+                .collect::<Vec<_>>()
+                .join(" ");
+            let hay = format!("{} {} {} {}", c.label, c.desc, cat.label(), shortcut);
+            if matches(&hay) {
+                rows.push(HelpItem::Command(c));
+            }
+        }
+        if !rows.is_empty() {
+            sections.push(HelpSection {
+                header: cat.label(),
+                rows,
+            });
+        }
+    }
+    let mouse: Vec<HelpItem> = MOUSE_HELP
+        .iter()
+        .copied()
+        .filter(|(a, b)| matches(&format!("{a} {b}")))
+        .map(|(a, b)| HelpItem::Mouse(a, b))
+        .collect();
+    if !mouse.is_empty() {
+        sections.push(HelpSection {
+            header: "Mouse interactions",
+            rows: mouse,
+        });
+    }
+    sections
+}
+
+fn keycap_w(p: &mut Pen, text: &str) -> i32 {
+    p.width(p.m.type_.tiny, false, text) + 12
+}
+
+fn chord_w(p: &mut Pen, chord: &crate::keymap::Chord) -> i32 {
+    let tokens = chord.tokens();
+    let mut w = 0;
+    for (i, t) in tokens.iter().enumerate() {
+        if i > 0 {
+            w += 4;
+        }
+        w += keycap_w(p, t);
+    }
+    w
+}
+
+fn chords_w(p: &mut Pen, chords: &[crate::keymap::Chord]) -> i32 {
+    let mut w = 0;
+    for (i, c) in chords.iter().enumerate() {
+        if i > 0 {
+            w += 16;
+        }
+        w += chord_w(p, c);
+    }
+    w
+}
+
+fn draw_chords_right(p: &mut Pen, right: i32, y: i32, chords: &[crate::keymap::Chord], max_w: i32) {
+    let total = chords_w(p, chords);
+    if total > max_w {
+        let text = chords
+            .iter()
+            .map(|c| c.display())
+            .collect::<Vec<_>>()
+            .join(" / ");
+        p.text_right(p.m.type_.tiny, false, right, y + 13, &text, th::TEXT_DIM);
+        return;
+    }
+    let mut x = right - total;
+    for (ci, chord) in chords.iter().enumerate() {
+        if ci > 0 {
+            p.text(p.m.type_.tiny, false, x + 5, y + 13, "/", th::TEXT_FAINT);
+            x += 16;
+        }
+        let tokens = chord.tokens();
+        for (ti, t) in tokens.iter().enumerate() {
+            if ti > 0 {
+                x += 4;
+            }
+            let cw = keycap_w(p, t);
+            let cap = Rect::new(x, y, cw, 18);
+            p.round(cap, 4, th::PANE);
+            p.stroke_round(cap, 4, th::BORDER, 1);
+            let col = if ti + 1 == tokens.len() {
+                th::TEXT
+            } else {
+                th::TEXT_DIM
+            };
+            p.text_center(p.m.type_.tiny, false, cap.x + cap.w / 2, cap.y + 13, t, col);
+            x += cw;
+        }
+    }
+}
+
 fn draw_help(app: &App, p: &mut Pen) {
     let w = app.x.w as i32;
     let h = app.x.h as i32;
     scrim(p, w, h);
     let r = app.help_rect();
-    dialog_head(app, p, r, Icon::Help, "Keyboard & mouse");
-    let mut y = r.y + 74;
-    let col_w = (r.w - 48) / 2;
-    let half = commands::COMMANDS.len().div_ceil(2);
-    for (i, c) in commands::COMMANDS.iter().enumerate() {
-        let col = i / half;
-        let row = i % half;
-        if row >= ((r.bottom() - y - 24) / 22) as usize {
-            continue;
-        }
-        let x = r.x + 20 + col as i32 * (col_w + 8);
-        let yy = y + row as i32 * 22;
-        let disabled = app.command_reason(c.id).is_some();
-        p.text_fit(
+    dialog_head(app, p, r, Icon::Help, "Keyboard shortcuts");
+
+    // Search.
+    let search = Rect::new(r.x + 20, r.y + 58, r.w - 40, 34);
+    p.round(search, th::RADIUS, th::WINDOW);
+    p.stroke_round(
+        search,
+        th::RADIUS,
+        if app
+            .edit
+            .as_ref()
+            .map(|e| e.target == EditTarget::HelpSearch)
+            .unwrap_or(false)
+        {
+            th::FOCUS
+        } else {
+            th::BORDER
+        },
+        1,
+    );
+    p.icon(
+        Icon::Search,
+        search.x + 11,
+        search.y + (search.h - 16) / 2,
+        16,
+        th::TEXT_DIM,
+    );
+    let base = p.base(search, p.m.type_.small);
+    if app.help_query.is_empty() {
+        p.text(
             p.m.type_.small,
             false,
-            x,
-            yy,
-            c.label,
-            col_w - 120,
-            if disabled { th::TEXT_FAINT } else { th::TEXT },
+            search.x + 36,
+            base,
+            "Search shortcuts…",
+            th::TEXT_FAINT,
         );
-        if !c.shortcut.is_empty() {
-            p.text_right(
-                p.m.type_.tiny,
-                false,
-                x + col_w - 6,
-                yy,
-                c.shortcut,
-                th::TEXT_DIM,
-            );
-        }
+    } else {
+        p.text(
+            p.m.type_.small,
+            false,
+            search.x + 36,
+            base,
+            &app.help_query,
+            th::TEXT,
+        );
+        p.icon(
+            Icon::Close,
+            search.right() - 26,
+            search.y + (search.h - 12) / 2,
+            12,
+            th::TEXT_FAINT,
+        );
     }
-    let _ = &mut y;
+
+    let top = search.bottom() + 8;
+    let bottom = r.bottom() - 56;
+    let sections = help_sections(app);
+    let row_h = 26;
+    let wide = r.w >= 780;
+    let cols = if wide { 2 } else { 1 };
+    let gap = 28;
+    let col_w = (r.w - 40 - gap * (cols as i32 - 1)) / cols as i32;
+    let cap = (((bottom - top) / row_h).max(1)) as usize;
+    let start = app.help_scroll.min(sections.len().saturating_sub(1));
+    if sections.is_empty() {
+        p.icon(
+            Icon::Search,
+            r.x + r.w / 2 - 18,
+            r.y + r.h / 2 - 42,
+            36,
+            th::TEXT_FAINT,
+        );
+        p.text_center(
+            p.m.type_.body,
+            false,
+            r.x + r.w / 2,
+            r.y + r.h / 2,
+            "No shortcuts match your search",
+            th::TEXT_DIM,
+        );
+        p.text_center(
+            p.m.type_.tiny,
+            false,
+            r.x + r.w / 2,
+            r.y + r.h / 2 + 22,
+            "Try a command name, category or key combination.",
+            th::TEXT_FAINT,
+        );
+    }
+    // Pack whole sections into columns. A category header is never separated
+    // from its rows, and overflowing sections move as a unit.
+    let mut col = 0usize;
+    let mut used = 0usize;
+    for section in sections.iter().skip(start) {
+        let need = 1 + section.rows.len();
+        if used > 0 && used + need > cap {
+            col += 1;
+            used = 0;
+        }
+        if col >= cols {
+            break;
+        }
+        let x = r.x + 20 + col as i32 * (col_w + gap);
+        let mut y = top + used as i32 * row_h;
+        if used > 0 {
+            p.hline(x, y - 6, col_w, th::BORDER);
+        }
+        p.text(
+            p.m.type_.tiny,
+            true,
+            x,
+            y + 16,
+            &section.header.to_uppercase(),
+            th::ORANGE_TEXT,
+        );
+        y += row_h;
+        for row in &section.rows {
+            match row {
+                HelpItem::Command(c) => {
+                    p.text_fit(
+                        p.m.type_.small,
+                        false,
+                        x,
+                        y + 17,
+                        c.label,
+                        col_w - 150,
+                        th::TEXT,
+                    );
+                    draw_chords_right(
+                        p,
+                        x + col_w,
+                        y,
+                        app.keymap.effective(c.id),
+                        (col_w / 2).max(120),
+                    );
+                }
+                HelpItem::Mouse(a, b) => {
+                    p.text(p.m.type_.small, false, x, y + 17, a, th::TEXT);
+                    p.text_fit(
+                        p.m.type_.tiny,
+                        false,
+                        x + 150,
+                        y + 17,
+                        b,
+                        col_w - 156,
+                        th::TEXT_DIM,
+                    );
+                }
+            }
+            y += row_h;
+        }
+        used += need;
+    }
+
+    // Footer: active profile, customization entry point and dismissal.
+    p.hline(r.x, bottom + 6, r.w, th::BORDER);
+    let chip = Rect::new(r.x + 20, r.bottom() - 44, 210, 28);
     p.text(
         p.m.type_.tiny,
         false,
-        r.x + 20,
-        r.bottom() - 18,
-        "Mouse: click to select, double-click to open, Ctrl/Shift click for multi-selection, drag dividers to resize.",
+        chip.x,
+        chip.y + 12,
+        "PROFILE",
+        th::TEXT_FAINT,
+    );
+    p.text(
+        p.m.type_.small,
+        true,
+        chip.x,
+        chip.y + 26,
+        app.keymap.profile.label(),
+        th::TEXT,
+    );
+    let customize = Rect::new(r.right() - 224, r.bottom() - 46, 204, 32);
+    let hot = app.hover == Hover::CloseDialog
+        || (app.mouse.0 >= customize.x
+            && app.mouse.0 < customize.right()
+            && app.mouse.1 >= customize.y
+            && app.mouse.1 < customize.bottom());
+    p.round(
+        customize,
+        th::RADIUS_SMALL,
+        if hot { th::HOVER } else { th::PANE },
+    );
+    p.stroke_round(customize, th::RADIUS_SMALL, th::BORDER, 1);
+    p.text_center(
+        p.m.type_.small,
+        false,
+        customize.x + customize.w / 2,
+        p.base(customize, p.m.type_.small),
+        "Customize shortcuts…",
+        th::TEXT,
+    );
+    p.text_right(
+        p.m.type_.tiny,
+        false,
+        customize.x - 18,
+        p.base(customize, p.m.type_.tiny),
+        "Esc closes · scroll for more",
         th::TEXT_FAINT,
     );
 }
@@ -3202,7 +3914,7 @@ fn draw_diagnostics(app: &App, p: &mut Pen) {
         false,
         r.x + 20,
         r.bottom() - 18,
-        "Ctrl+Shift+D or the status-bar chip closes this panel. No idle sampling.",
+        "The status-bar chip or the Diagnostics command closes this panel. Assign a shortcut in Settings. No idle sampling.",
         th::TEXT_FAINT,
     );
 }

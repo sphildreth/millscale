@@ -12,9 +12,9 @@ rewrite decisions when evidence changes.
 | [0003](0003-pane-model.md) | Multi-pane state, explicit target, shared resources |
 | [0004](0004-performance-safety.md) | Evidence-driven performance, safety and resource contracts |
 | [0005](0005-renderer.md) | Retain proven renderer; portable backend boundary |
+| [0006](0006-decoder-worker-isolation.md) | Decoder isolation in Millscale-owned worker processes |
+| [0007](0007-command-registry-and-keyboard-profiles.md) | One command registry and profile-driven keyboard resolution |
 
 Open decisions: precise minimum supported Rust/kernel versions; dependency provenance
 and packaging; process-isolation implementation; final UI/branding; Wayland backend;
 future standalone media release. No speculative framework or dependency selection.
-
-- [0006](0006-decoder-worker-isolation.md) — decoder isolation in Millscale-owned worker processes

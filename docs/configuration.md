@@ -7,6 +7,7 @@ filesystem and has no network configuration.
 |---|---|
 | `$XDG_CONFIG_HOME/millscale/config` (or `~/.config/millscale/config`) | Validated settings and bookmarks |
 | `$XDG_CONFIG_HOME/millscale/session` | Last layout, divider ratios, active/target pane, tabs and history |
+| `$XDG_CONFIG_HOME/millscale/keyboard-shortcuts` | Optional versioned shortcut export/import document |
 | `$XDG_CACHE_HOME/millscale/thumbs/` (or `~/.cache/millscale/thumbs/`) | Application-owned thumbnail cache |
 | `/tmp` | Nothing by default; only scripted runs with `--cache-dir` or `--dump` |
 
@@ -22,29 +23,47 @@ The file is a small `key = value` format. Escape sequences in bookmark paths use
 `%XX` for non-printable bytes, so non-UTF-8 filenames survive a round trip.
 
 ```ini
-version = 1
-start_location = last-session   # home | last-session | current
+version = 2
+start_location = last-session
 restore_session = true
 show_hidden = false
-sidebar = expanded              # expanded | rail | hidden
+sidebar = expanded
 fkey_strip = true
-density = normal                # compact | normal | comfortable
-text_scale = normal             # small | normal | large
-thumbnail_size = medium         # small | medium | large | extra-large
-default_layout = dual-h         # single | dual-h | dual-v | triple | quad
+density = normal
+text_scale = normal
+thumbnail_size = medium
+default_layout = dual-h
 image_thumbnails = true
 video_thumbnails = true
-frame_pct = 15                  # 5..90; representative video frame
-prefetch_rows = 3               # 0..12
-workers = 3                     # 1..8; applies after restart
-meta_workers = 4                # 1..16; applies after restart
-cache_mb = 256                  # 16..4096; applies after restart
+frame_pct = 15
+prefetch_rows = 3
+workers = 3
+meta_workers = 4
+cache_mb = 256
 diagnostics = false
 bookmark = /home/user/Pictures
+keyboard_profile = millscale
+keyboard_base = millscale
+keyboard_override.file.rename = Ctrl+Shift+R
+keyboard_override.tools.diagnostics =
 ```
 
+Accepted values: `start_location` is `home`, `last-session` or `current`;
+`sidebar` is `expanded`, `rail` or `hidden`; `density` is `compact`, `normal`
+or `comfortable`; `text_scale` is `small`, `normal` or `large`; `thumbnail_size`
+is `small`, `medium`, `large` or `extra-large`; `default_layout` is `single`,
+`dual-h`, `dual-v`, `triple` or `quad`; `keyboard_profile` is `millscale`,
+`classic-commander`, `linux-desktop` or `custom`; `keyboard_base` is one of the
+three built-in profiles. `frame_pct` is 5–90; `prefetch_rows` 0–12; `workers`
+1–8; `meta_workers` 1–16; `cache_mb` 16–4096. The final empty override
+deliberately leaves Diagnostics unassigned. Inline comments are not supported;
+lines beginning with `#` are ignored.
+
 Unknown keys are reported, not silently guessed. Bookmarks are absolute paths only,
-deduplicated and limited to 64. `default_layout` is the layout used for new sessions;
+deduplicated and limited to 64. Keyboard overrides are keyed by stable command id;
+the empty value deliberately unbinds a command. Version 1 files without keyboard
+fields load unchanged and receive the Millscale profile defaults. A malformed
+override is ignored with a warning and the rest of the configuration is preserved. `default_layout` is the layout used for new sessions;
 changing it does not rearrange the current window. `start_location` is authoritative
 when there is no explicit `--left`/`--right`: Home opens the home directory, Last
 session restores the saved session (when `restore_session` is on), and Current
@@ -54,8 +73,8 @@ directory opens the directory the application was launched from.
 
 Hidden files, sidebar mode, F-key strip, density, text size, thumbnail size,
 image/video thumbnail toggles (already-decoded images of a disabled class are
-hidden), frame position, prefetch rows, diagnostics, bookmarks and the session
-layout apply to the running window. Decoder/metadata worker counts
+hidden), frame position, prefetch rows, diagnostics, bookmarks, keyboard profile,
+shortcut overrides and the session layout apply to the running window. Decoder/metadata worker counts
 and the disk cache budget require a restart because their pools are created at
 startup; the Settings page says so.
 

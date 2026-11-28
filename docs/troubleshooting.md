@@ -25,8 +25,9 @@
 2. Check Settings → Media: image and video thumbnail toggles are on.
 3. Check the status bar for a cache warning. A foreign or unwritable cache directory
    disables persistence; thumbnails still decode in memory.
-4. Run with the status/diagnostics panel (`Ctrl+Shift+D`) to see queue depth, decode
-   errors and cache hit rate.
+4. Open Diagnostics from the status-bar chip or the command palette to see queue
+   depth, decode errors and cache hit rate. It has no default shortcut; assign one
+   in Settings → Keyboard Shortcuts if you want one.
 5. `WMV1`, WMV3 and VC-1 are not claimed; 10-bit and 4:2:2/4:4:4 video is refused.
    Fragmented MP4, MOV, WebM/VPx and MPEG-TS are not supported. These report an
    explicit reason rather than a fake thumbnail.
@@ -65,9 +66,9 @@ effective on a Millscale-owned cache.
 
 ## Performance looks wrong
 
-- Use `Ctrl+Shift+D` or `--dump FILE` for measured data: enumeration, listing paint,
-  first thumbnail, viewport completion, frame p50/p95/p99, decode times, cache hit
-  rate, RSS and CPU.
+- Use Diagnostics (status-bar chip or command palette) or `--dump FILE` for measured
+  data: enumeration, listing paint, first thumbnail, viewport completion, frame
+  p50/p95/p99, decode times, cache hit rate, RSS and CPU.
 - Report cold source cache, cold thumbnail cache and warm cache separately.
 - A first visit to a large directory performs enumeration; later visits are warm.
 - With 3 decoder workers on a 3000-item mixed gallery, cold generation is expected
