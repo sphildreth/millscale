@@ -220,6 +220,15 @@ kernel limits Rayon's global pool failed to initialise (EAGAIN), which surfaced 
 contained panic on some MJPEG files. Removing the feature fixed it and removes
 hidden thread pools from the decoder process.
 
+## CI link fix
+
+GitHub Actions failed while linking the GUI test binary because the `x11rb`
+`allow-unsafe-code` feature compiled its libxcb FFI module; the runner has the runtime
+library but not the development linker name (`-lxcb`). Millscale only uses the pure-Rust
+`RustConnection` API, so the feature was removed. `ldd target/release/millscale` now
+reports no libxcb dependency, and the workspace builds without installing native X11
+development packages.
+
 ## Gates run at the end of the session
 
 All commands below were actually run on the final working tree; outputs are the
