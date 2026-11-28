@@ -28,9 +28,9 @@ restore_session = true
 show_hidden = false
 sidebar = expanded              # expanded | rail | hidden
 fkey_strip = true
-density = comfortable           # compact | comfortable
+density = normal                # compact | normal | comfortable
 text_scale = normal             # small | normal | large
-thumbnail_size = medium         # small | medium | large
+thumbnail_size = medium         # small | medium | large | extra-large
 default_layout = dual-h         # single | dual-h | dual-v | triple | quad
 image_thumbnails = true
 video_thumbnails = true
@@ -66,15 +66,20 @@ startup; the Settings page says so.
 | `XDG_CONFIG_HOME` | Base for `millscale/config` and `session` |
 | `XDG_CACHE_HOME` | Base for the thumbnail cache |
 | `MILLSCALE_NO_CONFIG=1` | Ignore the config and saved session, and do not write them (isolated runs) |
+| `MILLSCALE_DECODER_BIN` | Override the decoder-worker executable (tests/diagnostics only) |
+| `MILLSCALE_WORKER_AS_MB` | Per-worker address-space limit in MiB (default 512; children only) |
 
 `MILLSCALE_NO_CONFIG` is intended for reproducible screenshots/tests.
 
 ## Thumbnail cache
 
 - Key: source path hash, source size/mtime, requested width/height and video frame
-  position.
-- Validation: magic, version, header CRC over every header field, payload length,
-  stored dimensions, payload CRC and source identity.
+  position, with the decoder/cache version in the header.
+- Validation: magic, version, header CRC over every header field (including codec,
+  kind, duration and source dimensions), payload length, stored dimensions, payload
+  CRC and source identity.
+- Entry metadata: kind, duration, source dimensions and codec text are reused on a
+  warm hit, so cached Quick Look metadata matches a fresh decode.
 - Self-healing: corrupt, stale or incompatible entries are deleted and regenerated.
 - Bounded: a byte budget with LRU eviction; one entry larger than the budget is not
   cached. Reads validate the header before allocating or reading the payload.
@@ -87,7 +92,19 @@ startup; the Settings page says so.
 
 An unwritable or foreign cache disables caching with a status message; browsing,
 thumbnails in memory and previews continue to work. Use `--no-cache` to disable it
-explicitly, and `--clear-cache` only with an application-owned directory.
+explicitly, and `--clear-cache` only with an application-owned directory. Deleting the
+cache directory is always safe: entries miss and are regenerated; a new cache instance
+recreates an owned directory.
+
+## Decoder workers
+
+Each decode runs in a Millscale-owned child process with kernel limits: 512 MiB
+address space, 30/35 s CPU, no file writes, no core dumps and a 32-fd ceiling. The
+parent enforces a 20 s wall-clock deadline, kills and reaps a hung or crashed worker,
+and starts a fresh one for the next request. `workers` is the maximum number of
+concurrent decoder processes; the content scheduler also refuses work beyond its
+queue and memory permits. Diagnostics reports application RSS and aggregate
+application + worker RSS separately.
 
 ## Clipboard
 

@@ -4,7 +4,10 @@ First-party code is licensed MIT; the canonical text is [LICENSE](LICENSE). The
 maintainer must confirm ownership and licensing before publication. No first-party
 Apache-2.0 license text is supplied and none is claimed.
 Cargo.lock remains the authoritative dependency resolution. The earlier PoC reports
-pure-Rust video dependencies `oxideav-h264` (MIT), `wmv-decoder` (MPL-2.0, video-only)
+pure-Rust video dependencies `oxideav-h264`, `oxideav-core`, `oxideav-mkv`,
+`oxideav-avi`, `oxideav-mp4`, `oxideav-h265`, `oxideav-mpeg4video` (all MIT),
+`wmv-decoder` (MPL-2.0, video-only), `jpeg-decoder` (MIT, built without its optional
+Rayon feature so a decoder worker cannot fail thread-pool creation under OS limits)
 and `fast_image_resize`; verify exact versions, feature graph, licenses, build scripts
 and source provenance in M0. MPL-2.0 may require making covered source files and
 modifications available on distribution; obtain appropriate notices and review actual
@@ -52,6 +55,25 @@ should be offered upstream and removed once a fixed release is available. The
 decoder can still panic on malformed bitstreams (for example WMV2 IDCT arithmetic
 overflow); those panics are contained at the Millscale decode boundary and
 covered by regression fixtures.
+
+## Session 02 format fixtures
+
+These synthetic FFmpeg outputs were added for the Session 02 format tests and UI
+captures. They contain only generated test patterns (no personal media) and are
+committed so the correctness tests need no FFmpeg at run time:
+
+```bash
+ffmpeg -f lavfi -i testsrc2=size=320x180:rate=15:duration=1 -an -c:v libx264 -pix_fmt yuv420p mkv_h264_320x180_1s.mkv
+ffmpeg -f lavfi -i testsrc2=size=320x180:rate=15:duration=1 -an -c:v libx264 -pix_fmt yuv420p avi_h264_320x180_1s.avi
+ffmpeg -f lavfi -i testsrc2=size=320x180:rate=15:duration=1 -an -c:v mpeg4  -pix_fmt yuv420p avi_mpeg4_320x180_1s.avi
+ffmpeg -f lavfi -i testsrc2=size=320x180:rate=15:duration=1 -an -c:v mjpeg  -pix_fmt yuvj420p avi_mjpeg_320x180_1s.avi
+ffmpeg -f lavfi -i testsrc2=size=320x180:rate=15:duration=1 -an -c:v libx265 -pix_fmt yuv420p -tag:v hvc1 mp4_hevc_320x180_1s.mp4
+```
+
+The original WMV1/oversized-object fuzz fixture declared FourCC `WMV1`; because
+WMV1 is now refused before packet parsing, the fixture was rewritten to declare
+`WMV2` so the ASF allocation-bound regression still exercises the vendored parser.
+Its SHA-256 prefix is `e9076e5b999ebbc0`.
 
 ## Fuzz-generated regression fixtures
 

@@ -27,8 +27,9 @@
    disables persistence; thumbnails still decode in memory.
 4. Run with the status/diagnostics panel (`Ctrl+Shift+D`) to see queue depth, decode
    errors and cache hit rate.
-5. `WMV1`, `WMV3`, VC-1, HEVC, AVI and MKV are not supported and will report an
-   unavailable state rather than fake a thumbnail.
+5. `WMV1`, WMV3 and VC-1 are not claimed; 10-bit and 4:2:2/4:4:4 video is refused.
+   Fragmented MP4, MOV, WebM/VPx and MPEG-TS are not supported. These report an
+   explicit reason rather than a fake thumbnail.
 
 ## Quick Look says “No preview available”
 
@@ -71,15 +72,31 @@ effective on a Millscale-owned cache.
 - A first visit to a large directory performs enumeration; later visits are warm.
 - With 3 decoder workers on a 3000-item mixed gallery, cold generation is expected
   to use multiple CPU cores. Idle settled CPU should return to near zero.
+- Diagnostics reports application RSS and aggregate application + worker RSS
+  separately; a worker has a hard 512 MiB address-space limit by default.
+- Worker crashes, timeouts and restarts are counted in the diagnostics panel. A
+  single fault should recover on the next request; repeated restarts indicate a
+  poisoned file or a missing `decoder-worker` binary.
 - The F-key strip, diagnostics sampling and sidebar devices do not poll the
   filesystem continuously; there is no background indexer.
 
+## A worker was terminated / restarted
+
+Decoding runs in an isolated child process. A malformed or hostile file that hangs,
+aborts or exhausts the worker's address space is reported as a bounded decode error;
+the worker is killed and replaced before the next request. The application itself
+stays up. Worker crashes, timeouts and restarts are visible in diagnostics.
+
+If every decode fails with “decoder worker unavailable”, rebuild the workspace
+(`cargo build --release --bins`). The application also re-executes itself with
+`--decoder-worker`, so `cargo run --release` works without a separately installed
+helper. A stale sibling worker older than the application binary is ignored.
+
 ## A panic message appeared on stderr
 
-Decoder panics are contained and reported as decode errors. The application prints
-at most a few internal-panic diagnostics per run. A contained decoder panic is not a
-crash, but it is a defect worth reporting with the file's format and the exact
-message. Do not upload personal media; reproduce with a synthetic file if possible.
+A contained decoder panic is reported as a decode error; it is a defect worth
+reporting with the file's format and the exact message. Do not upload personal media;
+reproduce with a synthetic file if possible.
 
 ## Reporting a problem
 

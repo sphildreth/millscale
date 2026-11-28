@@ -16,3 +16,5 @@ rewrite decisions when evidence changes.
 Open decisions: precise minimum supported Rust/kernel versions; dependency provenance
 and packaging; process-isolation implementation; final UI/branding; Wayland backend;
 future standalone media release. No speculative framework or dependency selection.
+
+- [0006](0006-decoder-worker-isolation.md) — decoder isolation in Millscale-owned worker processes

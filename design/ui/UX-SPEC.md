@@ -66,9 +66,10 @@ at least 320×220 px. Layout choice is persisted.
 
 ## 4. Listing and selection
 
-Detailed mode shows Name, Size, Type and Modified. Grid mode shows thumbnails with a
-duration badge, name and optional size. Column headers sort; a second activation
-reverses. Directories sort first in both modes. Size/date sorting of very large
+Detailed mode shows Name, Size, Type and Modified. Every column boundary is
+draggable; widths are per tab and persisted in the session. Grid mode shows
+thumbnails with a duration badge, name and size/dimensions. Column headers sort; a
+second activation reverses. Directories sort first in both modes. Size/date sorting of very large
 directories streams metadata in the background and re-sorts when the pass completes;
 until then the header shows a subtle "loading" marker rather than pretending order is
 final.
@@ -115,6 +116,7 @@ command palette resolve through the same entries; no duplicated action logic.
 | Ctrl+T / Ctrl+W | New / close tab | available |
 | Ctrl+A | Select all | available |
 | Ctrl+H | Hidden files | available |
+| Ctrl+Shift+C | Copy path | available (X11 CLIPBOARD, path text only) |
 | Escape | Dismiss overlay/edit/filter | available |
 
 Command palette: centred overlay, focus in the query field, rows show icon, label,
@@ -163,18 +165,19 @@ Full-window overlay with category navigation and working controls only:
 | Category | Controls |
 |---|---|
 | General | start location (Home/Last session/Current directory), restore session, hidden files, sidebar, F-key strip |
-| Appearance | density (compact/comfortable), UI text size (small/normal/large), thumbnail size, accent preview |
+| Appearance | density (compact/normal/comfortable), UI text size (small/normal/large), default thumbnail size, live token/typography preview |
 | Panes | default layout, divider reset, thumbnail animation-free placeholders |
 | Keyboard | searchable shortcut list (read-only reference in v0.1.0; rebinding is marked unsupported) |
-| Media | image thumbnails, video thumbnails, representative frame position, prefetch rows |
-| Performance | decoder workers, metadata workers, thumbnail cache budget and live usage, diagnostics panel |
+| Media | image thumbnails, video thumbnails, representative frame position, prefetch rows, implemented-format summary |
+| Performance | decoder workers, metadata workers, thumbnail cache budget, live cache/queue/worker-fault/aggregate-RSS card, diagnostics panel |
 
 Values are validated and clamped against documented ranges. Settings are written to
 `$XDG_CONFIG_HOME/millscale/config` with a temp file + atomic rename; corrupt records
 fall back to defaults and are reported, never silently rewritten into garbage.
 Changes take effect immediately where the subsystem supports it (hidden files, sidebar,
 density, thumbnail size, diagnostics); scheduling limits take effect on restart and
-say so.
+say so. Every enabled control has real persisted behaviour; read-only information
+cards are visually distinct from controls.
 
 ## 10. Sidebar
 
@@ -185,7 +188,17 @@ block-backed, user-accessible mount points; no auto-mount, no blocking probe, no
 network enumeration. A missing place is shown dimmed and reports an error when opened.
 The sidebar can be collapsed to a 52 px icon rail.
 
-## 11. Status, diagnostics and feedback
+## 11. Decoder containment
+
+Image and video decoding runs in Millscale-owned child processes, never in the UI or
+worker threads of the application process. The child applies kernel limits before
+reading media and dies with the application. The parent enforces a deadline, kills
+and reaps hung/crashed workers, validates response lengths and pixel geometry, and
+replaces the worker before the next request. A failed decode is never published as a
+successful thumbnail. Diagnostics report worker crashes, timeouts, restarts and
+aggregate application + worker RSS separately.
+
+## 12. Status, diagnostics and feedback
 
 * Pane footer: item count, filtered count, selected count and selected size, free space
   for the active filesystem (read once per pane navigation, cached).
@@ -196,7 +209,7 @@ The sidebar can be collapsed to a 52 px icon rail.
 * Honest states: "loading", "empty directory", "permission denied", "unsupported
   media", "cache unavailable", "budget exhausted". Never invented percentages.
 
-## 12. Accessibility and input parity
+## 13. Accessibility and input parity
 
 Every pointer action has a keyboard equivalent. Focus is visible and never colour-only.
 Context menus mirror keyboard commands with enabled/disabled state and reason. Text
@@ -204,7 +217,7 @@ fields support Home/End/Delete/Backspace/Left/Right, selection by drag is not re
 High contrast is inherent in the palette; display scaling follows the X11 server's DPI
 for text metrics where available. Tab is never stolen from text inputs.
 
-## 13. Implementation status (Session 01)
+## 14. Implementation status (Session 02)
 
 Implemented and exercised: multipane layouts and draggable dividers, tabs and
 history, detailed and gallery views, selection modifiers, breadcrumb/path editor,
@@ -213,16 +226,25 @@ Look, larger viewer, text previews, read-only Properties, settings persistence,
 session restore, diagnostics, F-key strip, cache self-healing/ownership and ASF
 WMV2 random access.
 
+Implemented in Session 02: centralised design tokens at 14/12/11 px type,
+per-pane thumbnail-size slider and list/grid selector, all-column resizing with
+session persistence, per-pane thumbnail size, visible scrollbars, divider hover and
+dragging, active/target textual chips, tooltips with disabled reasons, palette
+enabled-state text and scroll indicator, preferences-style settings with live
+information cards, Quick Look with scaled preview and metadata, OS-isolated decoder
+workers with fault-injection tests, codec/duration cache identity, and new format
+coverage (MKV/H.264, MKV/HEVC, AVI/H.264, AVI/MPEG-4, AVI/MJPEG, MP4/HEVC).
+
 Deliberately unavailable and visibly disabled: all write operations, external
-editor/terminal launch, clipboard integration, named-workspace editing, shortcut
-rebinding. Not implemented but not advertised: playback/audio, recursive content
+editor/terminal launch, generic clipboard actions beyond Copy Path, named-workspace
+editing, shortcut rebinding. Not implemented but not advertised: playback/audio, recursive content
 search, plugin surface, background indexing, update checks, native Wayland.
 
 Known visual deviations: DejaVu Sans instead of the reference's Inter-like face;
-Quick Look has no playback controls by design; screenshots show the expanded
-sidebar. See `design/ui/implementation/README.md`.
+Quick Look has no playback controls by design. Session 02 captures are under
+`design/ui/implementation/session-02/`.
 
-## 14. Out of scope for v0.1.0
+## 15. Out of scope for v0.1.0
 
 Write operations, external editor/terminal launch, playback/audio, drag-and-drop
 transfers, recursive content search, plugin/extension surface, automatic indexing,

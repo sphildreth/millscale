@@ -1,9 +1,10 @@
 # Implementation plan — where to start
 
-> Session 01 status: the read-only foundation and Adaptive Commander shell are
-> implemented; write operations remain unapproved. See
-> [`development/SESSION-01.md`](development/SESSION-01.md) for exact pass/partial/
-> blocked status and measurements before starting new work.
+> Session 02 status: the read-only alpha has a refined Adaptive Commander shell,
+> OS-isolated decoder workers, codec/duration cache identity, a 30-minute soak and
+> extended format coverage. Write operations remain unapproved. See
+> [`development/SESSION-02.md`](development/SESSION-02.md) for exact pass/partial/
+> blocked status and measurements; Session 01 remains the foundation record.
 
 ## M0 — import and verify (first session)
 

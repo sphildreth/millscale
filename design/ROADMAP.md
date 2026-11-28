@@ -37,6 +37,9 @@ out of order. No new issue may be considered done until its acceptance evidence 
 | MS-103 | P0 M2 | Workspace UX and visual design | Approved layout, density, shortcuts, active/target cues; flexible 1–4 panes; shared budgets |
 | MS-104 | P1 M2 | Native previews and metadata | Correct video duration and still previews, image rotation, text preview; bounded reads |
 | MS-105 | P1 M2 | Progressive display and table optimization | Measured gains on huge dirs/long media, no sort/selection or safety regression |
+| MS-106 | P1 M2 | Named workspaces and shortcut rebinding | Named save/restore, conflict detection, persisted bindings, headless tests |
+| MS-107 | P1 M2 | Non-destructive clipboard actions | Copy path/name through X11 CLIPBOARD; no source writes; behaviour tests |
+| MS-108 | P0 M1 | Machine-wide aggregate memory ceiling | One enforced cap across all decoder workers (not only per-process RLIMIT_AS); fault evidence |
 | MS-201 | P0 M3 | Safe file operations | Plan/commit/cancel/conflict/ENOSPC/race tests; copy/move/rename/trash; no source deletion on failure |
 | MS-202 | P0 M3 | Desktop integration | Clipboard, drag/drop, file associations, file change notifications, scoped watches |
 | MS-203 | P0 M3 | Linux window backend | Native Wayland and X11 compatibility, input, scaling, accessibility review |
@@ -71,6 +74,36 @@ maintainer review of the evidence in `design/development/SESSION-01.md`.
 | MS-104 — native previews/metadata | partial | Images, video stills, duration/codec (live decode), text previews, EXIF orientation; cached entries omit codec; no playback/audio by design |
 | MS-040 — integrated reliability/performance | partial | Cold/warm 72-tile, scrolling, 100k paint, 1080p/4K extraction and RSS measured; no 30-minute soak, Nemo comparison or 1M-entry run this session |
 | MS-101/MS-102 — more codecs | not started | AVI/MKV/HEVC/WMV3/VC-1 remain unsupported |
+| MS-201.. — writes/desktop/Wayland | not started (M3 approval required) | — |
+
+Do not treat this table as permission to publish a release, tag, or enable write
+operations.
+
+## Status after Session 02 (read-only alpha refinement)
+
+This remains engineering progress, not milestone acceptance. Evidence and exact
+measurements are in `design/development/SESSION-02.md`.
+
+| Item | Status | Evidence / remaining work |
+|---|---|---|
+| MS-010 — cache trust boundary | passed (strengthened) | Ownership, atomic writes, bounded reads, version 8 header with device/inode identity, O_NOFOLLOW worker reads, deleted-directory/write-failure/identity/stale-version tests |
+| MS-011 — unsafe/ABI/parser audit | partial | New `prlimit64`/`prctl` wrappers and worker IPC reviewed; no independent external audit |
+| MS-012 — budgets / containment | partial (mechanism complete) | Three isolated workers, per-worker 512 MiB/CPU/NOFILE/FSIZE limits, deadlines, kill/reap/restart, bounded IPC, 9 fault-injection tests; machine-wide aggregate hard cap remains MS-108 |
+| MS-013 — fuzzing | partial | Existing ASF/MP4/content/cache targets were not rerun for the new container/codec paths |
+| MS-020 — ASF random access | passed | Unchanged from Session 01 |
+| MS-021 — MP4 regression | partial | Existing PSNR/padding tests pass; 96-file corpus still unavailable |
+| MS-022 — corpus inventory | blocked | No authorized real-media corpus; synthetic formats only |
+| MS-030 — pane identity/target | passed | Unchanged; active/target now have explicit textual chips |
+| MS-031 — navigation/sorting | partial | All-column resize persisted; multi-selection still not preserved across refresh |
+| MS-032 — event/worker audit | partial | Decoding off the UI thread and isolated; slow-mount evidence still absent |
+| MS-040 — integrated reliability | partial | 30-minute soak complete with memory plateau and zero worker faults; no Nemo comparison or 1M-entry run; 4K/HEVC latency and >200 MiB aggregate target misses recorded |
+| MS-101 — modern video | partial/passed synthetic | MKV/H.264, MP4/HEVC, MKV/HEVC synthetic tests/decodes; no real corpus |
+| MS-102 — legacy video | partial | AVI/H.264, AVI/MPEG-4 and AVI/MJPEG supported with fixtures; WMV1 refused; WMV3/VC-1 untested |
+| MS-103 — UX/visual design | passed (design review pending) | Session 02 refinement, screenshots, per-pane controls, tooltips, settings; named workspaces and rebinding open |
+| MS-104 — previews/metadata | passed (no playback by design) | Duration and codec now cached; Quick Look uses native-size preview; EXIF orientation preserved |
+| MS-106 — named workspaces/rebinding | not started | Retained |
+| MS-107 — clipboard actions | partial | Copy Path via X11 CLIPBOARD verified with `xclip`; other clipboard actions open |
+| MS-108 — aggregate memory ceiling | open | Per-worker limits exist; scheduler permits are estimates |
 | MS-201.. — writes/desktop/Wayland | not started (M3 approval required) | — |
 
 Do not treat this table as permission to publish a release, tag, or enable write

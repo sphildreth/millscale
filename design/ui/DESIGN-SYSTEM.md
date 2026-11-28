@@ -1,6 +1,6 @@
 # Millscale design system
 
-Status: implemented in the v0.1.0 Adaptive Commander shell. Derived from the
+Status: refined in Session 02 for the read-only alpha. Derived from the
 approved design references. When this document and a mockup disagree, the
 reconciliation notes at the end explain which one the implementation follows.
 
@@ -20,8 +20,10 @@ branding assets, and were deliberately not rewritten or regenerated):
 | `Millscale Adaptive Commander UI Showcase-1.png` | Early showcase; M-monogram era, layout only |
 | `Millscale Dark UI Design Suite-1.png` | Early suite; M-monogram era, layout only |
 
-Implemented-window captures are under `design/ui/implementation/` with a README
-describing the synthetic fixtures and the remaining visual deviations.
+Implemented-window captures are under
+`design/ui/implementation/session-02/` with a README describing the synthetic
+fixtures and the remaining visual deviations. Session 01 captures are retained as
+historical evidence.
 
 The approved product mark is the silver/white outlined fast-folder with three
 forward-moving burnt-orange stripes (`assets/icons/png/01-primary/millscale-*.png`,
@@ -34,48 +36,56 @@ Flat graphite, no gradients or textures. Tokens live in `crates/millscale-gui/sr
 
 | Token | Value | Use |
 |---|---|---|
-| `WINDOW` | `#141416` | Window background, chrome |
-| `PANE` | `#1b1b1e` | Pane surface |
-| `PANE_ALT` | `#1f1f23` | Alternating row |
-| `ELEVATED` | `#232327` | Menus, dialogs, toolbar fields |
-| `BORDER` | `#2c2c31` | 1 px separators, pane borders |
-| `BORDER_STRONG` | `#3a3a41` | Hover borders, column header rule |
-| `TEXT` | `#e6e6e9` | Primary text |
-| `TEXT_DIM` | `#9a9aa3` | Secondary text, metadata |
-| `TEXT_FAINT` | `#6c6c75` | Disabled text, parent row |
-| `ORANGE` | `#d97a2b` | Accent: active pane, selection, focus ring |
-| `ORANGE_HOVER` | `#e68b3c` | Hover on accent surfaces |
-| `ORANGE_SOFT` | `#3a2a1d` | Accent tint for selected sidebar row |
-| `ORANGE_TEXT` | `#f0a45e` | Accent text on dark surfaces |
-| `FOCUS` | `#f2b071` | Keyboard focus ring (2 px, dashed only when it must differ from selection) |
-| `SEL_ROW` | `#c96f2e` | Selected row fill; `WINDOW`-dark text |
-| `ERR` | `#e06a5a` | Errors |
-| `WARN` | `#d9a441` | Budget/unsupported warnings |
-| `OK` | `#6fbf8f` | Ready/success diagnostics |
+| `WINDOW` | `#15181C` | Window background, chrome |
+| `PANE` | `#1C2127` | Pane surface, fields |
+| `PANE_ALT` | `#1E242B` | Alternating row, pane header/footer |
+| `ELEVATED` | `#252C34` | Menus, dialogs, raised cards |
+| `HOVER` | `#2C343D` | Hover surface |
+| `BORDER` | `#39414A` | 1 px separators, pane borders |
+| `BORDER_STRONG` | `#4A545F` | Hover borders, active rules |
+| `TEXT` | `#E8ECF0` | Primary text |
+| `TEXT_DIM` | `#A6B0BC` | Secondary text, metadata |
+| `TEXT_FAINT` | `#6E7885` | Disabled text, hints |
+| `ORANGE` | `#F28C28` | Accent: active pane, focus, slider knob |
+| `ORANGE_HOVER` | `#FFA34A` | Hover on accent surfaces |
+| `ORANGE_TEXT` | `#FFAA5C` | Accent text on dark surfaces |
+| `ORANGE_SOFT` | `#33261A` | Accent tint, selected-but-not-focused rows |
+| `FOCUS` | `#FFB060` | 2 px keyboard focus ring |
+| `SEL_ROW` | `#50371F` | Selected row fill, `SEL_TEXT` text |
+| `SEL_TEXT` | `#F7EBDD` | Text on selected surfaces |
+| `ERR` | `#E87766` | Errors |
+| `WARN` | `#E0B152` | Unsupported/failed media |
+| `OK` | `#7FCA99` | Ready/idle diagnostics dot |
 
-Selection (orange row fill) and keyboard focus (2 px `FOCUS` outline plus a left
-marker rail) are distinct; neither relies on colour alone. Hover raises the surface
-by one step and never changes the selection.
+Selection (`SEL_ROW` fill in the active pane, muted in an inactive pane, plus a
+left marker rail) and keyboard focus (2 px `FOCUS` outline plus a left marker rail)
+are distinct; neither relies on colour alone, and selected text switches to
+`SEL_TEXT` rather than relying on contrast alone. Hover raises the surface by one
+step and never changes the selection.
 
 ## Metrics
 
 | Token | Value |
 |---|---|
-| Toolbar height | 48 px |
-| Sidebar width | 196 px (collapsible to 52 px icon rail) |
-| Tab strip height | 34 px |
+| Toolbar height | 44 px |
+| Standard control height | 32 px |
+| Sidebar width | 208 px (collapsible to 56 px icon rail) |
+| Tab strip height | 36 px |
 | Breadcrumb bar height | 40 px |
 | Column header height | 28 px |
-| Detailed row height | 28 px (compact: 24) |
-| Grid cell width | 156 / 196 / 252 px by thumbnail size |
-| Grid image box | cell width minus 16, 4:3 |
-| Status bar height | 26 px |
-| F-key strip height | 44 px |
-| Base radius | 5 px; dialogs 8 px; thumbnails 5 px |
-| Gutter / padding | 4 / 8 / 12 / 16 px |
-| Font sizes | 12.5 px body, 11 px secondary, 14 px pane title, 16 px dialog title |
-| Icon sizes | 16 px secondary chrome, 18 px toolbar, 18 px file rows, 20 px F-keys |
+| Detailed rows | compact 24 / normal 30 / comfortable 36 px |
+| Grid cell | small 144 / medium 184 / large 232 / extra-large 288 px wide |
+| Grid image box | cell width minus 12, fixed image height per stop |
+| Pane footer | 26 px |
+| Status bar height | 28 px |
+| F-key strip height | 48 px |
+| Base radius | 6 px; small controls 4 px; dialogs 8 px; thumbnails 4 px |
+| Spacing | 4 / 8 / 12 / 16 / 20 px (multiples of four) |
+| Font sizes | 14 px body, 12 px secondary, 11 px metadata, 18 px dialog heading |
+| Icon sizes | 16 px secondary chrome, 18 px toolbar/file rows, 20 px rail |
 | Focus ring | 2 px |
+| Divider hit area | 8 px (2 px visible rule, orange while hovered/dragged) |
+| Scrollbar | 12 px track, 8 px visible thumb, orange while hovered |
 
 Fonts use the host's DejaVu Sans/Liberation Sans stack (fontdue rasterisation,
 antialiased). No web fonts, no bundled font licence surface.
@@ -89,9 +99,9 @@ image, video, music, archive, text, link, drive, star, bookmark, search, funnel,
 list, grid, columns, split, palette, settings, chevron, close, plus, refresh, sort,
 trash, monogram-free brand mark.
 
-File-type colour: folders `#e0a04a` (restrained amber), images `#7fb6df`, video
-`#c58ae0`, audio `#7fc7a8`, archives `#c9a86a`, documents `#a9b0bd`, symlinks
-`#8fd6c8`. Colour is decoration; the type column and icon shape carry the meaning.
+File-type colour: folders `#E8A855` (restrained amber), images `#82BAE4`, video
+`#C991E6`, audio `#84CFAF`, archives `#D1B173`, documents `#AEB6C3`, symlinks
+`#92DCCF`. Colour is decoration; the type column and icon shape carry the meaning.
 
 ## States
 
@@ -109,11 +119,21 @@ File-type colour: folders `#e0a04a` (restrained amber), images `#7fb6df`, video
 ## Layout
 
 Window chrome: brand/toolbar, optional sidebar, pane workspace, status bar, F-key
-strip. Panes have a tab strip, breadcrumb bar and content region. One to four panes
-share one divider model with a minimum pane size of 320×220 px. Active pane has a
-1 px orange outline and orange tab underline; the explicit transfer target carries a
-small orange arrow chip. Dialogs and the palette are centred overlays with a 45 %
-window scrim, never separate top-level windows.
+strip. The toolbar is a single 44 px row with four groups: brand, navigation,
+active-pane path field, and filter/view/layout/commands/settings/menu. Controls are
+laid out from the outer edge inwards and lower-priority controls (filter first,
+then the commands label, layout and view toggles) disappear before they can overlap
+the path field at narrow widths. Panes have a tab strip, an independent breadcrumb
+bar with per-pane list/grid selector, refresh and sort, a content region, a visible
+scrollbar and a footer with item counts, selection totals, sort state and the
+thumbnail-size slider.
+
+One to four panes share one divider model with a minimum pane size of 320×220 px.
+The active pane has a 2 px orange outline, an orange tab rule and a textual
+`ACTIVE` chip. The transfer target has a `TARGET →` chip and an orange-tinted
+status-bar cue. When the active pane is also the target (single pane), the chip reads
+`ACTIVE · TARGET`. Dialogs and the palette are centred overlays with a 45 % window
+scrim, never separate top-level windows.
 
 ## Reconciliation with the references
 

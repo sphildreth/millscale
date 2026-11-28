@@ -31,6 +31,7 @@ window. Disabled commands display a reason instead of silently doing nothing.
 | `Ctrl+F` | Filter the active listing |
 | `Ctrl+H` | Show/hide dotfiles |
 | `Ctrl+R` | Rescan the active directory |
+| `Ctrl+Shift+C` | Copy the selected path to the clipboard |
 
 ## Views and selection
 

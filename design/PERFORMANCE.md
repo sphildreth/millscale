@@ -71,3 +71,81 @@ approval before changing the target; no threshold weakening to conceal regressio
   syscall counts alone. Keep machine-dependent timing gates out of generic shared CI.
 - Store local raw logs in ignored `benchmark-runs/`; commit only reviewed aggregate
   results and synthetic/redistributable fixtures, never paths or generated thumbnails.
+
+## Session 02 measurements (isolated decoder workers)
+
+### Protocol
+
+- Commit and host as recorded in `development/SESSION-02.md`; release build with
+  `lto=fat`, `codegen-units=1`, `panic=unwind`.
+- Source page cache and thumbnail cache are reported separately. Every run uses a
+  disposable `XDG_CONFIG_HOME`/`XDG_CACHE_HOME`.
+- Decoding runs in `decoder-worker` children. "App RSS" is `/proc/<app>/status`;
+  "aggregate" adds the RSS of every direct child worker (and therefore includes the
+  app). Peak values are maxima over 10 s samples for the 30-minute soak; short
+  benchmarks report the final/peak telemetry fields.
+- Format extraction uses `media-thumb` in-process to isolate codec cost, plus the
+  worker/IPC overhead in the integrated workload. FFmpeg is used only to generate the
+  synthetic fixtures, never at run time.
+
+### Format coverage (synthetic 320×180, 160×90 thumbnail, position 15%)
+
+`media-thumb` in-process, 15 runs each; p50. The integrated worker adds IPC and one
+pixel copy (~0.1–0.5 ms at these sizes).
+
+| Container / codec | p50 |
+|---|---|
+| MP4/H.264 | 2.15 ms |
+| MKV/H.264 | 5.93 ms |
+| AVI/H.264 | 5.60 ms |
+| AVI/MPEG-4 | 4.90 ms |
+| AVI/MJPEG | 1.93 ms |
+| MP4/HEVC | 7.92 ms |
+| ASF/WMV2 | 4.37 ms |
+| MP4/H.264 1080p | 43.85 ms |
+| MP4/HEVC 1080p | 131.92 ms |
+| MP4/H.264 4K | 168.22 ms |
+
+1080p H.264 is inside the 100 ms target; HEVC 1080p and 4K H.264 miss it and are
+reported as misses.
+
+### Short benchmarks
+
+| Workload | Result |
+|---|---|
+| 54-tile gallery cold | first 33.2 ms, viewport **211.2 ms**, aggregate **77.2 MiB** |
+| 54-tile gallery warm | first 23.7 ms, viewport **36.6 ms**, 54/54 hits |
+| 100k detailed first useful paint | **52.7 ms** (enumeration 30.3 ms) |
+| Idle 20 s warm | 8 paints, final CPU **0.00%**, 0.40% average incl. startup |
+| Peak worker count | 3; 0 crashes/timeouts/restarts in the soak |
+
+### 30-minute soak
+
+1800 s, 1600×1000, two panes, continuous scroll and 4 s scripted navigation/view/
+density/thumbnail/settings changes over 24 synthetic videos and 2,000 generated
+photos.
+
+| Metric | Result |
+|---|---|
+| Peak app / worker / aggregate RSS | 116.1 / 182.2 / **283.2 MiB** |
+| Aggregate RSS after 300 s | 282.9–283.2 MiB (plateau) |
+| CPU 1800 s app/workers | 3.58% / 1.72% of one core |
+| CPU last 900 s app/workers | 3.18% / 0.02% (continuous scroll) |
+| Frame app p50/p95/p99/max | 2.32 / 10.34 / 21.41 / 51.07 ms |
+| Worker crashes/timeouts | 0 / 0 |
+| Cache hits / submissions | 12,741 / 15,150 (84.1%) |
+| Failures / corrupt / stale cache | 0 / 0 / 0 |
+| Cache at exit | 2,409 entries, 202.3 MiB / 256 MiB |
+
+The <200 MiB integrated two-pane target is **missed** for this 4K/HEVC/12 MP mixed
+workload. Per-worker `RLIMIT_AS` bounds the worst case; a machine-wide hard cap is
+retained as MS-108. The frame-interval p95 includes deliberate idle gaps and is not a
+display-latency claim. The 30-minute run preceded the final cache-identity v8 and UI
+polish edits; the final tree passed the cold/warm/100k/idle runs and full tests.
+
+### Interpretation limits
+
+The corpus is synthetic. The 3000-entry directory contains hardlinks and is a
+scheduling test, not 3000 unique video decodes. No Nemo comparison was run in this
+session, so no cross-application speed claim is made. 4K and HEVC decode costs
+depend heavily on profile and bitrate; only the generated fixtures were measured.

@@ -77,5 +77,6 @@ stop this). See [workspaces.md](workspaces.md) and [configuration.md](configurat
 - Rename, Edit, Copy, Move, New folder, Trash and Terminal are disabled and say why.
 - The thumbnail cache is application-owned; a foreign or unwritable cache directory
   is never cleared and browsing continues without it.
-- Malformed media returns a bounded error; decoder panics are contained and do not
-  abort the application.
+- Malformed media returns a bounded error. Every decode runs in an isolated worker
+  with kernel limits and a deadline; a crash or hang replaces the worker and never
+  aborts the application.

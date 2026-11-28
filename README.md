@@ -7,12 +7,13 @@ image/video thumbnail engine. It combines classic commander keyboard productivit
 with a mouse-friendly Adaptive Commander shell: no webview, no JavaScript runtime,
 no FFmpeg runtime, no desktop thumbnail service and no thumbnailer plugins.
 
-> **Status: foundation build (0.0.1).** Browsing is read-only. Rename, copy, move,
-> new folder, trash, permission changes and external editor/terminal launch are
-> deliberately unavailable; their commands are visibly disabled with a reason.
-> M3 (safe file operations) needs explicit maintainer approval before it is enabled.
+> **Status: polished read-only alpha (0.0.1, Session 02).** Browsing, previews and
+> thumbnail generation are enabled. Rename, copy, move, new folder, trash,
+> permission changes and external editor/terminal launch are deliberately
+> unavailable; their commands are visibly disabled with a reason. M3 (safe file
+> operations) needs explicit maintainer approval before it is enabled.
 
-![Millscale main window](design/ui/implementation/01-main-dual-pane.png)
+![Millscale main window](design/ui/implementation/session-02/01-main-dual-pane.png)
 
 ## Run it
 
@@ -41,8 +42,9 @@ the cache is a Millscale-owned XDG directory and is safe to leave enabled.
 
 - Two panes by default; single, stacked, three-pane and four-pane layouts with
   draggable dividers. Tabs, independent history, independent sort/filter/mode.
-- Detailed list and native thumbnail gallery per pane, with real image and video
-  thumbnails, duration badges, adjustable thumbnail size and bounded prefetch.
+- Detailed list and native thumbnail gallery per pane, with a per-pane list/grid
+  selector and thumbnail-size slider, real image and video thumbnails, duration
+  badges, all-column resizing and bounded prefetch.
 - Quick Look (`Space`), native viewer (`F3`), bounded text previews, and a
   read-only Properties dialog (`Ctrl+I`).
 - Filter (`Ctrl+F`), path entry (`Ctrl+L`), hidden files (`Ctrl+H`), bookmarks,
@@ -50,13 +52,17 @@ the cache is a Millscale-owned XDG directory and is safe to leave enabled.
 - One command registry behind the keyboard, F-key strip, menus, context menu and
   command palette (`Ctrl+K`), including honest disabled states.
 - Application-owned, self-healing thumbnail cache with ownership checks, atomic
-  writes, bounded reads and no recursive deletion of arbitrary directories.
+  writes, bounded reads, codec/duration identity and no recursive deletion of
+  arbitrary directories.
+- OS-isolated decoder workers with kernel limits, deadlines, crash/hang recovery
+  and no orphan processes; aggregate app + worker memory is reported separately.
 - Measured diagnostics (`Ctrl+Shift+D` or the status-bar chip) with no idle
   rendering or background indexing.
 
 Supported media (see [docs/supported-formats.md](docs/supported-formats.md)):
-JPEG/PNG/WebP/GIF/BMP/TIFF images; MP4/H.264 and ASF/WMV2 video thumbnails.
-WMV1/VC-1/HEVC/AVI/MKV/fragmented MP4 are not claimed.
+JPEG/PNG/WebP/GIF/BMP/TIFF images; MP4/H.264, MP4/HEVC, MKV/H.264, MKV/HEVC,
+AVI/H.264, AVI/MPEG-4, AVI/MJPEG and ASF/WMV2 video thumbnails. WMV1 is explicitly
+refused; WMV3/VC-1 are untested; fragmented MP4, MOV and WebM are not supported.
 
 ## Start here
 
@@ -77,7 +83,8 @@ WMV1/VC-1/HEVC/AVI/MKV/fragmented MP4 are not claimed.
 | [Roadmap](design/ROADMAP.md) | Version milestones and backlog |
 | [Performance](design/PERFORMANCE.md) | Targets and measurement protocol |
 | [ADRs](design/adr/README.md) | Foundational decisions |
-| [Session record](design/development/SESSION-01.md) | What this build measured and did not |
+| [Session record](design/development/SESSION-02.md) | What Session 02 measured and did not |
+| [Session 01 record](design/development/SESSION-01.md) | Foundation build record |
 | [Third-party notices](THIRD_PARTY.md) | Licences, vendored patch, fixtures |
 
 Repository convention: `docs/` is user-facing documentation; `design/` holds

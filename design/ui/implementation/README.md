@@ -1,4 +1,8 @@
-# Implementation screenshots
+# Implementation screenshots — Session 01
+
+> Session 02 captures, reflecting the refined tokens and controls, are in
+> [`session-02/`](session-02/README.md). The Session 01 images below are retained as
+> historical evidence and are not the current visual baseline.
 
 These are real captures of the current build on the reference X11 host, not
 mockups. They use only synthetic fixtures generated locally:

@@ -24,12 +24,17 @@ a visible reason. EXIF orientation is applied before display.
 | Container / codec | Status |
 |---|---|
 | MP4 + H.264 (AVC) | Supported: purpose-built MP4 demuxer, sample-table bounds, multi-slice reconstruction, aligned planes, YUV-plane resize before RGB |
+| MP4 + HEVC (H.265) | Supported: OxideAV HEVC decoder over the generic container path; 8-bit 4:2:0 |
+| Matroska/MKV + H.264 | Supported: OxideAV demuxer, keyframe seek, bounded packet read |
+| Matroska/MKV + HEVC | Supported: 8-bit 4:2:0 |
+| AVI + H.264 | Supported: Annex-B packets through the generic path |
+| AVI + MPEG-4 Part 2 | Supported: decoder is 8-bit 4:2:0 |
+| AVI + MJPEG | Supported: each packet is a complete JPEG, decoded directly and resized |
 | ASF/WMV2 | Supported: Simple Index random access; bounded unindexed fallback; keyframe only |
-| ASF/WMV1 | Not claimed. The container is recognised, but the IDCT path can overflow on the fixture and is rejected as a contained decode error |
-| ASF/WMV3, VC-1 | Not claimed or tested in this build |
-| MP4 + HEVC | Not supported |
+| ASF/WMV1 | Explicitly unsupported. It is **not** routed through the WMV2 decoder (that produced partially reconstructed, corrupt pictures); the reason is shown in the pane |
+| ASF/WMV3, VC-1 | Decoder paths are present in the vendored crate, but no legal fixture is available in this session; not claimed as tested |
 | Fragmented MP4 | Not supported (explicit error) |
-| AVI, Matroska (MKV/WebM), MOV, MPEG | Container sniffing only; thumbnails report unsupported |
+| MOV, WebM (VP8/VP9/AV1), MPEG-TS | Not supported |
 
 Symbolic links are listed with their own type and are never followed by the media or
 text preview pipeline; open the link target explicitly with the desktop if a preview
@@ -37,9 +42,28 @@ is required. Properties reports the link's own metadata.
 
 Video thumbnails use one independently decodable picture near a configurable
 percentage of the duration (default 15%). There is **no playback**, audio decode,
-timeline scrubber, transcoding or full-file read. Duration is shown when reported by
-the container; codec is shown when the decoder reports it. Cached images retain
-source dimensions and duration; codec is not stored in the cache.
+timeline scrubber, transcoding or full-file read. Duration and codec are stored in
+the cache alongside source dimensions, so a warm entry shows the same metadata as a
+fresh decode.
+
+8-bit 4:2:0 is the supported pixel layout for the generic HEVC/MPEG-4/H.264 path.
+10-bit, 4:2:2 and 4:4:4 sources are refused with an explicit reason rather than
+converted incorrectly. A frame with a short or malformed plane is never resized or
+published.
+
+## Decoder containment
+
+Every image and video decode runs in a Millscale-owned child process. The child
+applies `RLIMIT_AS` (512 MiB by default), `RLIMIT_CPU`, `RLIMIT_FSIZE=0`,
+`RLIMIT_NOFILE` and `RLIMIT_CORE=0` before touching media, and asks the kernel to
+kill it if the application dies. The parent enforces a wall-clock deadline, kills
+and reaps a hung process, validates every IPC length and pixel geometry, and starts
+a fresh worker for the next request. Unsupported or failed decodes are reported,
+never published as a successful thumbnail.
+
+The worker opens the source with `O_NOFOLLOW` and decodes through the stable file
+descriptor, so a path replaced while a request is queued is refused instead of
+being published under another file's cache identity.
 
 ASF random access:
 
@@ -69,5 +93,8 @@ directory size or full-file scan is performed automatically.
 ## Cache variants
 
 Thumbnails are cached per source identity, requested size **and** video frame
-position. Changing thumbnail size or frame position creates a separate cache entry;
-old entries age out under the budget. Deleting the cache is always safe.
+position. The header records source size, modification time, path hash, kind,
+duration, source dimensions, codec text, payload length and CRCs. A cache version
+bump (decoder behaviour change) makes old entries miss and self-heal. Changing
+thumbnail size or frame position creates a separate cache entry; old entries age out
+under the budget. Deleting the cache is always safe; a new instance recreates it.
