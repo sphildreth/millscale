@@ -4,7 +4,7 @@
 //! The tests themselves need no ffmpeg, no native library and no network.
 
 use millscale_media::{
-    asf_wmv, color, inventory, mp4_h264, sniff, thumbnail, Container, ThumbParams,
+    Container, ThumbParams, asf_wmv, color, inventory, mp4_h264, sniff, thumbnail,
 };
 use std::path::{Path, PathBuf};
 

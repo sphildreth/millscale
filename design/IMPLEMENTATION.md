@@ -11,7 +11,7 @@
    independent panes, listing/thumbnail/preview navigation, telemetry, clean exit.
    Test a new private temporary cache separately. No destructive source operations.
 4. Check fixture provenance, notices, licenses and local-only benchmark data; review
-   `docs/IMPORT.md`. Record a baseline commit/hash and tag `v0.0.1` only after validation.
+   `design/IMPORT.md`. Record a baseline commit/hash and tag `v0.0.1` only after validation.
 5. Reproduce a small synthetic benchmark and a local media benchmark (do not upload
    paths, source data, thumbnails or unredacted logs). Treat historical results as
    reported, not measurements of this imported build.

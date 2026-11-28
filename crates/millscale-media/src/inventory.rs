@@ -5,7 +5,7 @@
 
 use std::path::Path;
 
-use crate::{sniff, Container, MediaError, Result};
+use crate::{Container, MediaError, Result, sniff};
 
 #[derive(Clone, Debug)]
 pub struct Probe {

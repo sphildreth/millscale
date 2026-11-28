@@ -38,7 +38,13 @@ fn main() {
                     ok += 1;
                     println!(
                         "{{\"path\":{:?},\"container\":\"{}\",\"codec\":\"{}\",\"w\":{},\"h\":{},\"duration_ms\":{},\"streams\":{}}}",
-                        p.display().to_string(), i.container, i.codec, i.width, i.height, i.duration_ms, i.video_streams
+                        p.display().to_string(),
+                        i.container,
+                        i.codec,
+                        i.width,
+                        i.height,
+                        i.duration_ms,
+                        i.video_streams
                     );
                 }
                 Err(e) => {

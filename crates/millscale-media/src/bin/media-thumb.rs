@@ -1,5 +1,5 @@
 //! Extract one thumbnail: `media-thumb <file> [out.ppm] [pct]`
-use millscale_media::{thumbnail, ThumbParams};
+use millscale_media::{ThumbParams, thumbnail};
 use std::path::Path;
 
 fn main() {
@@ -54,9 +54,15 @@ fn main() {
             );
             println!(
                 "  open {:>7.2}  seek {:>6.2}  packet {:>6.2}  decode {:>8.2} ({})  resize+conv {:>7.2}  total {:>8.2} ms  read {:>7} KiB  payload {:>8} B",
-                t.path.open_ms, t.path.seek_ms, t.path.packet_ms, t.path.decode_ms,
-                t.path.frames_decoded, t.path.convert_ms, t0.elapsed().as_secs_f64()*1e3,
-                t.path.read_bytes / 1024, t.path.payload_bytes
+                t.path.open_ms,
+                t.path.seek_ms,
+                t.path.packet_ms,
+                t.path.decode_ms,
+                t.path.frames_decoded,
+                t.path.convert_ms,
+                t0.elapsed().as_secs_f64() * 1e3,
+                t.path.read_bytes / 1024,
+                t.path.payload_bytes
             );
             println!("  wrote {out}");
         }

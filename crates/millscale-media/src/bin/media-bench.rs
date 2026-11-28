@@ -1,6 +1,6 @@
 //! Repeatable extraction benchmark over many files.
 //! `media-bench [--pct N] [--w W] [--h H] [--csv PATH] <file>...`
-use millscale_media::{metrics, thumbnail, ThumbParams};
+use millscale_media::{ThumbParams, metrics, thumbnail};
 use std::path::Path;
 
 fn main() {

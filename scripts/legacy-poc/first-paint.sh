@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Historical PoC script. Run only in an isolated desktop session with disposable fixtures.
 if [[ "${MILLSCALE_LEGACY_BENCH_OK:-}" != "1" ]]; then
-  echo 'Legacy benchmark: review docs/history/poc/README-HISTORY.md first.' >&2
+  echo 'Legacy benchmark: review design/history/poc/README-HISTORY.md first.' >&2
   exit 2
 fi
 # External, implementation-agnostic time-to-paint measurement.

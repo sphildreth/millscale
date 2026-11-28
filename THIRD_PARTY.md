@@ -1,7 +1,8 @@
 # Dependency and fixture provenance
 
-The imported manifests declare project code MIT OR Apache-2.0. The standard texts
-are supplied; the maintainer must confirm ownership and licensing before publication.
+First-party code is licensed MIT; the canonical text is [LICENSE](LICENSE). The
+maintainer must confirm ownership and licensing before publication. No first-party
+Apache-2.0 license text is supplied and none is claimed.
 Cargo.lock remains the authoritative dependency resolution. The earlier PoC reports
 pure-Rust video dependencies `oxideav-h264` (MIT), `wmv-decoder` (MPL-2.0, video-only)
 and `fast_image_resize`; verify exact versions, feature graph, licenses, build scripts

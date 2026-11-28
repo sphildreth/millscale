@@ -1,7 +1,16 @@
 # Millscale — coding-agent contract
 
-Read README, docs/PRD.md, docs/SPEC.md, docs/IMPLEMENTATION.md, docs/ROADMAP.md,
-docs/PERFORMANCE.md and ADRs before editing. Historical docs are evidence only.
+Read README, design/PRD.md, design/SPEC.md, design/IMPLEMENTATION.md,
+design/ROADMAP.md, design/PERFORMANCE.md and design/adr before editing. Historical
+records under design/history are evidence only.
+
+Repository convention: `docs/` is exclusively user-facing documentation (installation,
+getting started, usage, configuration, shortcuts, supported formats, troubleshooting,
+FAQ). `design/` is exclusively engineering and project material (requirements,
+specification, implementation, roadmap, ADRs, research, performance contracts,
+benchmark evidence, development records, UI/UX design). `assets/branding/` holds the
+approved logos and design references; `assets/icons/` holds icon assets. Never
+duplicate authoritative files across the two trees.
 
 - Work against one approved backlog item with explicit acceptance criteria. Do not
   silently change ordering, defer mandated work, expand scope or claim completion
@@ -22,6 +31,7 @@ docs/PERFORMANCE.md and ADRs before editing. Historical docs are evidence only.
   vs new measurements and unresolved problems. Distinguish measured and estimated,
   supported and untested, cold source cache and cold thumbnail cache. Never omit
   failed or unsupported candidates from denominators.
-- Initial task: MS-001 only. Reproduce the imported build and run on the target host;
-  fix import blockers, capture evidence, and stop for baseline review. Then proceed
-  through M1 in the agreed order. No new feature in the import commit.
+- MS-001 (imported baseline reproduction) is complete enough to proceed: the locked
+  workspace builds, tests and launches on the reference host. Continue through M1 in
+  the agreed order, one backlog item per commit with acceptance evidence. M3 write
+  operations remain unapproved.
