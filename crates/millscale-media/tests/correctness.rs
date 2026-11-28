@@ -265,3 +265,129 @@ fn write_fixture_thumbnails_for_inspection() {
         eprintln!("wrote {}", out.display());
     }
 }
+
+// ---------------------------------------------------------------- ASF seeking
+
+fn psnr_rgb(a: &[u8], b: &[u8]) -> f64 {
+    assert_eq!(a.len(), b.len());
+    let mut se = 0.0f64;
+    for (x, y) in a.iter().zip(b) {
+        let d = *x as f64 - *y as f64;
+        se += d * d;
+    }
+    let mse = se / a.len().max(1) as f64;
+    if mse == 0.0 {
+        99.0
+    } else {
+        10.0 * (255.0f64 * 255.0 / mse).log10()
+    }
+}
+
+fn copy_without_simple_index(src: &Path, tag: &str) -> PathBuf {
+    let mut data = std::fs::read(src).expect("read fixture");
+    let guid = [
+        0x90u8, 0x08, 0x00, 0x33, 0xb1, 0xe5, 0xcf, 0x11, 0x89, 0xf4, 0x00, 0xa0, 0xc9, 0x03, 0x49,
+        0xcb,
+    ];
+    let pos = data
+        .windows(guid.len())
+        .position(|w| w == guid)
+        .expect("fixture has a Simple Index");
+    data[pos..pos + 16].fill(0);
+    let dir = std::env::temp_dir().join(format!("ms-asf-{}-{tag}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    let p = dir.join("unindexed.wmv");
+    std::fs::write(&p, &data).unwrap();
+    p
+}
+
+#[test]
+fn asf_indexed_seek_is_bounded_and_correct() {
+    let f = fixtures().join("wmv2_320x180_4s.wmv");
+    let (yuv, codec, ph) = asf_wmv::decode_keyframe(&f, 50).unwrap();
+    assert_eq!(codec, "WMV2");
+    assert!(ph.indexed, "fixture carries a Simple Index");
+    assert!(
+        ph.packets_read <= 64,
+        "indexed seek read {} packets",
+        ph.packets_read
+    );
+    assert!(
+        ph.frames_decoded <= 8,
+        "decoded {} keyframes",
+        ph.frames_decoded
+    );
+    let dur = inventory::probe(&f).unwrap().duration_ms as i64;
+    let target = dur * 50 / 100;
+    assert!(
+        yuv.pts_ms as i64 >= target && yuv.pts_ms as i64 <= target + 1_200,
+        "keyframe pts {} outside [{target}, {target}+1.2s]",
+        yuv.pts_ms
+    );
+    let rgb = color::yuv420_to_rgb(&yuv, color::Matrix::Bt601).unwrap();
+    let (w, h, reference) = read_ppm(&fixtures().join("ref_full_wmv2.ppm"));
+    assert_eq!((yuv.width, yuv.height), (w, h));
+    let p = psnr_rgb(&rgb, &reference);
+    eprintln!(
+        "indexed seek native PSNR {p:.2} dB, packets {}",
+        ph.packets_read
+    );
+    assert!(p >= 45.0, "indexed seek PSNR {p:.2} dB");
+}
+
+#[test]
+fn asf_unindexed_seek_matches_indexed_keyframe() {
+    let src = fixtures().join("wmv2_320x180_4s.wmv");
+    let unindexed = copy_without_simple_index(&src, "agree");
+    let (a, _, pa) = asf_wmv::decode_keyframe(&src, 50).unwrap();
+    let (b, _, pb) = asf_wmv::decode_keyframe(&unindexed, 50).unwrap();
+    assert!(pa.indexed);
+    assert!(!pb.indexed, "stripped file must use the unindexed path");
+    assert!(
+        (a.pts_ms as i64 - b.pts_ms as i64).abs() <= 2_000,
+        "indexed {} vs unindexed {} ms",
+        a.pts_ms,
+        b.pts_ms
+    );
+    assert!(pb.packets_read <= asf_wmv::MAX_PACKETS);
+    assert!(pb.frames_decoded <= asf_wmv::MAX_KEYFRAMES);
+    let ra = color::yuv420_to_rgb(&a, color::Matrix::Bt601).unwrap();
+    let rb = color::yuv420_to_rgb(&b, color::Matrix::Bt601).unwrap();
+    if a.pts_ms == b.pts_ms {
+        assert_eq!(ra, rb, "same keyframe must decode identically");
+    } else {
+        let p = psnr_rgb(&ra, &rb);
+        eprintln!("adjacent keyframe PSNR {p:.2} dB");
+    }
+    let _ = std::fs::remove_dir_all(unindexed.parent().unwrap());
+}
+
+#[test]
+fn asf_corrupt_index_does_not_panic_or_run_away() {
+    let src = fixtures().join("wmv2_320x180_4s.wmv");
+    let mut data = std::fs::read(&src).unwrap();
+    let guid = [
+        0x90u8, 0x08, 0x00, 0x33, 0xb1, 0xe5, 0xcf, 0x11, 0x89, 0xf4, 0x00, 0xa0, 0xc9, 0x03, 0x49,
+        0xcb,
+    ];
+    let pos = data
+        .windows(guid.len())
+        .position(|w| w == guid)
+        .expect("fixture has a Simple Index");
+    // Entry count is at +52; rewrite it to a value larger than the object can
+    // hold. The parser must reject the index and fall back to estimation.
+    data[pos + 52..pos + 56].copy_from_slice(&0x00FF_FFFFu32.to_le_bytes());
+    let dir = std::env::temp_dir().join(format!("ms-asf-corrupt-{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    let p = dir.join("bad-index.wmv");
+    std::fs::write(&p, &data).unwrap();
+    let r = asf_wmv::decode_keyframe(&p, 50);
+    match r {
+        Ok((_, _, ph)) => {
+            assert!(!ph.indexed);
+            assert!(ph.packets_read <= asf_wmv::MAX_PACKETS);
+        }
+        Err(e) => eprintln!("corrupt index rejected: {e}"),
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -13,6 +13,10 @@ pub struct Phases {
     /// Compressed payload bytes consumed (logical).
     pub payload_bytes: u64,
     pub frames_decoded: u32,
+    /// ASF packets actually read during a random-access extraction.
+    pub packets_read: u32,
+    /// True when the ASF Simple Index supplied the seek point.
+    pub indexed: bool,
 }
 
 /// Bytes actually read from the block device, from `/proc/self/io`.
