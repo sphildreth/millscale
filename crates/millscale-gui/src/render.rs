@@ -899,7 +899,8 @@ fn draw_detailed(app: &App, p: &mut Pen, id: PaneId, lr: Rect) {
             fg,
         );
         let is_dir = tab.is_dir(item);
-        let size_s = if !m.loaded {
+        let known = m.loaded && !m.err;
+        let size_s = if !known {
             "…".to_string()
         } else if is_dir {
             "—".to_string()
@@ -1098,7 +1099,7 @@ fn draw_grid(app: &App, p: &mut Pen, id: PaneId, lr: Rect) {
                 cell.w - 12,
                 fg,
             );
-            if m.loaded && !is_dir {
+            if m.loaded && !m.err && !is_dir {
                 p.text_fit(
                     p.m.type_.tiny,
                     false,

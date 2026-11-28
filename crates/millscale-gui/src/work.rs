@@ -28,7 +28,7 @@ pub enum Msg {
     Meta {
         key: u64,
         generation: u64,
-        items: Vec<(u32, u64, i64, u32, u32, u32)>,
+        items: Vec<(u32, u64, i64, u32, u32, u32, bool)>,
         meta_ms: f64,
     },
     Text {
@@ -323,14 +323,21 @@ fn scan_dir(path: &Path) -> Result<NameTable, String> {
 fn stat_batch(
     dir: &Arc<PathBuf>,
     items: &[(u32, Box<[u8]>)],
-) -> Vec<(u32, u64, i64, u32, u32, u32)> {
+) -> Vec<(u32, u64, i64, u32, u32, u32, bool)> {
     use millscale_io::{consts::*, fs, stat::Statx};
     let mut c = dir.as_os_str().as_encoded_bytes().to_vec();
     c.push(0);
     let fd =
         match unsafe { fs::openat(AT_FDCWD, c.as_ptr(), O_RDONLY | O_DIRECTORY | O_CLOEXEC, 0) } {
             Ok(fd) => fd,
-            Err(_) => return Vec::new(),
+            // Report every requested entry as unknown rather than leaving them
+            // permanently "unloaded" and re-requesting forever.
+            Err(_) => {
+                return items
+                    .iter()
+                    .map(|(idx, _)| (*idx, 0, 0, 0, 0, 0, false))
+                    .collect();
+            }
         };
     let mut out = Vec::with_capacity(items.len());
     for (idx, name) in items {
@@ -353,7 +360,10 @@ fn stat_batch(
                 stx.stx_mode as u32,
                 stx.stx_uid,
                 stx.stx_gid,
+                true,
             ));
+        } else {
+            out.push((*idx, 0, 0, 0, 0, 0, false));
         }
     }
     let _ = fs::close(fd);

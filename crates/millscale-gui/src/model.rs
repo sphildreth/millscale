@@ -80,6 +80,9 @@ pub struct Meta {
     pub size: u64,
     pub mtime: i64,
     pub loaded: bool,
+    /// True when statx failed (deleted/inaccessible). `size`/`mtime` are then
+    /// unknown, never zero bytes.
+    pub err: bool,
     pub mode: u32,
     pub uid: u32,
     pub gid: u32,
@@ -389,13 +392,19 @@ impl Tab {
                     table.ents[a as usize].name(table),
                     table.ents[b as usize].name(table),
                 ),
-                SortKey::Size => match (meta[a as usize].loaded, meta[b as usize].loaded) {
+                SortKey::Size => match (
+                    meta[a as usize].loaded && !meta[a as usize].err,
+                    meta[b as usize].loaded && !meta[b as usize].err,
+                ) {
                     (true, true) => meta[a as usize].size.cmp(&meta[b as usize].size),
                     (true, false) => std::cmp::Ordering::Less,
                     (false, true) => std::cmp::Ordering::Greater,
                     (false, false) => std::cmp::Ordering::Equal,
                 },
-                SortKey::Mtime => match (meta[a as usize].loaded, meta[b as usize].loaded) {
+                SortKey::Mtime => match (
+                    meta[a as usize].loaded && !meta[a as usize].err,
+                    meta[b as usize].loaded && !meta[b as usize].err,
+                ) {
                     (true, true) => meta[a as usize].mtime.cmp(&meta[b as usize].mtime),
                     (true, false) => std::cmp::Ordering::Less,
                     (false, true) => std::cmp::Ordering::Greater,

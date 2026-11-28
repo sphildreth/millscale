@@ -3187,7 +3187,7 @@ impl App {
                                     t.preview_img = None;
                                 }
                                 self.pending_preview.insert(key, id);
-                                if self.content.submit(ContentRequest {
+                                let submitted = self.content.submit(ContentRequest {
                                     id,
                                     generation: cgen,
                                     path,
@@ -3198,8 +3198,19 @@ impl App {
                                     quality: Quality::Preview,
                                     priority: 0,
                                     frame_pct,
-                                }) {
+                                });
+                                if submitted {
                                     did = true;
+                                } else {
+                                    // The bounded queue refused the request; clear
+                                    // the "requested" marker so the next tick retries.
+                                    self.pending_preview.remove(&key);
+                                    if let Some(t) = self.tab_by_key_mut(key)
+                                        && t.preview_entry == Some(entry as usize)
+                                    {
+                                        t.preview_entry = None;
+                                        t.last_preview = 0;
+                                    }
                                 }
                             }
                         }
@@ -3327,7 +3338,7 @@ impl App {
                 let Some(tab) = self.tab_by_key_mut(key) else {
                     return;
                 };
-                for (idx, size, mtime, mode, uid, gid) in items {
+                for (idx, size, mtime, mode, uid, gid, ok) in items {
                     if let Some(m) = tab.meta.get_mut(idx as usize) {
                         m.size = size;
                         m.mtime = mtime;
@@ -3335,6 +3346,7 @@ impl App {
                         m.uid = uid;
                         m.gid = gid;
                         m.loaded = true;
+                        m.err = !ok;
                     }
                 }
                 if tab.sort != SortKey::Name {
