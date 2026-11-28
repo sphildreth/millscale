@@ -130,22 +130,23 @@ overflow regression is contained. The 4-second fixture's native PSNR gate remain
 Fixtures: `/tmp/ms-perf/mixed3000` = 2000 synthetic JPEG entries + 1000 hardlinks to
 a generated 1 s H.264 clip; `/tmp/ms-perf/d100000` = 100 000 empty entries. All
 measurements on the host above, window client area 1600×1000 or 1920×1048, release
-build, `MILLSCALE_NO_CONFIG=1` for isolated runs. Source page cache was warm after
+build, isolated XDG config/cache. Numbers in this table were re-run on the final
+build after the cache-v6 and polling changes, except where marked earlier. Source page cache was warm after
 fixture creation; thumbnail cache was explicitly cold or warm as noted.
 
 | Workload | Result |
 |---|---|
-| 100k entries, detailed, first useful listing paint | **51.3 ms** (first window paint 15.1 ms; enumeration 30.6 ms) |
-| 100k scroll frame app time | p50 2.29 ms, p95 3.11, **p99 4.15**, max 15.34 ms |
-| 72-tile gallery cold (single pane, 70 tiles requested) | first thumb 31.8 ms, **viewport complete 222.5 ms**, RSS 63.6 MiB, CPU 9.8% |
-| 72-tile gallery warm | first thumb 24.3 ms, **viewport complete 37.0 ms**, RSS 59.3 MiB, CPU 1.0% |
-| 24-tile dual pane cold | first thumb 30.8 ms, viewport 97.9 ms, decode p50 7.8 ms, RSS 62.9 MiB |
-| 24-tile dual pane warm | first thumb 21.5 ms, viewport 27.0 ms, RSS 58.9 MiB |
-| 3000-item gallery scroll | frame app p50 5.95, p95 8.19, **p99 9.86**, max 13.78 ms; RSS peak 118.5 MiB; 953 stale/unwanted requests dropped |
+| 100k entries, detailed, first useful listing paint | **47.9 ms** (first window paint 14.5 ms; enumeration 30.6 ms) |
+| 100k scroll frame app time | p50 2.28 ms, p95 2.96, **p99 4.29**, max 15.80 ms; frame interval p99 18.2 ms including deliberate poll sleeps |
+| 72-tile gallery cold (single pane, 70 tiles requested) | first thumb 29.1 ms, **viewport complete 214.0 ms**, RSS 63.4 MiB, CPU 9.8% |
+| 72-tile gallery warm | first thumb 17.4 ms, **viewport complete 25.4 ms**, RSS 59.2 MiB, CPU 1.0% |
+| 24-tile dual pane cold (earlier build) | first thumb 30.8 ms, viewport 97.9 ms, decode p50 7.8 ms, RSS 62.9 MiB |
+| 24-tile dual pane warm (earlier build) | first thumb 21.5 ms, viewport 27.0 ms, RSS 58.9 MiB |
+| 3000-item gallery scroll | frame app p50 5.38, p95 7.24, **p99 8.70**, max 12.49 ms; frame interval p99 31.3 ms (including 15 ms poll); RSS peak 118.0 MiB; 986 stale/unwanted requests dropped |
 | MP4/H.264 320×180 extraction | p50 **2.0 ms**, RSS ~4 MiB |
 | MP4/H.264 1920×1080 extraction | p50 **44.3 ms**, standalone RSS 24.5 MiB |
 | MP4/H.264 3840×2160 extraction | p50 **169.2 ms** (above the 100 ms target), standalone RSS 84.8 MiB |
-| Idle settled CPU | ~0.6–1.0% sampled over a warm idle window; no continuous decode |
+| Idle settled CPU | **0.2%** average over a 10 s idle detailed pane, 3 paints/frames after startup, RSS 58.8 MiB; no continuous decode |
 
 Historical targets (100k 40.4 ms; MP4 65 ms; cold viewport 1.71 s; warm 18 ms;
 139 MB RSS) are from the imported PoC and were not re-measured under identical

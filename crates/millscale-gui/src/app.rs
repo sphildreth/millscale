@@ -3963,7 +3963,8 @@ impl App {
                 // X11 poll, so poll tightly only while work is pending. Fully idle
                 // browsing sleeps longer; input still wakes the loop immediately.
                 let content_mode = self.panes.iter().any(|p| p.tab().mode == Mode::Thumbs)
-                    || self.overlay == Overlay::Quick;
+                    || self.overlay == Overlay::Quick
+                    || self.scroll_start.is_some();
                 let timeout = if self.has_work() {
                     4
                 } else if content_mode {
