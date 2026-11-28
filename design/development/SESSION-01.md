@@ -211,7 +211,8 @@ expanded sidebar. See `design/ui/implementation/README.md`.
 ## Functional verification performed
 
 - Launch/exit, start-location handling, independent pane paths/history, name-column
-  resize, symlink type/list handling without following targets, layouts 1/2/4 (three-pane preset
+  resize, three-pane and stacked presets (exercised; four-pane captured), symlink
+  type/list handling without following targets, layouts 1/2/4 (three-pane preset
   present in state; screenshot set covers 2 and 4), divider drag, add/close tabs,
   sort by size via header/label, filter, hidden files, bookmarks, non-UTF-8 name
   escaping, error state for an unreadable directory, Quick Look image/video/text,
@@ -249,8 +250,8 @@ expanded sidebar. See `design/ui/implementation/README.md`.
    size/mtime/geometry validation as the collision mitigation.
 8. The UI-thread event loop polls the X fd at 4 ms while work is pending; idle is
    30 ms. This is not continuous rendering, but a pipe-based wakeup would be cleaner.
-9. Three-pane layout has state/tests but no dedicated screenshot; high-DPI display
-   scaling and native Wayland are unverified.
+9. High-DPI display scaling and native Wayland are unverified; only the Name column
+   width is resizable (Size/Type/Modified widths are fixed).
 10. The generated window screenshots are 1920×1048 because the WM shrank the client
    area; no larger capture was taken.
 
