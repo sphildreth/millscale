@@ -5,8 +5,9 @@
 > Custom), a searchable categorized shortcut reference, an editable Keyboard
 > Shortcuts settings screen, URI clipboard copy/cut, deterministic multi-pane
 > destination selection and layout shortcuts. Write operations remain unapproved:
-> paste, rename, copy/move to pane, trash, permanent delete and undo/redo are
-> present but disabled with an explicit reason. See
+> paste, rename, copy/move to pane, new folder, trash, permanent delete and
+> undo/redo are present but disabled with an explicit reason. External editor and
+> terminal launch are also disabled. See
 > [`development/SESSION-03.md`](development/SESSION-03.md) and
 > [`keyboard.md`](keyboard.md); Session 02 remains the previous record.
 >
@@ -19,8 +20,9 @@
 1. Import this source tree into the empty repository. Keep version 0.0.1 until the
    baseline is reproduced; commit the import separately from later changes.
 2. Run `./scripts/check.sh` on Fedora 45/x86_64 and in GitHub CI. Record exact `rustc -Vv`,
-   `cargo -V`, kernel, display session and locked dependency tree. Confirm all 11 media
-   correctness tests and workspace targets. Fix only import/build blockers.
+   `cargo -V`, kernel, display session and locked dependency tree. Confirm all media
+   correctness tests (11 at import, 22 after Session 02) and workspace targets. Fix
+   only import/build blockers.
 3. Launch `cargo run --locked --release -- --no-cache` with synthetic fixtures; verify
    independent panes, listing/thumbnail/preview navigation, telemetry, clean exit.
    Test a new private temporary cache separately. No destructive source operations.
@@ -31,7 +33,9 @@
    reported, not measurements of this imported build.
 
 Gate: build/test/launch reproducible; clean repository; baseline commit recorded;
-no feature implementation. CI is prepared but not yet executed.
+no feature implementation. M0 was reproduced on the reference host in Session 01.
+The CI workflow exists; no CI run is recorded in this repository, so the local gates
+remain the evidence of record.
 
 ## M1 — trustworthy read-only foundation (v0.1.0)
 
@@ -46,7 +50,8 @@ silently defer the ASF work again. See backlog IDs in [ROADMAP.md](ROADMAP.md).
   and startup sweep, use unique atomic writes, enforce limits. Fault tests use only
   fresh disposable dirs. Keep production browsing source read-only.
 - Audit raw syscall wrappers, FD lifecycle, bounds, errors and media parser/decode
-  assumptions. Audit `unsafe`, overflow and `panic=abort`. Add negative test fixtures.
+  assumptions. Audit `unsafe`, overflow and the panic/containment policy. Add
+  negative test fixtures.
 - Measure actual scheduler memory, bound all queues and returned buffers; introduce
   containment for unsafe/hostile decoding if needed. Prove budgets with forced failures.
 - Add and run bounded fuzz targets for MP4, ASF and decoder boundaries; record seeds,

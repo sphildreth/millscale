@@ -21,26 +21,31 @@ hidden panes and hidden tabs do no thumbnail or metadata work.
 
 ## Active pane and target
 
-One pane is active (orange border, orange tab underline). The explicit transfer
-target is shown with a small `→ target` chip. In a dual-pane layout the target
-defaults to the other pane and follows focus changes. A single-pane layout reports
-`target: <pane> (single pane)`; it is never a hidden or preview surface. Transfer
-commands remain disabled in this build, but the target state is real and saved.
+One pane is active (orange border, orange tab underline, `ACTIVE` chip). The
+explicit transfer target carries a `TARGET →` chip; other panes in a three- or
+four-pane layout expose `SET TARGET`. In a dual-pane layout the target is the other
+visible pane and follows focus changes. A single-pane layout has no second pane:
+the status bar shows `<pane> (target)` for the active pane, and transfer commands
+remain disabled. Preview overlays are never destinations. The target state is real
+and saved.
 
 ## Session restore
 
-On exit Millscale writes `$XDG_CONFIG_HOME/millscale/session`:
+On exit, while session saving is enabled, Millscale writes
+`$XDG_CONFIG_HOME/millscale/session`:
 
 - layout preset and divider ratios,
 - active and target pane,
 - each pane's tabs with path, history, history position, sort, direction, mode,
-  filter, scroll position and active tab.
+  filter, scroll position, thumbnail size and detailed-column widths,
+- each pane's active tab.
 
-On launch, if “Restore session” is enabled, the previous session is restored.
-Directories that no longer exist are skipped per tab. If nothing is restorable, a
-fresh session opens. Passing `--left`/`--right` overrides the saved session; passing
-`--no-session` ignores it for that run. Set “Start location” to Home, Last session or
-Current directory to control new windows.
+Selection is not persisted across restarts. On launch, the previous session is
+restored only when Start location is **Last session** and “Restore session” is
+enabled. Directories that no longer exist are skipped per tab; if nothing is
+restorable, a fresh session opens. Passing `--left`/`--right` overrides the saved
+session; passing `--no-session` ignores it for that run. Set “Start location” to
+Home, Last session or Current directory to control new windows.
 
 ## Named workspaces
 

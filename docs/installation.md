@@ -7,7 +7,7 @@
 | OS | Linux x86_64. x86_64 raw syscalls are currently assumed. |
 | Display | X11 session. XWayland may work but is not verified; native Wayland is a later milestone. |
 | Rust | Current stable toolchain with Cargo (2024 edition). |
-| Fonts | One system TTF sans font: DejaVu, Liberation, Noto or FreeSans. |
+| Fonts | One system TTF sans font: DejaVu, Liberation, Noto or FreeSans. Inter and Open Sans are also accepted. |
 | Disk | A writable XDG cache directory for thumbnails (optional; browsing works without it). |
 | Media | No FFmpeg, GStreamer, libjpeg/libavcodec or external thumbnailer is used at runtime. |
 
@@ -32,16 +32,32 @@ for development. Optional command-line arguments:
 
 ```text
 --left DIR --right DIR   initial directories (overrides the saved session)
---w N --h N              initial window size (the WM may adjust it)
+--w N --h N              initial window size (default 1600×1000; the WM may adjust it)
 --mode detailed|thumbs   initial view for new panes
 --sort name|size|date    initial sort
 --no-session             do not restore the last session
---cache-dir DIR          thumbnail cache directory
---cache-mb N             disk cache budget override
+--cache-dir DIR          thumbnail cache directory (default $XDG_CACHE_HOME/millscale/thumbs)
+--cache-mb N             disk cache budget override (256 MiB in the default config)
 --no-cache               disable the persistent thumbnail cache
 --clear-cache            clear a Millscale-owned cache at startup
---exit-after SECS        exit automatically (scripted runs)
+-h, --help               print the complete user-facing option list
+```
+
+Advanced and scripted-run options (not needed for normal browsing):
+
+```text
+--overlay NAME           open palette|settings|quick|viewer|props|help|diagnostics
+--settings-cat N         open Settings on category N (capture harness)
+--exit-after SECS        exit automatically
 --dump FILE              write telemetry JSON on exit
+--copy-path              copy the selected path once after listing
+--scroll-bench SECS      scripted continuous-scroll benchmark
+--rescan-every MS        rescan the active pane periodically
+--endurance SECS         scripted navigation/scroll/settings soak
+--endurance-dirs LIST    colon-separated directories for the soak
+--content-workers N      decoder worker pool override for this run (default: workers setting)
+--content-queue N        content scheduler queue capacity (default 256)
+--content-mem-mb N       content scheduler memory permit estimate (default 320 MiB)
 ```
 
 ## Desktop entry (optional)
@@ -62,8 +78,10 @@ Categories=System;FileManager;
 ```
 
 Do not copy the repository into a system directory or install a package until the
-maintainer accepts a release. The application performs no network access and does
-not check for updates.
+maintainer accepts a release. The binary also sets the X11 `_NET_WM_ICON`
+property from the embedded orange app mark, so window managers and taskbars show
+the correct icon even when launched from a terminal. The application performs no
+network access and does not check for updates.
 
 ## Verify the build
 
@@ -80,7 +98,8 @@ FFmpeg.
 Development builds leave only:
 
 - the binary/target directory (delete `target/`),
-- `$XDG_CONFIG_HOME/millscale/` (settings and session),
+- `$XDG_CONFIG_HOME/millscale/` (settings, session and optional
+  `keyboard-shortcuts` export),
 - `$XDG_CACHE_HOME/millscale/thumbs/` (thumbnails, marked as Millscale-owned).
 
 Deleting those directories is safe while Millscale is not running. Never point

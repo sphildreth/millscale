@@ -1,12 +1,14 @@
-# Implementation screenshots — Session 01
+# Implementation screenshots — index
 
-> Session 02 captures, reflecting the refined tokens and controls, are in
-> [`session-02/`](session-02/README.md). The Session 01 images below are retained as
-> historical evidence and are not the current visual baseline.
->
-> The root README uses the current capture set in [`readme/`](readme/README.md).
+| Capture set | Contents |
+|---|---|
+| [`readme/`](readme/README.md) | Current landing-page stills and animated tour, used by the root README |
+| [`session-03/`](session-03/README.md) | Keyboard reference, profile selector, shortcut capture/conflict and active/target pane evidence |
+| [`session-02/`](session-02/README.md) | Visual refinement, per-pane controls, settings, properties, diagnostics and format coverage |
+| Root `*.png` files below | Session 01 foundation captures, retained as historical evidence |
 
-These are real captures of the current build on the reference X11 host, not
+The root README uses the current capture set in [`readme/`](readme/README.md).
+These are real captures of the Session 01 build on the reference X11 host, not
 mockups. They use only synthetic fixtures generated locally:
 `/tmp/ms-showcase` (project files copied from this public repository, generated
 gradient images, FFmpeg-generated test-pattern clips) and `/tmp/ms-perf/mixed3000`

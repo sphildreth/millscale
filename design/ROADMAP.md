@@ -59,7 +59,7 @@ maintainer review of the evidence in `design/development/SESSION-01.md`.
 
 | Item | Status | Evidence / remaining work |
 |---|---|---|
-| M0 — baseline | passed (review pending) | Locked workspace builds/tests/launches on the reference host; see Session 01 |
+| M0 — baseline | passed locally (review pending) | Locked workspace builds/tests/launches on the reference host; no CI run is recorded, see Session 01 |
 | MS-010 — cache trust boundary | passed | Ownership marker, foreign/symlink refusal, scoped clear, unique atomic writes, header-first bounded reads; 8 unit tests |
 | MS-011 — unsafe/ABI/parser audit | partial | `unsafe` sites reviewed and documented in Session 01; one non-UTF-8 font-walk abort fixed; no external independent audit yet |
 | MS-012 — global budgets / containment | partial | One global content scheduler, bounded queues/memory estimates/objects/packets, panic containment; no OS-enforced worker isolation or hang timeout yet; estimates are not hard allocation limits |
@@ -119,7 +119,7 @@ M3 approval. Evidence is in `development/SESSION-03.md`, `keyboard.md` and ADR 0
 | MS-103 — UX/visual design | passed (design review pending) | Searchable keyboard reference, Keyboard Shortcuts settings, profile selector, function-key strip that follows the active profile |
 | MS-106 — rebinding | passed for shortcuts; named workspaces still open | Three immutable profiles + Custom overrides, conflict UI, import/export, versioned config, tests |
 | MS-107 — clipboard actions | partial | File URI copy/cut with `text/uri-list`, GNOME and KDE markers; paste remains M3; desktop interoperability not automated |
-| MS-201 — safe file operations | blocked (M3 approval required) | Commands and confirmation surfaces exist but perform no filesystem change; undo/redo reports no eligible operation |
+| MS-201 — safe file operations | blocked (M3 approval required) | Commands and disabled reasons exist but no confirmation surface or filesystem change is implemented; undo/redo reports no eligible operation |
 | MS-202 — desktop integration | blocked (M3 approval required) | Clipboard write path complete; paste/drag-drop/associations remain |
 | MS-108 — aggregate memory ceiling | open | Unchanged |
 | MS-011/MS-013/MS-022/MS-031/MS-032/MS-040/MS-101/MS-102 — media/safety items | unchanged | See Session 02 |

@@ -6,8 +6,9 @@ The development machine was reported as Ryzen 9 3900X, NVMe, Btrfs zstd:1,
 X11/Cinnamon. Historical raw/summary evidence is archived under history/poc.
 The latest media phase used 97 files (96 MP4/H.264 and one unsupported AVI),
 not the full real mixed-format library. The 3,000-entry stress test used duplicate
-symlinks, not 3,000 distinct long videos. Older reports differ in workload/window
-size/cache conditions; retain those differences instead of blending runs.
+entries (hardlinks), not 3,000 distinct long videos. Older reports differ in
+workload/window size/cache conditions; retain those differences instead of blending
+runs.
 
 | Metric | Reported result |
 |---|---|

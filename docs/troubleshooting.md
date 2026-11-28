@@ -5,8 +5,9 @@
 - Run from a terminal and read stderr.
 - Ensure `DISPLAY` points at a reachable X11 server (`xdpyinfo` should succeed).
   Native Wayland is not supported in this build; an XWayland session may work.
-- Ensure a TTF font exists under `/usr/share/fonts`, `~/.fonts` or
-  `~/.local/share/fonts`. DejaVu, Liberation, Noto and FreeSans are recognised.
+- Ensure a TTF font exists under `/usr/share/fonts`, `/usr/local/share/fonts`,
+  `$XDG_DATA_HOME/fonts`, `~/.local/share/fonts` or `~/.fonts`. DejaVu, Liberation,
+  Noto and FreeSans are recognised first; Inter and Open Sans are also accepted.
 - If the window opens off-screen, use your window manager to move it; Millscale
   requests a 900×600 minimum and restores the previous session layout.
 
@@ -17,6 +18,13 @@
   (“Cannot open this location”). Permission errors are not empty directories.
 - Very large directories enumerate first and paint the visible rows; wait for the
   pane footer to report the item count.
+
+## Text or controls are too small on a HiDPI display
+
+The X11 renderer assumes 100% logical scale and does not implement automatic
+HiDPI or fractional scaling. Use **Settings → Appearance → Text size**
+(small/normal/large) or the display server's own 1×/2× mode. Native HiDPI and
+Wayland scaling are later milestones.
 
 ## Thumbnails are missing
 
@@ -43,18 +51,22 @@
 
 ## “File operations are disabled until the M3 safety milestone”
 
-This is intentional. Rename, copy, move, mkdir, trash, edit and terminal commands are
-reserved but disabled in this build. No source file is modified. Do not work around
-this with a modified build unless you have reviewed and approved the M3 safety model.
+This is intentional. Rename, copy, move, mkdir, trash, permanent delete, paste and
+undo/redo are reserved but disabled in this build. No source file is modified.
+External editor (`F4`) and terminal (`F9`) launch are also disabled, with their own
+reasons: they are not M3 file operations. Do not work around this with a modified
+build unless you have reviewed and approved the M3 safety model.
 
 ## Settings or session did not persist
 
 - Confirm `$XDG_CONFIG_HOME/millscale/` is writable. The status bar reports a save
   failure.
+- Confirm `MILLSCALE_NO_CONFIG` is not set; it deliberately disables configuration
+  and session writes for isolated runs.
 - Settings are written atomically; a full disk leaves the previous file intact.
 - If the session references directories that were removed, those tabs are skipped.
-- `restore_session = false` disables restoration; `--no-session` overrides it for a
-  single run.
+- Session restore requires `restore_session = true` **and** Start location = Last
+  session. `--no-session` overrides both for a single run.
 
 ## Cache warnings
 

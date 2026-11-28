@@ -5,8 +5,8 @@ filesystem and has no network configuration.
 
 | Path | Content |
 |---|---|
-| `$XDG_CONFIG_HOME/millscale/config` (or `~/.config/millscale/config`) | Validated settings and bookmarks |
-| `$XDG_CONFIG_HOME/millscale/session` | Last layout, divider ratios, active/target pane, tabs and history |
+| `$XDG_CONFIG_HOME/millscale/config` (or `~/.config/millscale/config`) | Validated settings, bookmarks and keyboard profile/overrides |
+| `$XDG_CONFIG_HOME/millscale/session` | Last layout, divider ratios, active/target pane, tabs, history, per-tab thumbnail size and detailed-column widths |
 | `$XDG_CONFIG_HOME/millscale/keyboard-shortcuts` | Optional versioned shortcut export/import document |
 | `$XDG_CACHE_HOME/millscale/thumbs/` (or `~/.cache/millscale/thumbs/`) | Application-owned thumbnail cache |
 | `/tmp` | Nothing by default; only scripted runs with `--cache-dir` or `--dump` |
@@ -42,11 +42,15 @@ meta_workers = 4
 cache_mb = 256
 diagnostics = false
 bookmark = /home/user/Pictures
-keyboard_profile = millscale
+keyboard_profile = custom
 keyboard_base = millscale
 keyboard_override.file.rename = Ctrl+Shift+R
 keyboard_override.tools.diagnostics =
 ```
+
+Overrides are applied only while `keyboard_profile = custom`. A built-in profile
+ignores `keyboard_override.*` lines; changing a shortcut in the application
+switches to Custom automatically and keeps the selected built-in as its base.
 
 Accepted values: `start_location` is `home`, `last-session` or `current`;
 `sidebar` is `expanded`, `rail` or `hidden`; `density` is `compact`, `normal`
@@ -73,10 +77,12 @@ directory opens the directory the application was launched from.
 
 Hidden files, sidebar mode, F-key strip, density, text size, thumbnail size,
 image/video thumbnail toggles (already-decoded images of a disabled class are
-hidden), frame position, prefetch rows, diagnostics, bookmarks, keyboard profile,
-shortcut overrides and the session layout apply to the running window. Decoder/metadata worker counts
-and the disk cache budget require a restart because their pools are created at
-startup; the Settings page says so.
+hidden), frame position, prefetch rows, diagnostics, bookmarks, keyboard profile
+and shortcut overrides apply to the running window. The default layout applies to
+new sessions; it does not rearrange the current window. Decoder/metadata worker
+counts and the disk cache budget require a restart because their pools are created
+at startup; the Settings page says so. The `--content-workers`, `--content-queue`
+and `--content-mem-mb` switches override the scheduler for one run.
 
 ## Environment variables
 
@@ -86,14 +92,15 @@ startup; the Settings page says so.
 | `XDG_CACHE_HOME` | Base for the thumbnail cache |
 | `MILLSCALE_NO_CONFIG=1` | Ignore the config and saved session, and do not write them (isolated runs) |
 | `MILLSCALE_DECODER_BIN` | Override the decoder-worker executable (tests/diagnostics only) |
-| `MILLSCALE_WORKER_AS_MB` | Per-worker address-space limit in MiB (default 512; children only) |
+| `MILLSCALE_WORKER_AS_MB` | Internal worker-side address-space limit in MiB; the parent supplies it to each child (default 512) |
 
 `MILLSCALE_NO_CONFIG` is intended for reproducible screenshots/tests.
 
 ## Thumbnail cache
 
-- Key: source path hash, source size/mtime, requested width/height and video frame
-  position, with the decoder/cache version in the header.
+- Key: source path hash, source size/mtime, source device/inode identity (when
+  available), requested width/height and video frame position, with the
+  decoder/cache version in the header.
 - Validation: magic, version, header CRC over every header field (including codec,
   kind, duration and source dimensions), payload length, stored dimensions, payload
   CRC and source identity.
@@ -121,9 +128,10 @@ Each decode runs in a Millscale-owned child process with kernel limits: 512 MiB
 address space, 30/35 s CPU, no file writes, no core dumps and a 32-fd ceiling. The
 parent enforces a 20 s wall-clock deadline, kills and reaps a hung or crashed worker,
 and starts a fresh one for the next request. `workers` is the maximum number of
-concurrent decoder processes; the content scheduler also refuses work beyond its
-queue and memory permits. Diagnostics reports application RSS and aggregate
-application + worker RSS separately.
+concurrent decoder processes; the `--content-workers` switch overrides it for one
+run. The content scheduler also refuses work beyond its queue and memory permits.
+Diagnostics reports application RSS and aggregate application + worker RSS
+separately.
 
 ## Clipboard
 

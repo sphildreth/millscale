@@ -1,8 +1,9 @@
 # Getting started
 
 Millscale opens with two independent panes. The left pane is active (orange border)
-and the right pane is the default transfer target (small `→ target` chip). The
-target concept is visible now but transfer commands remain disabled until M3.
+and the right pane is the default transfer target (a small `TARGET →` chip in its
+tab strip; the status bar repeats the destination). The target concept is visible
+now but transfer commands remain disabled until M3.
 
 ## First window
 
@@ -13,8 +14,8 @@ target concept is visible now but transfer commands remain disabled until M3.
 | Pane tab strip | Independent tabs per pane; `+` creates a tab; `×` closes one |
 | Pane breadcrumb | Click a segment to navigate; click the current segment or empty tail for path entry |
 | Pane footer | Item count, filter state, selected count/size, current thumbnail size |
-| Status bar | Selection details, messages, target pane, diagnostics toggle |
-| F-key strip | Clickable equivalents of F1–F10 with disabled reasons |
+| Status bar | Focused item or message, target pane, diagnostics toggle |
+| F-key strip | Clickable profile slots (eight on narrow windows, ten when width allows); disabled commands report a reason on click |
 
 ## Navigate
 
@@ -44,8 +45,9 @@ target concept is visible now but transfer commands remain disabled until M3.
 - Quick Look shows a large still, name, path, size, type, dimensions, modified time,
   and for video the duration and codec when reported.
 - Text files show at most 64 KiB from the head; binary files are refused.
-- `Open externally` is an explicit button or context-menu command. It uses the
-  desktop default application and is never used to generate previews.
+- `Open externally` is an explicit button in Quick Look and an `Open externally`
+  command in the command palette. It uses the desktop default application and is
+  never used to generate previews.
 - There is no playback, audio decode, timeline scrubber or transcoding.
 
 ## Tabs and panes
@@ -59,22 +61,24 @@ target concept is visible now but transfer commands remain disabled until M3.
 
 ## Command palette
 
-`Ctrl+K` lists every command with its description, shortcut, availability and
-reason when disabled. Type to filter, use `↑`/`↓`, `Enter` to run, `Escape` to
-close. The same commands are available from the F-key strip, the menu and the
-right-click context menu.
+`Ctrl+K` lists the palette commands with their descriptions, shortcuts,
+availability and reason when disabled. Type to filter, use `↑`/`↓`, `Enter` to
+run, `Escape` to close. Many commands are also reachable from the F-key strip,
+the menu and the right-click context menu where a surface lists them.
 
 ## Settings and session
 
 `Ctrl+,` opens Settings. Changes are validated and saved automatically to
 `$XDG_CONFIG_HOME/millscale/config`. The layout, divider ratios and every open tab
-are saved on exit and restored on the next launch (disable “Restore session” to
-stop this). See [workspaces.md](workspaces.md) and [configuration.md](configuration.md).
+are saved on exit and restored on the next launch when Start location is **Last
+session** and “Restore session” is enabled. See [workspaces.md](workspaces.md) and
+[configuration.md](configuration.md).
 
 ## Safety
 
 - Browsing is read-only. No source file is modified.
-- Rename, Edit, Copy, Move, New folder, Trash and Terminal are disabled and say why.
+- Rename, Edit, Copy, Move, New folder, Trash, Terminal, permanent delete, paste and
+  undo/redo are disabled and say why.
 - The thumbnail cache is application-owned; a foreign or unwritable cache directory
   is never cleared and browsing continues without it.
 - Malformed media returns a bounded error. Every decode runs in an isolated worker

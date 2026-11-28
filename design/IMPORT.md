@@ -23,7 +23,7 @@ was not included in the ZIP. No remote repository was created and no tag was mad
 - No generated thumbnail caches, build output or personal media were copied. Historical
   benchmarks retained only as text/JSON. See SHA256 source manifest for import traceability.
 
-## Known source findings to address before daily-driver use
+## Known source findings at import
 
 1. `DiskCache::clear()` recursively removes child directories in the selected cache
    path; `sweep()` traverses shard directories and may delete files. Path ownership,
@@ -44,6 +44,35 @@ was not included in the ZIP. No remote repository was created and no tag was mad
    verification. The copy primitives have not been certified for destructive use.
 6. Historical comparison scripts were not appropriate for everyday sessions; the
    legacy tools remain guarded. Use synthetic fixtures only for fault tests.
+
+### Current disposition (Sessions 01–03)
+
+This is not a current defect list. The evidence and exact measurements are in
+[`development/SESSION-01.md`](development/SESSION-01.md),
+[`development/SESSION-02.md`](development/SESSION-02.md) and
+[`development/SESSION-03.md`](development/SESSION-03.md).
+
+1. **Resolved by MS-010.** Ownership marker, symlink/foreign-directory refusal,
+   scoped clearing, unique atomic writes, header-first bounded reads, header CRC
+   coverage, frame-position cache keys and device/inode identity are implemented and
+   tested. The 64-bit path-hash collision remains mitigated, not adversarial.
+2. **Partially resolved by MS-030.** Pane state now uses stable `PaneId`/`TabId`
+   vectors and supports one to four panes. A two-element telemetry array remains.
+3. **Resolved for the supported paths.** ASF random access is bounded and indexed
+   where the file provides a Simple Index. MKV, AVI, HEVC and AVI/MJPEG were added;
+   WMV1 is explicitly refused; WMV3/VC-1 decoders are routed but untested; fragmented
+   MP4 remains explicitly unsupported.
+4. **Partially resolved by ADR 0006.** Decodes run in isolated worker processes with
+   kernel limits, deadlines and crash/hang recovery, and the release profile uses
+   `panic=unwind`. The machine-wide aggregate memory ceiling (MS-108) remains open;
+   scheduler memory permits are still estimates.
+5. **Partially addressed.** Raw syscalls remain x86_64-specific and startup font,
+   mount and cache work still needs the full UI-thread audit recorded as MS-032.
+   Raw-byte identity and filter/selection tests exist, but unknown metadata and
+   global size/date sorting still lack end-to-end evidence. Destructive copy
+   primitives remain uncertified and unavailable.
+6. **Resolved.** Legacy scripts are moved and guarded; they are not part of the
+   application or CI gate.
 
 ## Verification performed during preparation
 

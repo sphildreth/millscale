@@ -15,7 +15,7 @@ decoder path and tests exist.
 | BMP | `.bmp` | Bounded |
 | TIFF | `.tif`, `.tiff` | Bounded |
 
-No external image library, codec helper or thumbnailer executable is used. Images
+No native image library, codec helper or thumbnailer executable is used. Images
 larger than 64 megapixels or allocations above the decoder budget are rejected with
 a visible reason. EXIF orientation is applied before display.
 
@@ -32,7 +32,7 @@ a visible reason. EXIF orientation is applied before display.
 | AVI + MJPEG | Supported: each packet is a complete JPEG, decoded directly and resized |
 | ASF/WMV2 | Supported: Simple Index random access; bounded unindexed fallback; keyframe only |
 | ASF/WMV1 | Explicitly unsupported. It is **not** routed through the WMV2 decoder (that produced partially reconstructed, corrupt pictures); the reason is shown in the pane |
-| ASF/WMV3, VC-1 | Decoder paths are present in the vendored crate, but no legal fixture is available in this session; not claimed as tested |
+| ASF/WMV3, VC-1 | The vendored decoder crate exposes these decoders and the ASF path routes their FourCCs, but no legal fixture is available in this session; not claimed as tested |
 | Fragmented MP4 | Not supported (explicit error) |
 | MOV, WebM (VP8/VP9/AV1), MPEG-TS | Not supported |
 
@@ -71,8 +71,8 @@ ASF random access:
   the end of a large file is found without reading the data section.
 - Indexed extraction seeks directly to the keyframe packet; unindexed extraction
   estimates the packet, backs off a bounded window and scans forward.
-- Hard limits: 4096 packets, 192 keyframes, 96 MiB scanned, 32 MiB per media object,
-  16 MiB packet size, 1 MiB extradata.
+- Hard limits: 4096 packets, 192 keyframes, 96 MiB scanned, 8 MiB per media object
+  (16 MiB packet size, 1 MiB extradata in the vendored parser).
 - Malformed or oversized indexes are rejected; decode errors are bounded and
   contained. A 10-minute synthetic WMV2 file extracts at 75% in ~6.7 ms reading
   52 packets (indexed) or 64 packets (index stripped), matching FFmpeg's YUV planes.
@@ -93,8 +93,9 @@ directory size or full-file scan is performed automatically.
 ## Cache variants
 
 Thumbnails are cached per source identity, requested size **and** video frame
-position. The header records source size, modification time, path hash, kind,
-duration, source dimensions, codec text, payload length and CRCs. A cache version
+position. The header records source size, modification time, path hash,
+device/inode identity, kind, duration, source dimensions, codec text, payload
+length and CRCs. A cache version
 bump (decoder behaviour change) makes old entries miss and self-heal. Changing
 thumbnail size or frame position creates a separate cache entry; old entries age out
 under the budget. Deleting the cache is always safe; a new instance recreates it.

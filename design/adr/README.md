@@ -16,5 +16,5 @@ rewrite decisions when evidence changes.
 | [0007](0007-command-registry-and-keyboard-profiles.md) | One command registry and profile-driven keyboard resolution |
 
 Open decisions: precise minimum supported Rust/kernel versions; dependency provenance
-and packaging; process-isolation implementation; final UI/branding; Wayland backend;
-future standalone media release. No speculative framework or dependency selection.
+and packaging; final UI/branding review; Wayland backend; future standalone media
+release. No speculative framework or dependency selection.

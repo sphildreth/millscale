@@ -41,7 +41,9 @@ pub struct Args {
     pub cache_mb: Option<usize>,
     pub no_cache: bool,
     pub clear_cache: bool,
-    pub content_workers: usize,
+    /// `None` uses the persisted `workers` setting; an explicit CLI value
+    /// overrides it for this run.
+    pub content_workers: Option<usize>,
     pub content_queue: usize,
     pub content_mem_mb: usize,
     pub mode: Mode,
@@ -73,7 +75,7 @@ impl Default for Args {
             cache_mb: None,
             no_cache: false,
             clear_cache: false,
-            content_workers: 3,
+            content_workers: None,
             content_queue: 256,
             content_mem_mb: 320,
             mode: Mode::Detailed,
@@ -106,11 +108,7 @@ pub fn parse_args() -> Args {
             "--cache-mb" => a.cache_mb = val().and_then(|v| v.parse().ok()),
             "--no-cache" => a.no_cache = true,
             "--clear-cache" => a.clear_cache = true,
-            "--content-workers" => {
-                a.content_workers = val()
-                    .and_then(|v| v.parse().ok())
-                    .unwrap_or(a.content_workers)
-            }
+            "--content-workers" => a.content_workers = val().and_then(|v| v.parse().ok()),
             "--content-queue" => {
                 a.content_queue = val()
                     .and_then(|v| v.parse().ok())
@@ -174,12 +172,18 @@ usage: millscale [options]
   --cache-dir DIR          thumbnail cache directory (default $XDG_CACHE_HOME/millscale/thumbs)
   --cache-mb N             disk cache budget override
   --no-cache               run without the persistent thumbnail cache
-  --clear-cache            wipe a Millscale-owned cache directory at startup
+  --clear-cache            clear a Millscale-owned cache directory at startup
   --exit-after SECS        exit automatically (scripted runs)
   --overlay NAME           open palette|settings|quick|viewer|props|help|diagnostics
+  --settings-cat N         open Settings on category N (capture harness)
   --copy-path              copy the selected path once after listing (test harness)
+  --scroll-bench SECS      scripted continuous-scroll benchmark
+  --rescan-every MS        rescan the active pane periodically (benchmark harness)
   --endurance SECS         scripted navigation/scroll/settings soak (test harness)
   --endurance-dirs LIST    colon-separated directories for the soak
+  --content-workers N      decoder worker pool override for this run
+  --content-queue N        content scheduler queue capacity
+  --content-mem-mb N       content scheduler memory permit estimate (MiB)
   --dump FILE              write telemetry JSON on exit
   -h, --help               this text
 
@@ -512,7 +516,9 @@ impl App {
         };
         let (content, content_rx) = Engine::new(
             Limits {
-                workers: args.content_workers.max(1),
+                // The persisted setting is the normal source; the CLI exists
+                // for scripted runs and overrides it for this process.
+                workers: content_worker_count(&args, &cfg),
                 queue_max: args.content_queue.max(8),
                 mem_max: (args.content_mem_mb as u64) << 20,
                 ..Default::default()
@@ -5841,6 +5847,31 @@ impl App {
 
 fn app_show_metrics(cfg: &Config) -> bool {
     cfg.diagnostics
+}
+
+/// Resolve the content worker pool: the persisted setting is the normal source,
+/// and an explicit `--content-workers` value overrides it for scripted runs.
+fn content_worker_count(args: &Args, cfg: &Config) -> usize {
+    args.content_workers.unwrap_or(cfg.workers as usize).max(1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn content_worker_count_uses_setting_unless_cli_overrides() {
+        let cfg = Config {
+            workers: 7,
+            ..Config::default()
+        };
+        let mut args = Args::default();
+        assert_eq!(content_worker_count(&args, &cfg), 7);
+        args.content_workers = Some(2);
+        assert_eq!(content_worker_count(&args, &cfg), 2);
+        args.content_workers = Some(0);
+        assert_eq!(content_worker_count(&args, &cfg), 1);
+    }
 }
 
 // ---------------------------------------------------------------- helpers

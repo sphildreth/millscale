@@ -9,10 +9,11 @@ Open **Settings → Keyboard Shortcuts** (`Ctrl+,`) to choose a profile, search
 commands and assign or remove shortcuts.
 
 On this build, file-changing commands (`F2`, `F5`, `F6`, `F7`, `F8`,
-`Shift+Delete`, `Ctrl+V`, undo/redo) are present, discoverable and honestly
-disabled until the M3 safety milestone. Their shortcuts are reserved, not
-silently ignored. Browsing, previews, selection, clipboard copy/cut, panes,
-tabs and layouts are fully enabled.
+`Ctrl+Shift+N`, `Shift+Delete`, `Ctrl+V`, undo/redo) are present, discoverable
+and honestly disabled until the M3 safety milestone. Their shortcuts are
+reserved, not silently ignored. Browsing, previews, selection, clipboard
+copy/cut, panes, tabs and layouts are fully enabled. External editor (`F4`) and
+terminal (`F9`) launch are also disabled with their own reasons.
 
 ## Profiles
 
@@ -101,7 +102,7 @@ file contents. `Ctrl+Shift+C` copies newline-separated absolute paths as text.
 
 `F5` and `F6` are pane-to-pane operations and do not touch the clipboard.
 Clipboard shortcuts respect focus: in a path or filter field, `Ctrl+C`, `Ctrl+X`,
-`Ctrl+V`, `Ctrl+A` and `Ctrl+Z` operate on the text, not on files.
+`Ctrl+V` and `Ctrl+A` operate on the field text, not on files.
 
 ### Selection
 
@@ -122,11 +123,12 @@ Selection never changes the destination pane.
 |---|---|
 | `Space` | Quick Look |
 | `F3` | Native viewer |
-| `F4` | Edit with the configured editor |
+| `F4` | Edit (external editor launch not enabled in this build) |
 | `Alt+Enter` / `Ctrl+I` | Properties |
 
 `Space` opens Quick Look only when the file listing has focus; in a text field it
-inserts a space. `Escape` closes Quick Look first.
+inserts a space. `Escape` closes Quick Look first. While Quick Look is open,
+`←`/`→` step through the listing and `Enter` opens the current file externally.
 
 ### View and sorting
 
@@ -222,9 +224,9 @@ Starts from Millscale and removes the commander `F5` conflict:
 | `Alt+Enter` | Properties |
 | `Ctrl+T` / `Ctrl+W` | New tab / close tab |
 
-Copy to pane and move to pane remain available from the menu, context menu,
-command palette and Settings; they simply have no default shortcut in this
-profile.
+Copy to pane remains available from the context menu and command palette, and can
+be assigned in Settings; it has no default shortcut in this profile. Move to pane
+keeps `F6`.
 
 ## Multi-pane interaction
 
@@ -263,7 +265,8 @@ In **Settings → Keyboard Shortcuts**:
   File operations → … → Application → All.
 - Select a command and press `Enter` to replace the selected shortcut slot.
 - Press `A` to add another shortcut; `D` removes the selected shortcut.
-- `R` resets the selected command to its profile defaults.
+- `R` resets the selected command to its profile defaults; `Shift+R` twice resets
+  all commands (or use the **Reset all** button).
 - `P` cycles profiles.
 - `X` exports and `I` imports the shortcut document.
 - `Escape` cancels capture. A captured shortcut never executes while it is being
@@ -339,8 +342,9 @@ conflict with thumbnail zoom.
 Path, filter, palette, help-search and keyboard-search fields support printable
 characters, `Backspace`, `Delete`, `←`, `→`, `Home`, `End`, `Enter` and `Escape`,
 plus `Ctrl+A` select-all, `Ctrl+C` copy, `Ctrl+X` cut and `Ctrl+V` paste for the
-field text. A path field starts with its contents selected, so typing replaces the
-path. `Tab` is reserved and never inserts whitespace.
+field text. Text paste uses Millscale's own text clipboard; external text
+selections are not read. A path field starts with its contents selected, so typing
+replaces the path. `Tab` is reserved and never inserts whitespace.
 
 ## Accessibility
 

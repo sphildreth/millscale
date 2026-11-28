@@ -121,7 +121,11 @@ $ ./target/release/millscale --no-session --no-cache \
 ```
 
 The earlier `--release` builds in this session also completed successfully; the
-final gate ran after all code and documentation changes.
+final gate ran after all code and documentation changes. The later window-icon
+commit (`2818141`) added two `brand` tests. A later documentation audit found that
+the persisted `workers` setting was not wired to the engine; that was fixed and
+covered by one regression test. The current workspace total is 85 passing tests
+(16 content, 38 GUI, 9 worker-isolation, 22 media correctness).
 
 ## 6. Automated coverage added
 

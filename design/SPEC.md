@@ -70,11 +70,12 @@ or publish crates during foundation work.
 - One global queue, worker pool, cache budget and resident memory policy. Budget
   reservations are not hard memory limits. Count decoded pixels, parser tables,
   scratch memory, queued/in-flight/returned results, render buffers and cache overhead.
-- Decode untrusted media within actual byte/frame/dimension/time limits. Evaluate a
-  same-binary Rust worker with process isolation for uninterruptible/abort-prone
-  code; no separately installed tools. Enforce hard limits and safe worker recovery
-  before claiming hostile-input safety. `panic=abort` currently makes a decoder panic
-  fatal to the process; catch_unwind is not a solution under that profile.
+- Decode untrusted media within actual byte/frame/dimension/time limits. Image and
+  video decodes run in a same-binary Rust worker process with kernel limits, a
+  wall-clock deadline, bounded IPC and kill/reap/restart recovery; no separately
+  installed tools. The release profile uses `panic=unwind`; process isolation, not
+  `catch_unwind`, is the containment boundary. Enforce hard limits and safe worker
+  recovery before claiming hostile-input safety.
 - Missing/unsupported/corrupt/budget-limited/cancelled/transient are distinct states.
   Retry transient failures with bounded backoff. Never retry indefinitely at idle.
 

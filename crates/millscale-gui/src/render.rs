@@ -2278,7 +2278,7 @@ fn draw_settings(app: &App, p: &mut Pen) {
                 false,
                 card.x + 16,
                 card.y + 48,
-                "Images: JPEG, PNG, WebP, GIF, BMP, TIFF. Video: MP4/H.264, ASF/WMV2.",
+                "Images: JPEG, PNG, WebP, GIF, BMP, TIFF. Video: MP4, MKV, AVI, ASF/WMV2.",
                 card.w - 32,
                 th::TEXT,
             );

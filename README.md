@@ -46,8 +46,8 @@ thumbnailer is used at runtime.
 This is a **read-only alpha**. Browsing, previews, thumbnails, selection, panes,
 tabs, URI clipboard copy/cut and the keyboard/customization system are enabled.
 Rename, copy/move to pane, new folder, trash, permanent delete, paste and undo/redo
-are deliberately disabled and say why. M3 (safe file operations) requires explicit
-maintainer approval.
+are deliberately disabled and say why. External editor and terminal launch are also
+disabled. M3 (safe file operations) requires explicit maintainer approval.
 
 ## Features
 
@@ -60,8 +60,9 @@ maintainer approval.
 - **Preview without launching.** Quick Look (`Space`), native viewer (`F3`),
   bounded text previews and a read-only Properties dialog (`Ctrl+I`).
 - **One command system.** Keyboard, F-key strip, menus, context menu and command
-  palette (`Ctrl+K`) share one registry, with Millscale, Classic Commander and
-  Linux Desktop profiles, editable bindings, conflict resolution and import/export.
+  palette (`Ctrl+K`) share one registry, with Millscale, Classic Commander, Linux
+  Desktop and Custom profiles, editable bindings, conflict resolution and
+  import/export.
 - **Clipboard and destinations.** Native X11 file clipboard copy/cut
   (`text/uri-list`, GNOME and KDE markers), text path copy, explicit
   `ACTIVE` / `TARGET →` / `SET TARGET` pane semantics, reading-order pane traversal,
@@ -75,8 +76,9 @@ maintainer approval.
 ## Quick start
 
 Requirements: Linux x86_64, an X11 session (XWayland may work but is not verified),
-a current stable Rust toolchain, and a system TTF font (DejaVu, Liberation, Noto or
-FreeSans). No FFmpeg is needed at runtime.
+a current stable Rust toolchain, and a system TTF sans font (DejaVu, Liberation,
+Noto or FreeSans; Inter and Open Sans are also accepted). No FFmpeg is needed at
+runtime.
 
 ```bash
 git clone https://github.com/sphildreth/millscale.git
@@ -85,7 +87,8 @@ cargo run --release
 ```
 
 The first launch opens the current directory on the left and `$HOME` on the right.
-Later launches restore the previous session unless disabled in Settings.
+Later launches restore the previous session when Start location is **Last session**
+and **Restore session** is enabled (both defaults).
 
 Useful first commands:
 
@@ -94,15 +97,17 @@ cargo run --release -- --left ~/Pictures --right ~/Videos --mode thumbs
 cargo run --release -- --left /path/to/media --no-session
 ```
 
-`--help` lists every option. `--no-cache` disables the persistent thumbnail cache;
+`--help` lists every user-facing option. `--no-cache` disables the persistent thumbnail cache;
 the cache is a Millscale-owned XDG directory and is safe to leave enabled. There
 are no published packages or releases yet; build from source.
 
 ## Status and limits
 
 - Read-only by design: write commands are visible, reserved and disabled with a
-  reason until M3. The application never modifies browsed files.
-- X11 only in this build; native Wayland is a later milestone. Windows and macOS
+  reason until M3. The application never modifies browsed files. External editor
+  and terminal launch also report that they are unavailable in this build.
+- X11 only in this build; native Wayland is a later milestone. HiDPI/fractional
+  scaling is not implemented (use the manual text-size setting). Windows and macOS
   are not supported.
 - Supported media: JPEG, PNG, WebP, GIF, BMP and TIFF images; MP4/H.264,
   MP4/HEVC, MKV/H.264, MKV/HEVC, AVI/H.264, AVI/MPEG-4, AVI/MJPEG and ASF/WMV2

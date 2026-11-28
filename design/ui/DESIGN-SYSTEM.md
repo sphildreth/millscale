@@ -1,8 +1,10 @@
 # Millscale design system
 
-Status: refined in Session 02 for the read-only alpha. Derived from the
-approved design references. When this document and a mockup disagree, the
-reconciliation notes at the end explain which one the implementation follows.
+Status: refined through Session 03 for the read-only alpha: Session 02 established
+the visual system and Session 03 added the keyboard, profile and command surfaces.
+Derived from the approved design references. When this document and a mockup
+disagree, the reconciliation notes at the end explain which one the implementation
+follows.
 
 ## Design references
 
@@ -21,13 +23,15 @@ modes.
 | `Millscale Command Palette Interface-2.png` | Palette, menus, status strip |
 | `Millscale Quick Preview in Graphite Orange-4.png` | Preview metadata panel, sidebar |
 | `Millscale Workspace Layout Manager-5.png` | One-to-four pane layouts |
+| `Millscale Transfer Queue Dashboard-6.png` | Transfer progress and queue reference (future M3) |
 | `Millscale Adaptive Commander UI Showcase-1.png` | Early showcase; M-monogram era, layout only |
 | `Millscale Dark UI Design Suite-1.png` | Early suite; M-monogram era, layout only |
 
-Implemented-window captures are under
-`design/ui/implementation/session-02/` with a README describing the synthetic
-fixtures and the remaining visual deviations. Session 01 captures are retained as
-historical evidence.
+Current README captures are under `design/ui/implementation/readme/`; Session 03
+keyboard evidence is under `design/ui/implementation/session-03/`; and the Session
+02 visual-refinement set remains under `design/ui/implementation/session-02/`.
+Each directory has a README describing its synthetic fixtures and remaining visual
+deviations. Session 01 captures are retained as historical evidence.
 
 The approved product mark is the silver/white outlined fast-folder with three
 forward-moving burnt-orange stripes (`assets/icons/png/01-primary/millscale-*.png`,
@@ -35,6 +39,12 @@ forward-moving burnt-orange stripes (`assets/icons/png/01-primary/millscale-*.pn
 toolbar next to the silver Millscale wordmark (`BRAND_SILVER`, `#D8DEE3`). The block
 is compact, has no edition or mode descriptor, and the window title is exactly
 `Millscale`. The M-monogram variants are not used in the application.
+
+The in-window toolbar mark uses the primary treatment (`01-primary`). The X11
+window/taskbar icon uses the orange application treatment (`06-app-orange`) and is
+published through `_NET_WM_ICON` at 16, 24, 32, 48, 64, 96 and 128 px. Both marks
+are compiled into the binary from the bundled 512 px PNGs; no runtime asset path or
+network fetch is used.
 
 ## Palette
 
@@ -93,7 +103,8 @@ step and never changes the selection.
 | Divider hit area | 8 px (2 px visible rule, orange while hovered/dragged) |
 | Scrollbar | 12 px track, 8 px visible thumb, orange while hovered |
 
-Fonts use the host's DejaVu Sans/Liberation Sans stack (fontdue rasterisation,
+Fonts use the host's DejaVu Sans/Liberation Sans stack, with Noto Sans and FreeSans
+as fallbacks and Inter/Open Sans accepted when present (fontdue rasterisation,
 antialiased). No web fonts, no bundled font licence surface.
 
 ## Corners
@@ -149,20 +160,21 @@ laid out from the outer edge inwards and lower-priority controls (filter first,
 then the commands label, layout and view toggles) disappear before they can overlap
 the path field at narrow widths. Panes have a tab strip, an independent breadcrumb
 bar with per-pane list/grid selector, refresh and sort, a content region, a visible
-scrollbar and a footer with item counts, selection totals, sort state and the
-thumbnail-size slider.
+scrollbar and a footer with item counts, selection totals, sort state in detailed
+mode and the thumbnail-size slider in gallery mode.
 
 One to four panes share one divider model with a minimum pane size of 320×220 px.
 The active pane has a 2 px orange outline, an orange tab rule and a textual
 `ACTIVE` chip. The transfer target has a `TARGET →` chip and an orange-tinted
-status-bar cue. When the active pane is also the target (single pane), the chip reads
-`ACTIVE · TARGET`. Dialogs and the palette are centred overlays with a 45 % window
+status-bar cue. In a single-pane layout the tab chip reads `ACTIVE`; the status bar
+shows the active pane's title followed by `(target)`, because there is no second
+pane to designate. Dialogs and the palette are centred overlays with a 45 % window
 scrim, never separate top-level windows.
 
 ## Reconciliation with the references
 
 1. **Quick Look**: the mockup shows playback controls, a timeline scrubber and audio.
-   Millscale v0.1.0 does not play media, so the implemented overlay shows a large
+   The current build does not play media, so the implemented overlay shows a large
    still, metadata and Open/Close/Previous/Next only. A scrubber would imply playback.
 2. **Write commands**: the mockups show Copy/Move/Rename/Delete. File operations are
    unapproved until M3. They are present in the command registry and F-key strip but
@@ -172,8 +184,8 @@ scrim, never separate top-level windows.
    implementation keeps independent histories, tabs and modes per pane.
 4. **Fonts**: the mockup's Inter-like face is approximated with the host's DejaVu
    Sans; no font is bundled.
-5. **Sidebar**: the master reference uses a 52 px icon rail while other references use
-   a 196 px labelled rail. The implementation defaults to the labelled rail and can
-   collapse to the icon rail; both are first-class.
+5. **Sidebar**: the master reference uses a compact icon rail while other references
+   use a wider labelled rail. The implementation defaults to the 208 px labelled
+   rail and can collapse to a 56 px icon rail; both are first-class.
 6. **Logo**: only the corrected folder mark is used. Mockups carrying the M monogram
    are layout-only references, as instructed.
