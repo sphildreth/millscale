@@ -540,7 +540,7 @@ impl Session {
                         path,
                         history: Vec::new(),
                         hist_pos,
-                        sort: sort.min(2),
+                        sort: sort.min(3),
                         desc,
                         mode: mode.min(2),
                         filter: filter.to_string_lossy().to_string(),

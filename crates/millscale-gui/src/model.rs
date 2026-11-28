@@ -24,6 +24,7 @@ pub enum SortKey {
     Name,
     Size,
     Mtime,
+    Type,
 }
 
 impl SortKey {
@@ -32,19 +33,22 @@ impl SortKey {
             SortKey::Name => "name",
             SortKey::Size => "size",
             SortKey::Mtime => "date",
+            SortKey::Type => "type",
         }
     }
     pub fn next(self) -> Self {
         match self {
             SortKey::Name => SortKey::Size,
             SortKey::Size => SortKey::Mtime,
-            SortKey::Mtime => SortKey::Name,
+            SortKey::Mtime => SortKey::Type,
+            SortKey::Type => SortKey::Name,
         }
     }
     pub fn from_u8(v: u8) -> Self {
         match v {
             1 => SortKey::Size,
             2 => SortKey::Mtime,
+            3 => SortKey::Type,
             _ => SortKey::Name,
         }
     }
@@ -53,6 +57,7 @@ impl SortKey {
             SortKey::Name => 0,
             SortKey::Size => 1,
             SortKey::Mtime => 2,
+            SortKey::Type => 3,
         }
     }
 }
@@ -413,6 +418,10 @@ impl Tab {
                     (false, true) => std::cmp::Ordering::Greater,
                     (false, false) => std::cmp::Ordering::Equal,
                 },
+                SortKey::Type => cmp_ci(
+                    extension(table.ents[a as usize].name(table)),
+                    extension(table.ents[b as usize].name(table)),
+                ),
             };
             let ord = ord.then_with(|| {
                 cmp_ci(
@@ -796,6 +805,13 @@ pub fn cmp_ci(a: &[u8], b: &[u8]) -> std::cmp::Ordering {
         }
     }
     a.len().cmp(&b.len())
+}
+
+fn extension(name: &[u8]) -> &[u8] {
+    match name.iter().rposition(|&b| b == b'.') {
+        Some(p) if p + 1 < name.len() && p > 0 => &name[p + 1..],
+        _ => b"",
+    }
 }
 
 #[inline]

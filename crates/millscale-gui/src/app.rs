@@ -1910,6 +1910,7 @@ impl App {
                     if n > 0 {
                         let cur = self.palette.sel as i32 + dir;
                         self.palette.sel = cur.clamp(0, n as i32 - 1) as usize;
+                        self.palette_follow();
                         self.invalidate_all();
                     }
                 }
@@ -2025,6 +2026,7 @@ impl App {
                 match sort {
                     0 => self.sort_by(SortKey::Name),
                     1 => self.sort_by(SortKey::Size),
+                    2 => self.sort_by(SortKey::Type),
                     3 => self.sort_by(SortKey::Mtime),
                     _ => {}
                 }
@@ -2065,6 +2067,10 @@ impl App {
     }
 
     fn context_click(&mut self, x: i32, y: i32) {
+        if self.edit.is_some() {
+            self.commit_edit();
+            return;
+        }
         if self.overlay != Overlay::None {
             return;
         }
