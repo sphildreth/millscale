@@ -31,8 +31,10 @@ historical evidence.
 
 The approved product mark is the silver/white outlined fast-folder with three
 forward-moving burnt-orange stripes (`assets/icons/png/01-primary/millscale-*.png`,
-`assets/icons/svg/millscale-01-primary.svg`). The M-monogram variants are not used
-in the application.
+`assets/icons/svg/millscale-01-primary.svg`). It is shown at 28 px in the 44 px
+toolbar next to the silver Millscale wordmark (`BRAND_SILVER`, `#D8DEE3`). The block
+is compact, has no edition or mode descriptor, and the window title is exactly
+`Millscale`. The M-monogram variants are not used in the application.
 
 ## Palette
 

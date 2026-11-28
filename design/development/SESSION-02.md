@@ -30,7 +30,10 @@ cargo test --locked --workspace --release          pass (media 16, GUI 11, cache
   18 px icons, 24/30/36 px rows, 44 px toolbar, 32 px controls, 4 px spacing.
 - Toolbar rebuilt as four groups with responsive hide order (filter, commands label,
   layout, view toggles) so controls cannot overlap; the path field always keeps a
-  usable width. The product title is **Millscale** only.
+  usable width. The product title is **Millscale** only: the window title, brand
+  block, help and all user-facing text contain no internal design-concept name. The
+  toolbar shows the approved orange/silver fast-folder at 28 px with the silver
+  Millscale wordmark (`#D8DEE3`).
 - Independent pane breadcrumb controls now include per-pane list/grid selector,
   refresh and sort. Detailed columns (Name, Size, Type, Modified) are all resizable
   and persisted in the session.
