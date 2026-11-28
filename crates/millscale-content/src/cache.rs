@@ -26,8 +26,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 const MAGIC: &[u8; 4] = b"MST1";
 /// Bumped whenever the header layout or CRC coverage changes. Older entries
 /// fail validation and are removed by the normal self-healing path.
-const VERSION: u16 = 4;
-const HEADER: usize = 64;
+const VERSION: u16 = 6;
+const HEADER: usize = 72;
 const TMP_MAX_AGE_SECS: i64 = 3600;
 /// Marker proving this directory belongs to Millscale. Without it the cache
 /// refuses to sweep, evict or clear anything.
@@ -44,10 +44,13 @@ pub struct Key {
     pub src_mtime: i64,
     pub tw: u32,
     pub th: u32,
+    /// Video frame position in percent; part of the key so different positions
+    /// do not alias in the persistent cache.
+    pub pct: u8,
 }
 
 impl Key {
-    pub fn new(path: &Path, size: u64, mtime: i64, tw: u32, th: u32) -> Self {
+    pub fn new(path: &Path, size: u64, mtime: i64, tw: u32, th: u32, pct: u8) -> Self {
         Self {
             hash: hash_path(path),
             path: path.to_path_buf(),
@@ -55,9 +58,13 @@ impl Key {
             src_mtime: mtime,
             tw,
             th,
+            pct,
         }
     }
 }
+
+/// Decoded pixels, stored dimensions, kind, duration and source dimensions.
+pub type CachedImage = (Vec<u32>, u32, u32, u8, u32, u32, u32);
 
 /// FNV-1a. Fast, and only used to name a file; the header carries the same value
 /// so a collision is detected rather than served.
@@ -278,13 +285,13 @@ impl DiskCache {
         let h = format!("{:016x}", key.hash);
         self.dir
             .join(&h[0..2])
-            .join(format!("{h}-{}x{}.mst", key.tw, key.th))
+            .join(format!("{h}-{}x{}p{}.mst", key.tw, key.th, key.pct))
     }
 
     /// Returns the pixels **and the dimensions they were stored with**, which may
     /// be smaller than `key.tw`/`key.th` because the image was aspect-fitted.
     /// Returns pixels, dimensions, kind (0 image / 1 video) and duration in ms.
-    pub fn get(&self, key: &Key) -> Option<(Vec<u32>, u32, u32, u8, u32)> {
+    pub fn get(&self, key: &Key) -> Option<CachedImage> {
         if !self.trusted {
             Counters::bump(&self.c.misses, 1);
             return None;
@@ -331,6 +338,9 @@ impl DiskCache {
         let crc_header = u32::from_le_bytes([hdr[56], hdr[57], hdr[58], hdr[59]]);
         let kind = hdr[6];
         let duration_ms = u32::from_le_bytes([hdr[60], hdr[61], hdr[62], hdr[63]]);
+        let pct = hdr[7];
+        let src_w = u32::from_le_bytes([hdr[64], hdr[65], hdr[66], hdr[67]]);
+        let src_h = u32::from_le_bytes([hdr[68], hdr[69], hdr[70], hdr[71]]);
 
         // Validate everything before allocating or reading the payload. A corrupt
         // header cannot make us read an arbitrary amount of data.
@@ -354,6 +364,7 @@ impl DiskCache {
             || src_mtime != key.src_mtime
             || tw != key.tw
             || th != key.th
+            || pct != key.pct
         {
             self.discard(&p, &key.hash);
             Counters::bump(&self.c.stale, 1);
@@ -387,10 +398,21 @@ impl DiskCache {
             e.last = t;
         }
         Counters::bump(&self.c.hits, 1);
-        Some((px, pw, ph, kind, duration_ms))
+        Some((px, pw, ph, kind, duration_ms, src_w, src_h))
     }
 
-    pub fn put(&self, key: &Key, pw: u32, ph: u32, px: &[u32], kind: u8, duration_ms: u32) {
+    #[allow(clippy::too_many_arguments)]
+    pub fn put(
+        &self,
+        key: &Key,
+        pw: u32,
+        ph: u32,
+        px: &[u32],
+        kind: u8,
+        duration_ms: u32,
+        src_w: u32,
+        src_h: u32,
+    ) {
         if !self.trusted || px.is_empty() {
             return;
         }
@@ -415,7 +437,10 @@ impl DiskCache {
         hdr[48..52].copy_from_slice(&(payload_len as u32).to_le_bytes());
         hdr[52..56].copy_from_slice(&crc32(&payload).to_le_bytes());
         hdr[6] = kind;
+        hdr[7] = key.pct;
         hdr[60..64].copy_from_slice(&duration_ms.to_le_bytes());
+        hdr[64..68].copy_from_slice(&src_w.to_le_bytes());
+        hdr[68..72].copy_from_slice(&src_h.to_le_bytes());
         let hcrc = header_crc(&hdr);
         hdr[56..60].copy_from_slice(&hcrc.to_le_bytes());
 
@@ -436,10 +461,11 @@ impl DiskCache {
         for _ in 0..8 {
             let n = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
             tmp = dir.join(format!(
-                "{:016x}-{}x{}.{}.{}.tmp",
+                "{:016x}-{}x{}p{}.{}.{}.tmp",
                 key.hash,
                 key.tw,
                 key.th,
+                key.pct,
                 std::process::id(),
                 n
             ));
@@ -737,7 +763,7 @@ mod tests {
     }
 
     fn key(path: &Path) -> Key {
-        Key::new(path, 10, 20, 64, 48)
+        Key::new(path, 10, 20, 64, 48, 15)
     }
 
     #[test]
@@ -760,7 +786,7 @@ mod tests {
         let c = DiskCache::open(r.clone(), 1 << 20);
         assert!(!c.trusted());
         let k = key(Path::new("/tmp/whatever.jpg"));
-        c.put(&k, 2, 2, &[1, 2, 3, 4], 0, 0);
+        c.put(&k, 2, 2, &[1, 2, 3, 4], 0, 0, 4, 4);
         assert!(c.get(&k).is_none());
         c.clear();
         assert!(keep.exists());
@@ -774,7 +800,7 @@ mod tests {
         let r = root("clear");
         let c = DiskCache::open(r.clone(), 1 << 20);
         let k = key(Path::new("/tmp/a.jpg"));
-        c.put(&k, 2, 2, &[1, 2, 3, 4], 0, 0);
+        c.put(&k, 2, 2, &[1, 2, 3, 4], 0, 0, 4, 4);
         assert!(c.get(&k).is_some());
         let foreign = r.join("notes.txt");
         fs::write(&foreign, b"user file inside a cache root").unwrap();
@@ -801,7 +827,7 @@ mod tests {
         let r = root("corrupt");
         let c = DiskCache::open(r.clone(), 1 << 20);
         let k = key(Path::new("/tmp/b.jpg"));
-        c.put(&k, 2, 2, &[1, 2, 3, 4], 0, 0);
+        c.put(&k, 2, 2, &[1, 2, 3, 4], 0, 0, 4, 4);
         let p = c.path_for(&k);
         assert!(p.exists());
         let bytes = fs::read(&p).unwrap();
@@ -816,7 +842,7 @@ mod tests {
         let r = root("oversize");
         let c = DiskCache::open(r.clone(), 1 << 20);
         let k = key(Path::new("/tmp/c.jpg"));
-        c.put(&k, 2, 2, &[1, 2, 3, 4], 0, 0);
+        c.put(&k, 2, 2, &[1, 2, 3, 4], 0, 0, 4, 4);
         let p = c.path_for(&k);
         let mut bytes = fs::read(&p).unwrap();
         let mut hdr: [u8; HEADER] = bytes[..HEADER].try_into().unwrap();
@@ -842,14 +868,14 @@ mod tests {
             handles.push(std::thread::spawn(move || {
                 for _ in 0..8 {
                     let px = [i, i + 1, i + 2, i + 3];
-                    c.put(&k, 2, 2, &px, 0, 0);
+                    c.put(&k, 2, 2, &px, 0, 0, 4, 4);
                 }
             }));
         }
         for h in handles {
             h.join().unwrap();
         }
-        let (px, w, h, kind, _dur) = c.get(&k).expect("a complete entry must survive");
+        let (px, w, h, kind, _dur, _sw, _sh) = c.get(&k).expect("a complete entry must survive");
         assert_eq!((w, h, kind), (2, 2, 0));
         assert_eq!(px.len(), 4);
         let _ = fs::remove_dir_all(&r);

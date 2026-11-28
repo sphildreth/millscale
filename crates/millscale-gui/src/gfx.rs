@@ -488,7 +488,12 @@ fn walk_find(dir: &std::path::Path, name: &str, depth: usize) -> Option<std::pat
         if n == b"." || n == b".." {
             continue;
         }
-        let nm = std::str::from_utf8(n).ok()?;
+        // Skip undecodable names rather than abandoning the whole search: a
+        // single non-UTF-8 entry in a font directory must not disable font
+        // lookup. Font filenames we match are ASCII.
+        let Ok(nm) = std::str::from_utf8(n) else {
+            continue;
+        };
         if nm == name {
             return Some(dir.join(nm));
         }

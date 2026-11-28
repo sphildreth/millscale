@@ -72,6 +72,8 @@ pub struct Telemetry {
     pub frame_interval_ms: Series,
     /// process start → first frame on screen (empty window)
     pub first_paint_ms: Option<f64>,
+    /// Navigation start to the first frame that actually shows the listing.
+    pub listing_paint_ms: Option<f64>,
     /// scan start → frame containing the listing, per pane
     pub content_paint_ms: [Option<f64>; 2],
     /// enumeration duration measured inside the scan worker
@@ -155,6 +157,7 @@ impl Telemetry {
             frame_ms: Series::new(600),
             frame_interval_ms: Series::new(600),
             first_paint_ms: None,
+            listing_paint_ms: None,
             content_paint_ms: [None, None],
             enum_last_ms: 0.0,
             paints: 0,
@@ -262,6 +265,8 @@ impl Telemetry {
         s.push_str(&format!("  \"frames\": {},\n", self.frames));
         let fp = self.first_paint_ms.unwrap_or(f64::NAN);
         s.push_str(&format!("  \"first_paint_ms\": {fp:.3},\n"));
+        let lp = self.listing_paint_ms.unwrap_or(f64::NAN);
+        s.push_str(&format!("  \"listing_paint_ms\": {lp:.3},\n"));
         let cp = self.content_paint_ms[0].unwrap_or(f64::NAN);
         let cp1 = self.content_paint_ms[1].unwrap_or(f64::NAN);
         s.push_str(&format!("  \"content_paint_ms\": {cp:.3},\n"));

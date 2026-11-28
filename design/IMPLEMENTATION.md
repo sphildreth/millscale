@@ -1,5 +1,10 @@
 # Implementation plan — where to start
 
+> Session 01 status: the read-only foundation and Adaptive Commander shell are
+> implemented; write operations remain unapproved. See
+> [`development/SESSION-01.md`](development/SESSION-01.md) for exact pass/partial/
+> blocked status and measurements before starting new work.
+
 ## M0 — import and verify (first session)
 
 1. Import this source tree into the empty repository. Keep version 0.0.1 until the

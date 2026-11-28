@@ -218,6 +218,9 @@ pub struct PropsState {
 #[derive(Default)]
 pub struct MenuState {
     pub sel: usize,
+    /// Context menus are anchored at the pointer instead of the toolbar.
+    pub context: bool,
+    pub anchor: (i32, i32),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -455,7 +458,8 @@ impl App {
             app.set_msg(&format!("config: {w}"), true);
         }
 
-        let session = if !app.args.no_session && app.cfg.restore_session {
+        let isolated = std::env::var_os("MILLSCALE_NO_CONFIG").is_some();
+        let session = if !isolated && !app.args.no_session && app.cfg.restore_session {
             Session::load()
         } else {
             None
@@ -758,7 +762,10 @@ impl App {
                 self.save_config();
                 self.invalidate_all();
             }
-            Cmd::Menu => self.open_overlay(Overlay::Menu),
+            Cmd::Menu => {
+                self.menu = MenuState::default();
+                self.open_overlay(Overlay::Menu);
+            }
             Cmd::Rename
             | Cmd::Edit
             | Cmd::Copy
@@ -781,6 +788,9 @@ impl App {
     fn open_overlay(&mut self, o: Overlay) {
         self.overlay = o;
         self.edit = None;
+        if o == Overlay::Menu {
+            self.menu = MenuState::default();
+        }
         if o != Overlay::Quick {
             self.quick = None;
         }
@@ -983,6 +993,17 @@ impl App {
         self.invalidate_all();
     }
 
+    /// Keep the selected palette row inside the visible window.
+    fn palette_follow(&mut self) {
+        let r = self.dialog_rect(0.42, 0.62);
+        let max_rows = ((r.bottom() - 16 - (r.y + 104)) / 52).max(1) as usize;
+        if self.palette.sel < self.palette.scroll {
+            self.palette.scroll = self.palette.sel;
+        } else if self.palette.sel >= self.palette.scroll + max_rows {
+            self.palette.scroll = self.palette.sel + 1 - max_rows;
+        }
+    }
+
     fn run_palette_selection(&mut self) {
         let Some(&idx) = self.palette.matches.get(self.palette.sel) else {
             return;
@@ -1048,6 +1069,7 @@ impl App {
         tab.last_sel = Instant::now() - Duration::from_millis(300);
         self.work.scan(key, tab_gen, path);
         self.nav_t0 = Some(Instant::now());
+        self.tel.listing_paint_ms = None;
         self.first_thumb_ms = None;
         self.viewport_done_ms = None;
         self.invalidate_all();
@@ -1094,7 +1116,9 @@ impl App {
         }
         let item = tab.sel.min(tab.len() - 1);
         if !tab.is_dir(item) {
-            self.open_external();
+            // Files are never launched implicitly: Enter/double-click opens the
+            // native preview. "Open externally" stays an explicit command.
+            self.open_quick(false);
             return;
         }
         let path = tab.path(item);
@@ -1133,11 +1157,6 @@ impl App {
                 .find(|&p| p != id)
                 .unwrap_or(id);
         }
-        if let Some(t) = self.tab_by_key(self.active_tab_key().unwrap_or(0)) {
-            let mut t2 = Instant::now();
-            let _ = &mut t2;
-            let _ = t;
-        }
         self.invalidate_all();
     }
 
@@ -1151,10 +1170,11 @@ impl App {
         tab.mode = mode;
         tab.scroll = 0;
         let key = tab.key;
-        self.work.gens.bump(key);
+        let tab_gen = self.work.gens.bump(key);
         let Some(tab) = self.tab_by_key_mut(key) else {
             return;
         };
+        tab.generation = tab_gen;
         for s in &mut tab.thumbs {
             if *s == ThumbState::Queued {
                 *s = ThumbState::None;
@@ -1393,8 +1413,9 @@ impl App {
         // Abandon obsolete thumbnail work when the viewport moves far enough.
         if delta.abs() >= row_h * 2 {
             let key = self.panes[idx].tab().key;
-            self.work.gens.bump(key);
+            let tab_gen = self.work.gens.bump(key);
             let tab = self.panes[idx].tab_mut();
+            tab.generation = tab_gen;
             for s in &mut tab.thumbs {
                 if *s == ThumbState::Queued {
                     *s = ThumbState::None;
@@ -1616,9 +1637,6 @@ impl App {
                 }
             }
             Event::KeyPress(k) => {
-                if std::env::var_os("MILLSCALE_DEBUG_INPUT").is_some() {
-                    eprintln!("key press code={} state={:?}", k.detail, k.state);
-                }
                 let st = k.state;
                 let shift = st.contains(KeyButMask::SHIFT);
                 let ctrl = st.contains(KeyButMask::CONTROL);
@@ -1629,15 +1647,13 @@ impl App {
             }
             Event::ButtonPress(b) => {
                 let (x, y) = (b.event_x as i32, b.event_y as i32);
-                if std::env::var_os("MILLSCALE_DEBUG_INPUT").is_some() {
-                    eprintln!("button {} at {x},{y} state={:?}", b.detail, b.state);
-                }
                 let ctrl = b.state.contains(KeyButMask::CONTROL);
                 let shift = b.state.contains(KeyButMask::SHIFT);
                 match b.detail {
                     4 => self.wheel(x, y, -1),
                     5 => self.wheel(x, y, 1),
                     1 => self.click(x, y, ctrl, shift),
+                    3 => self.context_click(x, y),
                     _ => {}
                 }
             }
@@ -1851,6 +1867,9 @@ impl App {
         let c = self.chrome();
         if c.toolbar.contains(x, y) {
             if let Some(t) = self.toolbar_tool_at(x, y) {
+                if self.edit.is_some() {
+                    self.commit_edit();
+                }
                 self.tool_action(t);
             }
             return;
@@ -1949,6 +1968,33 @@ impl App {
                 self.activate_selection();
             }
             self.invalidate_all();
+        }
+    }
+
+    fn context_click(&mut self, x: i32, y: i32) {
+        if self.overlay != Overlay::None {
+            return;
+        }
+        let (rects, _) = self.pane_rects();
+        for (id, pr) in rects {
+            if !pr.contains(x, y) {
+                continue;
+            }
+            self.focus_pane(id);
+            let lr = self.list_rect(id);
+            if lr.contains(x, y)
+                && let Some(item) = self.item_at(id, x, y)
+            {
+                self.set_cursor(id, item, false);
+            }
+            self.overlay = Overlay::Menu;
+            self.menu = MenuState {
+                sel: 0,
+                context: true,
+                anchor: (x + 4, y + 4),
+            };
+            self.invalidate_all();
+            return;
         }
     }
 
@@ -2240,12 +2286,14 @@ impl App {
             KEY_UP if edit.target == EditTarget::Palette => {
                 if self.palette.sel > 0 {
                     self.palette.sel -= 1;
+                    self.palette_follow();
                     self.invalidate_all();
                 }
             }
             KEY_DOWN if edit.target == EditTarget::Palette => {
                 if self.palette.sel + 1 < self.palette.matches.len() {
                     self.palette.sel += 1;
+                    self.palette_follow();
                     self.invalidate_all();
                 }
             }
@@ -2300,7 +2348,10 @@ impl App {
                     self.settings_ui.focus = 0;
                 }
                 KEY_UP => self.settings_ui.focus = self.settings_ui.focus.saturating_sub(1),
-                KEY_DOWN => self.settings_ui.focus += 1,
+                KEY_DOWN => {
+                    let n = settings_rows(self.settings_ui.cat).len();
+                    self.settings_ui.focus = (self.settings_ui.focus + 1).min(n.saturating_sub(1));
+                }
                 KEY_LEFT | KEY_RIGHT | KEY_RETURN | KEY_SPACE => {
                     let i = self.settings_ui.focus;
                     self.settings_adjust(self.settings_ui.cat, i, matches!(sym, KEY_LEFT));
@@ -2328,7 +2379,8 @@ impl App {
                 KEY_UP => self.menu.sel = self.menu.sel.saturating_sub(1),
                 KEY_DOWN => self.menu.sel += 1,
                 KEY_RETURN => {
-                    let cmd = menu_items()[self.menu.sel.min(menu_items().len() - 1)].0;
+                    let entries = self.menu_entries();
+                    let cmd = entries[self.menu.sel.min(entries.len() - 1)].0;
                     self.overlay = Overlay::None;
                     self.run_command(cmd);
                 }
@@ -2431,9 +2483,10 @@ impl App {
             }
             Overlay::Menu => {
                 let r = self.menu_rect();
+                let entries = self.menu_entries();
                 for (i, rr) in self.menu_rows(r).iter().enumerate() {
                     if rr.contains(x, y) {
-                        let cmd = menu_items()[i].0;
+                        let cmd = entries[i].0;
                         self.overlay = Overlay::None;
                         self.run_command(cmd);
                         self.invalidate_all();
@@ -2699,7 +2752,11 @@ impl App {
     }
 
     pub fn quick_rect(&self) -> Rect {
-        self.dialog_rect(0.56, 0.68)
+        if self.quick.as_ref().map(|q| q.viewer).unwrap_or(false) {
+            self.dialog_rect(0.9, 0.86)
+        } else {
+            self.dialog_rect(0.56, 0.68)
+        }
     }
 
     pub fn palette_row_rects(&self, r: Rect) -> Vec<Rect> {
@@ -2713,15 +2770,41 @@ impl App {
             .collect()
     }
 
+    pub fn menu_entries(&self) -> Vec<(Cmd, &'static str)> {
+        if self.menu.context {
+            vec![
+                (Cmd::QuickLook, "Quick Look"),
+                (Cmd::Viewer, "Open in viewer"),
+                (Cmd::Properties, "Properties"),
+                (Cmd::OpenExternal, "Open externally"),
+                (Cmd::Refresh, "Refresh"),
+                (Cmd::AddBookmark, "Bookmark this folder"),
+                (Cmd::Rename, "Rename…"),
+                (Cmd::Copy, "Copy to target"),
+                (Cmd::Move, "Move to target"),
+                (Cmd::Trash, "Move to Trash"),
+            ]
+        } else {
+            menu_items().to_vec()
+        }
+    }
+
     pub fn menu_rect(&self) -> Rect {
         let w = 300;
-        let h = 26 + menu_items().len() as i32 * 34 + 10;
-        let tb = self.chrome().toolbar;
-        Rect::new(tb.right() - w - 8, tb.bottom() + 6, w, h)
+        let h = 26 + self.menu_entries().len() as i32 * 34 + 10;
+        if self.menu.context {
+            let (ax, ay) = self.menu.anchor;
+            let max_x = (self.x.w as i32 - w - 8).max(8);
+            let max_y = (self.x.h as i32 - h - 8).max(8);
+            Rect::new(ax.min(max_x).max(8), ay.min(max_y).max(8), w, h)
+        } else {
+            let tb = self.chrome().toolbar;
+            Rect::new(tb.right() - w - 8, tb.bottom() + 6, w, h)
+        }
     }
 
     pub fn menu_rows(&self, r: Rect) -> Vec<Rect> {
-        menu_items()
+        self.menu_entries()
             .iter()
             .enumerate()
             .map(|(i, _)| Rect::new(r.x + 6, r.y + 8 + i as i32 * 34, r.w - 12, 32))
@@ -2920,6 +3003,27 @@ impl App {
             }
         }
 
+        // Requeue gallery thumbnails when the cell size changes (window resize,
+        // divider drag, or thumbnail-size setting). The old image stays visible
+        // until its replacement arrives.
+        for id in &leaves {
+            let lr = self.list_rect(*id);
+            let Some(idx) = self.pane_idx(*id) else {
+                continue;
+            };
+            let (_, cell_w, _) = self.cell_metrics(self.panes[idx].tab(), lr);
+            let tw = (cell_w - 16).max(32);
+            let t = self.panes[idx].tab_mut();
+            if t.mode == Mode::Thumbs && t.last_thumb_w != tw {
+                t.last_thumb_w = tw;
+                for st in &mut t.thumbs {
+                    if *st == ThumbState::Ready {
+                        *st = ThumbState::Queued;
+                    }
+                }
+            }
+        }
+
         // ---- declare wanted ids before submitting (workers filter on them).
         let mut wanted: Vec<u64> = Vec::with_capacity(1024);
         let mut windows: HashMap<TabId, Vec<usize>> = HashMap::new();
@@ -3013,6 +3117,7 @@ impl App {
                         th,
                         quality: Quality::Thumb,
                         priority: if pos < visible { 0 } else { 1 },
+                        frame_pct: if kind == 1 { self.cfg.frame_pct } else { 0 },
                     },
                 ));
             }
@@ -3056,6 +3161,11 @@ impl App {
                                 tab.meta.get(entry as usize).map(|m| m.size).unwrap_or(0);
                             let src_mtime =
                                 tab.meta.get(entry as usize).map(|m| m.mtime).unwrap_or(0);
+                            let frame_pct = if tab.kind.get(entry as usize) == Some(&1) {
+                                self.cfg.frame_pct
+                            } else {
+                                0
+                            };
                             if tab
                                 .meta
                                 .get(entry as usize)
@@ -3078,6 +3188,7 @@ impl App {
                                     th: size.1,
                                     quality: Quality::Preview,
                                     priority: 0,
+                                    frame_pct,
                                 }) {
                                     did = true;
                                 }
@@ -3449,6 +3560,15 @@ impl App {
             self.startup_painted = true;
             self.tel.first_paint_ms = Some(self.startup.elapsed().as_secs_f64() * 1000.0);
         }
+        if self.tel.listing_paint_ms.is_none()
+            && let Some(t0) = self.nav_t0
+            && self
+                .active_tab()
+                .map(|t| t.len() > 0 && t.err.is_none())
+                .unwrap_or(false)
+        {
+            self.tel.listing_paint_ms = Some(t0.elapsed().as_secs_f64() * 1000.0);
+        }
         if let (Some(t), true) = (self.nav_t0, self.viewport_done_ms.is_none()) {
             let all_ready = self.all_visible_thumbs_ready();
             if all_ready {
@@ -3782,6 +3902,11 @@ pub fn menu_items() -> &'static [(Cmd, &'static str)] {
         (Cmd::ToggleSidebar, "Toggle sidebar"),
         (Cmd::Settings, "Settings"),
         (Cmd::ToggleDiagnostics, "Diagnostics"),
+        (Cmd::LayoutSingle, "Layout: single pane"),
+        (Cmd::LayoutDualH, "Layout: two panes side by side"),
+        (Cmd::LayoutDualV, "Layout: two panes stacked"),
+        (Cmd::LayoutTriple, "Layout: three panes"),
+        (Cmd::LayoutQuad, "Layout: four-pane grid"),
         (Cmd::Help, "Help"),
     ]
 }
@@ -4204,6 +4329,7 @@ impl App {
             for t in &mut p.tabs {
                 if t.thumb != self.cfg.thumb_size {
                     t.thumb = self.cfg.thumb_size;
+                    t.last_thumb_w = 0;
                     t.thumb_img.iter_mut().for_each(|i| *i = None);
                     t.thumbs.iter_mut().for_each(|s| *s = ThumbState::None);
                     t.preview_img = None;

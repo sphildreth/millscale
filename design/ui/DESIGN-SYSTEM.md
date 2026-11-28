@@ -20,6 +20,9 @@ branding assets, and were deliberately not rewritten or regenerated):
 | `Millscale Adaptive Commander UI Showcase-1.png` | Early showcase; M-monogram era, layout only |
 | `Millscale Dark UI Design Suite-1.png` | Early suite; M-monogram era, layout only |
 
+Implemented-window captures are under `design/ui/implementation/` with a README
+describing the synthetic fixtures and the remaining visual deviations.
+
 The approved product mark is the silver/white outlined fast-folder with three
 forward-moving burnt-orange stripes (`assets/icons/png/01-primary/millscale-*.png`,
 `assets/icons/svg/millscale-01-primary.svg`). The M-monogram variants are not used

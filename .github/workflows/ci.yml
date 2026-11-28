@@ -1,18 +1,24 @@
 name: Rust baseline
+
 on:
   push:
     branches: [main]
   pull_request:
   workflow_dispatch:
+
 permissions:
   contents: read
+
 jobs:
   build-test:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
-      - name: Install stable Rust
-        run: rustup toolchain install stable --profile minimal && rustup default stable
-      - name: Locked build and tests
+      - name: Install stable Rust with clippy and rustfmt
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustup component add clippy rustfmt
+      - name: Format, clippy, locked tests and build
         run: bash scripts/check.sh

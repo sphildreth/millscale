@@ -20,7 +20,7 @@ pub mod engine;
 pub mod probe;
 pub mod video;
 
-pub use cache::{CacheStats, DiskCache, Key, hash_path};
+pub use cache::{CacheStats, CachedImage, DiskCache, Key, hash_path};
 pub use decode::{DecodePath, Quality};
 pub use engine::{Engine, Limits, Msg, Outcome, Request, StatsSnapshot};
 pub use probe::{Format, Probe};

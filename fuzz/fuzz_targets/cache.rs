@@ -11,7 +11,7 @@ fuzz_target!(|data: &[u8]| {
     // Store the fuzz bytes as an entry whose header must be validated before
     // any payload allocation or read.
     let src = std::path::Path::new("/fuzz/source.jpg");
-    let key = millscale_content::Key::new(src, 10, 20, 64, 48);
+    let key = millscale_content::Key::new(src, 10, 20, 64, 48, 15);
     let hash = format!("{:016x}", key.hash);
     let shard = dir.join(&hash[0..2]);
     let _ = std::fs::create_dir_all(&shard);

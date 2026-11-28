@@ -48,3 +48,30 @@ out of order. No new issue may be considered done until its acceptance evidence 
 Do not publish packages, add a plugin framework, move to a GPU renderer without evidence,
 rewrite the working parser for elegance, or add write operations before safety design.
 Do not interpret M1 as an invitation to implement the entire roadmap in one agent run.
+
+## Status after Session 01 (foundation build)
+
+This is engineering progress, not milestone acceptance. M0/M1/M2 still need
+maintainer review of the evidence in `design/development/SESSION-01.md`.
+
+| Item | Status | Evidence / remaining work |
+|---|---|---|
+| M0 — baseline | passed (review pending) | Locked workspace builds/tests/launches on the reference host; see Session 01 |
+| MS-010 — cache trust boundary | passed | Ownership marker, foreign/symlink refusal, scoped clear, unique atomic writes, header-first bounded reads; 8 unit tests |
+| MS-011 — unsafe/ABI/parser audit | partial | `unsafe` sites reviewed and documented in Session 01; one non-UTF-8 font-walk abort fixed; no external independent audit yet |
+| MS-012 — global budgets / containment | partial | One global content scheduler, bounded queues/memory estimates/objects/packets, panic containment; no OS-enforced worker isolation or hang timeout yet; estimates are not hard allocation limits |
+| MS-013 — fuzzing | partial/passed smoke | ASF/MP4/content/cache targets built and run 30–45 s each; two real crashes found and fixed/contained; no committed corpus automation or long campaign |
+| MS-020 — ASF random access | passed | Simple Index + bounded unindexed seek, keyframe-only decode, 5 tests, FFmpeg-native YUV exact match on a 10-minute synthetic WMV2; no real-media corpus |
+| MS-021 — MP4 regression | partial | Deterministic native PSNR, padding, malformed and pipeline tests pass; 96-file corpus unavailable, so the 96/96 claim is not reproduced |
+| MS-022 — corpus inventory | blocked | No authorized large mixed corpus was available in this session; only synthetic fixtures inventoried |
+| MS-030 — pane identity/target | passed | PaneId/TabId generations, 1–4 layouts, tabs, target model, state tests |
+| MS-031 — navigation/sorting | partial | Raw-byte identity, stable cursor selection, filtering, hidden files; global size/date metadata streaming implemented but no long-run 1M sort evidence; multi-selection is not preserved across refresh |
+| MS-032 — event/worker audit | partial | UI thread performs no steady-state FS/decode I/O; startup reads mounts/fonts; full slow-mount and syscall isolation evidence pending |
+| MS-103 — Adaptive Commander UX | passed (design review pending) | Full shell, settings, palette, context menus, screenshots; named workspaces/rebinding remain unavailable |
+| MS-104 — native previews/metadata | partial | Images, video stills, duration/codec (live decode), text previews, EXIF orientation; cached entries omit codec; no playback/audio by design |
+| MS-040 — integrated reliability/performance | partial | Cold/warm 72-tile, scrolling, 100k paint, 1080p/4K extraction and RSS measured; no 30-minute soak, Nemo comparison or 1M-entry run this session |
+| MS-101/MS-102 — more codecs | not started | AVI/MKV/HEVC/WMV3/VC-1 remain unsupported |
+| MS-201.. — writes/desktop/Wayland | not started (M3 approval required) | — |
+
+Do not treat this table as permission to publish a release, tag, or enable write
+operations.

@@ -223,6 +223,7 @@ fn run_viewports(
                 th: CELL.1,
                 quality: Quality::Thumb,
                 priority: 0,
+                frame_pct: 15,
             });
             if ok {
                 submitted += 1;
@@ -385,6 +386,7 @@ fn faults(args: &Args, files: &[(PathBuf, u64, i64)], cache: &Arc<DiskCache>) {
                 th: CELL.1,
                 quality: Quality::Thumb,
                 priority: 0,
+                frame_pct: 15,
             }) {
                 sent += 1;
             }
@@ -478,6 +480,7 @@ fn faults(args: &Args, files: &[(PathBuf, u64, i64)], cache: &Arc<DiskCache>) {
             th: CELL.1,
             quality: Quality::Thumb,
             priority: 0,
+            frame_pct: 15,
         });
         if let Ok(m) = rx.recv_timeout(Duration::from_secs(20))
             && matches!(m.outcome, Outcome::Ready { .. })
@@ -538,6 +541,7 @@ fn faults(args: &Args, files: &[(PathBuf, u64, i64)], cache: &Arc<DiskCache>) {
             th: CELL.1,
             quality: Quality::Thumb,
             priority: 0,
+            frame_pct: 15,
         });
     }
     let _ = engine.submit(Request {
@@ -550,6 +554,7 @@ fn faults(args: &Args, files: &[(PathBuf, u64, i64)], cache: &Arc<DiskCache>) {
         th: CELL.1,
         quality: Quality::Thumb,
         priority: 0,
+        frame_pct: 15,
     });
     for _ in 0..(bad_ids.len() + 1) {
         match rx.recv_timeout(Duration::from_secs(10)) {
@@ -586,6 +591,7 @@ fn faults(args: &Args, files: &[(PathBuf, u64, i64)], cache: &Arc<DiskCache>) {
             th: CELL.1,
             quality: Quality::Thumb,
             priority: 0,
+            frame_pct: 15,
         });
         let recovered = matches!(
             rx.recv_timeout(Duration::from_secs(20)).map(|m| m.outcome),
@@ -617,6 +623,7 @@ fn faults(args: &Args, files: &[(PathBuf, u64, i64)], cache: &Arc<DiskCache>) {
                 th: CELL.1,
                 quality: Quality::Thumb,
                 priority: 1,
+                frame_pct: 15,
             }) {
                 spin += 1;
             }
@@ -638,6 +645,7 @@ fn faults(args: &Args, files: &[(PathBuf, u64, i64)], cache: &Arc<DiskCache>) {
             th: CELL.1,
             quality: Quality::Thumb,
             priority: 0,
+            frame_pct: 15,
         });
     }
     let t0 = Instant::now();

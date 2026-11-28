@@ -1,0 +1,58 @@
+# Workspaces and layouts
+
+## Layout presets
+
+| Layout | Panes | Geometry |
+|---|---|---|
+| Single pane | 1 | Full workspace |
+| Two panes side by side | 2 | One vertical divider (default) |
+| Two panes stacked | 2 | One horizontal divider |
+| Three panes | 3 | Left half, right half split horizontally |
+| Four-pane grid | 4 | Two columns, each split horizontally |
+
+Choose a layout from the layout button (menu), the command palette (`Ctrl+K`), or
+Settings → Panes for the default used by new sessions. Dividers are draggable and
+clamped so every visible pane stays at least 320×220 px. Divider positions are saved
+with the session.
+
+Switching to a layout with fewer panes hides the extra panes rather than destroying
+their tabs. Switching back reuses them. Only visible panes are drawn or scheduled;
+hidden panes and hidden tabs do no thumbnail or metadata work.
+
+## Active pane and target
+
+One pane is active (orange border, orange tab underline). The explicit transfer
+target is shown with a small `→ target` chip. In a dual-pane layout the target
+defaults to the other pane and follows focus changes. A single-pane layout reports
+`target: <pane> (single pane)`; it is never a hidden or preview surface. Transfer
+commands remain disabled in this build, but the target state is real and saved.
+
+## Session restore
+
+On exit Millscale writes `$XDG_CONFIG_HOME/millscale/session`:
+
+- layout preset and divider ratios,
+- active and target pane,
+- each pane's tabs with path, history, history position, sort, direction, mode,
+  filter, scroll position and active tab.
+
+On launch, if “Restore session” is enabled, the previous session is restored.
+Directories that no longer exist are skipped per tab. If nothing is restorable, a
+fresh session opens. Passing `--left`/`--right` overrides the saved session; passing
+`--no-session` ignores it for that run. Set “Start location” to Home, Last session or
+Current directory to control new windows.
+
+## Named workspaces
+
+Named workspace records (save/rename/remove) are modelled in the design but **not
+implemented** in this build. There is no workspace manager UI and no fake button for
+it. The single automatic session is the supported workspace mechanism; the roadmap
+keeps named workspaces as a later M2 item.
+
+## Tab lifecycle
+
+Each pane keeps its own tab list and at least one tab. Closing the last tab reports
+“A pane always keeps one tab”. Tabs are independent: different directories, filters,
+sorts, modes, histories and selections. Background results are routed by stable tab
+identity and generation, so changing tabs cannot paint one tab's thumbnail into
+another pane.

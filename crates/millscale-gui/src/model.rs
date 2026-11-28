@@ -193,6 +193,9 @@ pub struct Tab {
     pub last_preview: u64,
     /// Last time metadata was requested for this tab (backpressure).
     pub last_meta_tick: Instant,
+    /// Thumbnail pixel width of the current gallery layout. A change requeues
+    /// thumbnails at the new size (the old image stays visible meanwhile).
+    pub last_thumb_w: i32,
 }
 
 impl Tab {
@@ -234,6 +237,7 @@ impl Tab {
             last_sel: Instant::now() - std::time::Duration::from_secs(1),
             last_preview: 0,
             last_meta_tick: Instant::now() - std::time::Duration::from_secs(1),
+            last_thumb_w: 0,
         }
     }
 
@@ -619,9 +623,9 @@ impl LayoutNode {
                 path.pop();
                 divs.push((
                     Rect {
-                        x: area.x + split - 3,
+                        x: area.x + split - 5,
                         y: area.y,
-                        w: 6,
+                        w: 10,
                         h: area.h,
                     },
                     path.clone(),
@@ -659,9 +663,9 @@ impl LayoutNode {
                 divs.push((
                     Rect {
                         x: area.x,
-                        y: area.y + split - 3,
+                        y: area.y + split - 5,
                         w: area.w,
-                        h: 6,
+                        h: 10,
                     },
                     path.clone(),
                 ));
@@ -696,15 +700,18 @@ impl LayoutNode {
 
     /// Adjust the ratio of the split at `path` given a pointer coordinate.
     pub fn drag(&mut self, path: &[u8], area: Rect, (mx, my): (i32, i32)) {
-        if path.is_empty() {
-            return;
-        }
         match self {
             LayoutNode::Leaf(_) => {}
             LayoutNode::H { a, b, ratio } => {
                 let split = ((area.w as f32 * *ratio).round() as i32)
                     .clamp(crate::theme::MIN_PANE_W, area.w - crate::theme::MIN_PANE_W);
-                if path[0] == 0 {
+                if path.is_empty() {
+                    let r = (mx - area.x) as f32 / area.w.max(1) as f32;
+                    *ratio = r.clamp(
+                        crate::theme::MIN_PANE_W as f32 / area.w.max(1) as f32,
+                        1.0 - crate::theme::MIN_PANE_W as f32 / area.w.max(1) as f32,
+                    );
+                } else if path[0] == 0 {
                     a.drag(
                         &path[1..],
                         Rect {
@@ -727,18 +734,17 @@ impl LayoutNode {
                         (mx, my),
                     );
                 }
-                if path.len() == 1 {
-                    let r = (mx - area.x) as f32 / area.w.max(1) as f32;
-                    *ratio = r.clamp(
-                        crate::theme::MIN_PANE_W as f32 / area.w.max(1) as f32,
-                        1.0 - crate::theme::MIN_PANE_W as f32 / area.w.max(1) as f32,
-                    );
-                }
             }
             LayoutNode::V { a, b, ratio } => {
                 let split = ((area.h as f32 * *ratio).round() as i32)
                     .clamp(crate::theme::MIN_PANE_H, area.h - crate::theme::MIN_PANE_H);
-                if path[0] == 0 {
+                if path.is_empty() {
+                    let r = (my - area.y) as f32 / area.h.max(1) as f32;
+                    *ratio = r.clamp(
+                        crate::theme::MIN_PANE_H as f32 / area.h.max(1) as f32,
+                        1.0 - crate::theme::MIN_PANE_H as f32 / area.h.max(1) as f32,
+                    );
+                } else if path[0] == 0 {
                     a.drag(
                         &path[1..],
                         Rect {
@@ -759,13 +765,6 @@ impl LayoutNode {
                             h: area.h - split,
                         },
                         (mx, my),
-                    );
-                }
-                if path.len() == 1 {
-                    let r = (my - area.y) as f32 / area.h.max(1) as f32;
-                    *ratio = r.clamp(
-                        crate::theme::MIN_PANE_H as f32 / area.h.max(1) as f32,
-                        1.0 - crate::theme::MIN_PANE_H as f32 / area.h.max(1) as f32,
                     );
                 }
             }

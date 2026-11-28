@@ -60,6 +60,8 @@ pub struct Request {
     pub quality: Quality,
     /// 0 visible, 1 prefetch, 2 preview.
     pub priority: u8,
+    /// Video representative-frame position, percent.
+    pub frame_pct: u8,
 }
 
 pub struct Msg {
@@ -193,12 +195,15 @@ impl Drop for Permit<'_> {
     }
 }
 
+type InFlightKey = (u64, u32, u32, u8);
+type InFlight = Arc<Mutex<HashSet<InFlightKey>>>;
+
 pub struct Engine {
     tx: Option<Sender<Request>>,
     pub cache: Option<Arc<DiskCache>>,
     generation: Arc<AtomicU64>,
     wanted: Arc<Mutex<HashSet<u64>>>,
-    inflight: Arc<Mutex<HashSet<(u64, u32, u32)>>>,
+    inflight: InFlight,
     pub stats: Arc<Stats>,
     limits: Limits,
     /// Kept alive for the lifetime of the engine; workers hold their own handle.
@@ -283,7 +288,7 @@ impl Engine {
             self.stats.refused_queue.fetch_add(1, Ordering::Relaxed);
             return false;
         }
-        let dk = (crate::cache::hash_path(&r.path), r.tw, r.th);
+        let dk = (crate::cache::hash_path(&r.path), r.tw, r.th, r.frame_pct);
         {
             let mut f = match self.inflight.lock() {
                 Ok(f) => f,
@@ -357,7 +362,7 @@ fn worker(
     out: Sender<Msg>,
     generation: Arc<AtomicU64>,
     wanted: Arc<Mutex<HashSet<u64>>>,
-    inflight: Arc<Mutex<HashSet<(u64, u32, u32)>>>,
+    inflight: InFlight,
     stats: Arc<Stats>,
     mem: Arc<MemoryBudget>,
     cache: Option<Arc<DiskCache>>,
@@ -369,7 +374,12 @@ fn worker(
             None => return,
         };
         stats.queue_len.fetch_sub(1, Ordering::Relaxed);
-        let dk = (crate::cache::hash_path(&req.path), req.tw, req.th);
+        let dk = (
+            crate::cache::hash_path(&req.path),
+            req.tw,
+            req.th,
+            req.frame_pct,
+        );
         let clear = || {
             if let Ok(mut f) = inflight.lock() {
                 f.remove(&dk);
@@ -390,12 +400,19 @@ fn worker(
         }
 
         let t0 = Instant::now();
-        let key = Key::new(&req.path, req.src_size, req.src_mtime, req.tw, req.th);
+        let key = Key::new(
+            &req.path,
+            req.src_size,
+            req.src_mtime,
+            req.tw,
+            req.th,
+            req.frame_pct,
+        );
 
         // Cache first: a warm hit is ~0.2 ms and must not be re-decoded.
         if let Some(c) = &cache {
             let t = Instant::now();
-            if let Some((px, cw, ch, kk, dd)) = c.get(&key) {
+            if let Some((px, cw, ch, kk, dd, sw, sh)) = c.get(&key) {
                 stats.cache_hits.fetch_add(1, Ordering::Relaxed);
                 let (w, h) = (cw, ch);
                 let _ = out.send(Msg {
@@ -404,8 +421,8 @@ fn worker(
                     outcome: Outcome::Ready {
                         w,
                         h,
-                        src_w: 0,
-                        src_h: 0,
+                        src_w: sw,
+                        src_h: sh,
                         kind: kk,
                         duration_ms: dd,
                         codec: String::new(),
@@ -435,8 +452,10 @@ fn worker(
             let est = (req.src_size / 8).clamp(24 << 20, 300 << 20);
             let _permit = mem.reserve(est);
             let td = Instant::now();
-            let res =
-                contained(|| crate::video::decode(&req.path, req.tw, req.th, 15)).and_then(|r| r);
+            let res = contained(|| {
+                crate::video::decode(&req.path, req.tw, req.th, req.frame_pct.clamp(1, 99) as u32)
+            })
+            .and_then(|r| r);
             let decode_ms = td.elapsed().as_secs_f64() * 1e3;
             stats
                 .decode_us
@@ -450,7 +469,16 @@ fn worker(
                     stats.decoded.fetch_add(1, Ordering::Relaxed);
                     stats.full.fetch_add(1, Ordering::Relaxed);
                     if let Some(c) = &cache {
-                        c.put(&key, v.width, v.height, &v.px, 1, dur);
+                        c.put(
+                            &key,
+                            v.width,
+                            v.height,
+                            &v.px,
+                            1,
+                            dur,
+                            v.src_width,
+                            v.src_height,
+                        );
                     }
                     let _ = out.send(Msg {
                         id: req.id,
@@ -563,7 +591,7 @@ fn worker(
                     DecodePath::Cache => 0,
                 };
                 if let Some(c) = &cache {
-                    c.put(&key, d.w, d.h, &d.px, 0, 0);
+                    c.put(&key, d.w, d.h, &d.px, 0, 0, probe.width, probe.height);
                 }
                 let _ = out.send(Msg {
                     id: req.id,

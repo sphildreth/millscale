@@ -875,13 +875,17 @@ fn draw_detailed(app: &App, p: &mut Pen, id: PaneId, lr: Rect) {
         } else {
             th::TEXT
         };
-        let dim = if cursor { sel_fg } else { th::TEXT_DIM };
+        let dim = if cursor && selected {
+            sel_fg
+        } else {
+            th::TEXT_DIM
+        };
         let (icon, icon_col) = ic::kind_icon(
             tab.is_dir(item),
             tab.dtype(item) == millscale_io::DT_LNK,
             tab.ext(item),
         );
-        let icon_col = if cursor { sel_fg } else { icon_col };
+        let icon_col = if cursor && selected { sel_fg } else { icon_col };
         let ib = y + (row_h - 17) / 2;
         p.icon(icon, body.x + 9, ib, 17, icon_col);
         let base = y + (row_h as f32 + p.m.type_.body * 0.72) as i32 / 2;
@@ -2236,8 +2240,9 @@ fn draw_menu(app: &App, p: &mut Pen) {
     p.round(r, 6, th::ELEVATED);
     p.stroke_round(r, 6, th::BORDER_STRONG, 1);
     let rows = app.menu_rows(r);
+    let entries = app.menu_entries();
     for (i, rr) in rows.iter().enumerate() {
-        let (cmd, label) = menu_items()[i];
+        let (cmd, label) = entries[i];
         let hot = i == app.menu.sel || app.hover == Hover::MenuRow(i);
         if hot {
             p.round(*rr, 4, th::HOVER);

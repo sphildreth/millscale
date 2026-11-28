@@ -55,8 +55,9 @@ at least 320×220 px. Layout choice is persisted.
 * Up navigates to the parent; Home navigates to the configured start directory.
 * Breadcrumb segments are buttons. Clicking the empty tail of the breadcrumb bar or
   pressing `Ctrl+L` turns the bar into a path input (Enter commits, Escape cancels).
-* Enter opens the selected directory. Double-click does the same. Files are never
-  opened implicitly; `Open Externally` is an explicit command.
+* Enter opens the selected directory. Double-click does the same. On a file,
+  Enter/double-click opens the native Quick Look preview; files are never launched
+  implicitly. `Open Externally` remains an explicit command.
 * Refresh rescans, preserving the selected entry identity where possible.
 * Filter (`Ctrl+F`) is a substring match over the displayed name bytes (case-folded
   ASCII, lossy UTF-8 for display only), applied to the active tab; `Escape` clears it.
@@ -81,15 +82,17 @@ Keyboard: arrows, Home/End, PgUp/PgDn, Space (Quick Look), Enter (open), Tab
 Text fields consume their own keys. Escape closes the top overlay or cancels the active
 edit before it can close the application.
 
-Selection is preserved through refresh, sort and filter by entry identity. Unknown
-metadata renders `…`, never `0 B`. Symlinks show their own type and are not followed
-for previews. Negative selection is not possible.
+Selection is preserved through refresh and sort by entry identity; filtering prunes
+non-visible entries from the selection. Unknown metadata renders `…`, never `0 B`.
+Symlinks show their own type (link icon and size), while a preview may follow the
+link when the target is a regular file and within decoder bounds. Negative
+selection is not possible.
 
 ## 5. Commands
 
 One registry (`commands.rs`) provides id, label, description, shortcut, category and
-availability. Keyboard, toolbar, context menu and command palette resolve through the
-same entries; no duplicated action logic.
+availability. Keyboard, toolbar, F-key strip, application menu, right-click context menu and
+command palette resolve through the same entries; no duplicated action logic.
 
 | Shortcut | Command | State in v0.1.0 |
 |---|---|---|
@@ -134,7 +137,7 @@ persisted but their manager UI remains disabled in v0.1.0 (marked "unsupported")
 ## 7. Quick Look and the native viewer
 
 `Space` opens Quick Look for the selected entry; `F3` opens the same content in a
-full-window native viewer. The overlay shows:
+larger (90% window) native viewer. The overlay shows:
 
 * large image or representative video still, aspect-preserved, no upscaling beyond 1×;
 * name, parent path, size, type, dimensions, modified time;
@@ -201,7 +204,25 @@ fields support Home/End/Delete/Backspace/Left/Right, selection by drag is not re
 High contrast is inherent in the palette; display scaling follows the X11 server's DPI
 for text metrics where available. Tab is never stolen from text inputs.
 
-## 13. Out of scope for v0.1.0
+## 13. Implementation status (Session 01)
+
+Implemented and exercised: multipane layouts and draggable dividers, tabs and
+history, detailed and gallery views, selection modifiers, breadcrumb/path editor,
+live filter, hidden files, bookmarks, command palette, context/app menus, Quick
+Look, larger viewer, text previews, read-only Properties, settings persistence,
+session restore, diagnostics, F-key strip, cache self-healing/ownership and ASF
+WMV2 random access.
+
+Deliberately unavailable and visibly disabled: all write operations, external
+editor/terminal launch, clipboard integration, named-workspace editing, shortcut
+rebinding. Not implemented but not advertised: playback/audio, recursive content
+search, plugin surface, background indexing, update checks, native Wayland.
+
+Known visual deviations: DejaVu Sans instead of the reference's Inter-like face;
+Quick Look has no playback controls by design; screenshots show the expanded
+sidebar. See `design/ui/implementation/README.md`.
+
+## 14. Out of scope for v0.1.0
 
 Write operations, external editor/terminal launch, playback/audio, drag-and-drop
 transfers, recursive content search, plugin/extension surface, automatic indexing,
