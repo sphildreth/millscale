@@ -1,0 +1,163 @@
+//! MillScale native video thumbnail engine (pure Rust, no C, no external processes).
+//!
+//! Scope is deliberately narrow: find one independently-decodable picture near a
+//! requested position, decode it, scale the *YUV planes* to thumbnail size, and
+//! convert to RGB once. No playback, no audio, no transcoding.
+
+pub mod asf_wmv;
+pub mod color;
+pub mod inventory;
+pub mod metrics;
+pub mod mp4_demux;
+pub mod mp4_h264;
+pub mod resize;
+
+use std::path::Path;
+
+#[derive(Clone, Copy, Debug)]
+pub struct ThumbParams {
+    pub width: u32,
+    pub height: u32,
+    /// Where in the file to sample, in percent of duration.
+    pub position_pct: u32,
+}
+
+impl Default for ThumbParams {
+    fn default() -> Self {
+        Self {
+            width: 160,
+            height: 90,
+            position_pct: 15,
+        }
+    }
+}
+
+/// Decoded planes at native resolution. 8-bit 4:2:0 only for now.
+pub struct DecodedYuv {
+    pub width: u32,
+    /// Colour matrix chosen for this stream (VUI metadata when present).
+    pub matrix: color::Matrix,
+    pub range: color::Range,
+    pub height: u32,
+    pub y: Vec<u8>,
+    pub cb: Vec<u8>,
+    pub cr: Vec<u8>,
+    pub pts_ms: u64,
+    pub keyframe: bool,
+}
+
+pub struct Thumb {
+    pub width: u32,
+    pub height: u32,
+    pub rgb: Vec<u8>,
+    pub src_width: u32,
+    pub src_height: u32,
+    pub pts_ms: u64,
+    pub codec: String,
+    pub path: metrics::Phases,
+}
+
+#[derive(Debug)]
+pub enum MediaError {
+    Unsupported(String),
+    Malformed(String),
+    Io(String),
+    Decode(String),
+    Budget(String),
+}
+
+impl std::fmt::Display for MediaError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            MediaError::Unsupported(s) => write!(f, "unsupported: {s}"),
+            MediaError::Malformed(s) => write!(f, "malformed: {s}"),
+            MediaError::Io(s) => write!(f, "io: {s}"),
+            MediaError::Decode(s) => write!(f, "decode: {s}"),
+            MediaError::Budget(s) => write!(f, "budget: {s}"),
+        }
+    }
+}
+
+impl std::error::Error for MediaError {}
+
+pub type Result<T> = std::result::Result<T, MediaError>;
+
+/// `CodecId`'s Debug form is `CodecId("h264")`; extract the inner name.
+pub fn codec_name(id: &impl std::fmt::Debug) -> String {
+    let d = format!("{id:?}");
+    let inner = d
+        .trim_start_matches("CodecId(")
+        .trim_end_matches(')')
+        .trim_matches('"');
+    if inner.is_empty() {
+        d
+    } else {
+        inner.to_string()
+    }
+}
+
+/// Sniff the container from the first bytes of the file.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Container {
+    Mp4,
+    Asf,
+    Matroska,
+    Avi,
+    Unknown,
+}
+
+pub fn sniff(path: &Path) -> Result<Container> {
+    use std::io::Read;
+    let mut f = std::fs::File::open(path).map_err(|e| MediaError::Io(e.to_string()))?;
+    let mut head = [0u8; 16];
+    let n = f
+        .read(&mut head)
+        .map_err(|e| MediaError::Io(e.to_string()))?;
+    if n < 12 {
+        return Err(MediaError::Malformed("file too short".into()));
+    }
+    Ok(if &head[4..8] == b"ftyp" {
+        Container::Mp4
+    } else if &head[0..4] == b"\x30\x26\xB2\x75" {
+        Container::Asf
+    } else if &head[0..4] == b"\x1A\x45\xDF\xA3" {
+        Container::Matroska
+    } else if &head[0..4] == b"RIFF" && &head[8..12] == b"AVI " {
+        Container::Avi
+    } else {
+        Container::Unknown
+    })
+}
+
+/// Extract a thumbnail from any supported file.
+pub fn thumbnail(path: &Path, p: ThumbParams) -> Result<Thumb> {
+    let t0 = std::time::Instant::now();
+    let container = sniff(path)?;
+    let mut t = metrics::Phases::default();
+    let (yuv, codec, mut phases) = match container {
+        Container::Mp4 => mp4_h264::decode_keyframe(path, p.position_pct)?,
+        Container::Asf => asf_wmv::decode_keyframe(path, p.position_pct)?,
+        other => return Err(MediaError::Unsupported(format!("container {other:?}"))),
+    };
+    phases.total_ms = t0.elapsed().as_secs_f64() * 1e3;
+    let _ = &mut t;
+    let (tw, th) = resize::fit(yuv.width, yuv.height, p.width, p.height);
+    // Scale the planes first, convert once at thumbnail size.
+    let t2 = std::time::Instant::now();
+    let rgb = color::yuv420_to_rgb_scaled(&yuv, tw, th, yuv.matrix, yuv.range)?;
+    let convert_ms = t2.elapsed().as_secs_f64() * 1e3;
+    Ok(Thumb {
+        width: tw,
+        height: th,
+        rgb,
+        src_width: yuv.width,
+        src_height: yuv.height,
+        pts_ms: yuv.pts_ms,
+        codec,
+        path: metrics::Phases {
+            convert_ms,
+            total_ms: t0.elapsed().as_secs_f64() * 1e3,
+            ..phases
+        },
+    })
+}

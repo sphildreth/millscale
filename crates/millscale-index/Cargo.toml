@@ -1,0 +1,9 @@
+[package]
+name = "millscale-index"
+description = "Sort keys, name index, and viewport model for MillScale."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+millscale-io = { workspace = true }

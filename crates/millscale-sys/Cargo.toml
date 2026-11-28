@@ -1,0 +1,9 @@
+[package]
+name = "millscale-sys"
+description = "Raw Linux syscalls for MillScale. Zero dependencies, no libc bindings."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+# Deliberately empty. MillScale talks to the kernel through inline asm.

@@ -1,0 +1,39 @@
+
+  content engine benchmark
+  /var/tmp/millscale-fixtures/photos
+  8000 images, cell 144x98, 3 workers, queue 256, mem 320 MiB, cache 256 MiB at bench-results/thumbs
+
+  ── cold (empty cache)
+     time to first thumbnail       5.75 ms   (avg over 8 viewports)
+     viewport complete           202.88 ms   (5.64 ms/image over 36 cells)
+     throughput                   177.4 images/s   (288 images total)
+     decode paths              exif 72 · jpeg-scaled 216 · full 0 · cache-hit 0
+     cache                     288 entries, 13.5/256 MiB, 0 hits, 288 misses, 0 corrupt, 0 stale
+     memory                    peak 9 MiB, sustained 9 MiB (start 4)
+     cpu                       191% of one core over 1.62 s wall (191% mean)
+     disk reads                47.6 MiB from storage (48720 KiB), 43815492 bytes reported by engine
+     abandonment               stale 0 · unwanted 0 · queue-refused 0 · dedup 0 · failures 0
+     engine queue              0 pending at end, mem waits 0 ms
+
+  ── warm (populated cache)
+     time to first thumbnail       0.12 ms   (avg over 8 viewports)
+     viewport complete             1.57 ms   (0.04 ms/image over 36 cells)
+     throughput                 22626.9 images/s   (288 images total)
+     decode paths              exif 0 · jpeg-scaled 0 · full 0 · cache-hit 288
+     cache                     288 entries, 13.5/256 MiB, 288 hits, 288 misses, 0 corrupt, 0 stale
+     memory                    peak 8 MiB, sustained 8 MiB (start 8)
+     cpu                       236% of one core over 0.01 s wall (236% mean)
+     disk reads                0.0 MiB from storage (0 KiB), 0 bytes reported by engine
+     abandonment               stale 0 · unwanted 0 · queue-refused 0 · dedup 0 · failures 0
+     engine queue              0 pending at end, mem waits 0 ms
+
+  ── fault injection
+     baseline                 36 ok, 0 failed
+     corrupted 288 files      36 ok, 0 failed; 36 detected corrupt, 36 regenerated
+     cache deleted            36 ok, 0 failed; 36 misses, 36 writes
+     image replaced           1 regenerated; 1 stale detected, 1 writes
+     malformed images         25 of 25 rejected cleanly in 0 ms, no crash: true
+     transient failure retry  recovered after replacing the file: true
+     rapid scroll             1440 submitted, stale 1296, unwanted 0 dropped; final viewport 36 ready
+
+

@@ -1,0 +1,9 @@
+[package]
+name = "millscale-io"
+description = "The MillScale I/O engine: enumerate, stat, copy, move, walk."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+millscale-sys = { workspace = true }

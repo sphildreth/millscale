@@ -1,0 +1,50 @@
+# Roadmap and initial work backlog
+
+Proposed sequencing for the new repository; milestone dates are deliberately unset.
+
+| Milestone | Version | Exit criteria |
+|---|---|---|
+| M0 — Reproducible PoC import | 0.0.1 | CI/workstation build, tests, smoke, baseline and provenance verified |
+| M1 — Trustworthy foundation | 0.1.0 | Read-only, safe cache and decode limits, ASF seek, fuzz, stable pane model, performance validation |
+| M2 — Media workspace alpha | 0.2.0 | Corpus-driven codec coverage, flexible panes, polished browsing, native still previews and workspaces |
+| M3 — File-manager alpha | 0.3.0 | Correct copy/move/rename/trash and desktop integration, X11 and native Wayland path |
+| M4 — Daily-driver beta | 0.4.0 | RPM, config, real usage, endurance, release and security review |
+| Stable | 1.0.0 | Maintainer-approved usability, safety, compatibility, support and regression criteria |
+
+## Initial backlog
+
+All items are open at import. P0 means milestone blocker, not permission to implement
+out of order. No new issue may be considered done until its acceptance evidence exists.
+
+| ID | Priority / milestone | Work item | Acceptance evidence |
+|---|---|---|---|
+| MS-001 | P0 M0 | Reproduce locked workspace | Fedora + CI test/build logs; GUI smoke; exact toolchain and host metadata |
+| MS-002 | P0 M0 | Provenance, dependency and license review | Confirm ownership; audit dependency source/features/build scripts, MPL obligations and synthetic fixtures; no personal assets |
+| MS-003 | P0 M0 | Baseline capture | Re-run small synthetic and local media tests, aggregate metrics, separate import tag |
+| MS-010 | P0 M1 | Cache trust boundary | No recursive arbitrary deletion, symlink traversal or collisions; concurrent/cache fault tests |
+| MS-011 | P0 M1 | Unsafe/ABI/parser audit | FD ownership, checked bounds and malformed input tests; resolve safety defects |
+| MS-012 | P0 M1 | Enforce global budgets and decoder isolation | Peak process + helper memory, queue/byte/frame/time limits; stale work discarded; crash and hung-worker recovery |
+| MS-013 | P0 M1 | Fuzz parser/decoder paths | Reproducible fuzz targets and bounded runs, retained sanitized minimized regression seeds |
+| MS-020 | P0 M1 | ASF indexed and unindexed random access | Long WMV2 fixtures, correct frame/PTS, no unbounded sequential decode, per-path benchmark |
+| MS-021 | P0 M1 | MP4 demux and frame correctness | Independent references, sample bounds, valid padding vs truncation; 96-file MP4 regression if local corpus available |
+| MS-022 | P0 M1 | Full local video inventory | Aggregate per-container/codec/profile/resolution coverage with failures in denominator |
+| MS-030 | P0 M1 | Pane identity and target model | No fixed two-slot assumptions in state/scheduler; two-pane UI retained; headless state tests |
+| MS-031 | P0 M1 | Navigation and sorting correctness | Raw filename identity, stable selection, globally correct eventual size/date sort, unknown metadata/symlinks |
+| MS-032 | P0 M1 | Event and worker audit | No steady-state blocking FS/cache I/O on UI thread; stale generation and slow mount isolation tests |
+| MS-040 | P0 M1 | Integrated reliability and performance | 30-min soak, cold/warm, cache failures, mixed-video/photo stress, full report; controlled Nemo comparison where possible |
+| MS-101 | P0 M2 | Modern native video coverage | MKV/H.264, MP4/HEVC, codec-specific correctness/robustness and success rates |
+| MS-102 | P0 M2 | Legacy native video coverage | AVI/H.264/MPEG-4/MJPEG; WMV3/VC-1/WMV1 per inventory, legal fixtures and tests |
+| MS-103 | P0 M2 | Workspace UX and visual design | Approved layout, density, shortcuts, active/target cues; flexible 1–4 panes; shared budgets |
+| MS-104 | P1 M2 | Native previews and metadata | Correct video duration and still previews, image rotation, text preview; bounded reads |
+| MS-105 | P1 M2 | Progressive display and table optimization | Measured gains on huge dirs/long media, no sort/selection or safety regression |
+| MS-201 | P0 M3 | Safe file operations | Plan/commit/cancel/conflict/ENOSPC/race tests; copy/move/rename/trash; no source deletion on failure |
+| MS-202 | P0 M3 | Desktop integration | Clipboard, drag/drop, file associations, file change notifications, scoped watches |
+| MS-203 | P0 M3 | Linux window backend | Native Wayland and X11 compatibility, input, scaling, accessibility review |
+| MS-301 | P0 M4 | Release packaging and readiness | RPM, reproducible builds, documented dependencies, license notices, daily-driver and endurance signoff |
+| MS-401 | P2 Later | Optional external actions | Explicit argv-based user action only; no plugins on browsing hot path |
+
+## What not to do next
+
+Do not publish packages, add a plugin framework, move to a GPU renderer without evidence,
+rewrite the working parser for elegance, or add write operations before safety design.
+Do not interpret M1 as an invitation to implement the entire roadmap in one agent run.

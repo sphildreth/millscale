@@ -1,0 +1,16 @@
+[package]
+name = "millscale-bench"
+description = "Nanosecond-resolution benchmark harness for the MillScale engine."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "millscale-bench"
+path = "src/main.rs"
+
+[dependencies]
+millscale-sys = { workspace = true }
+millscale-io = { workspace = true }
+millscale-index = { workspace = true }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }

@@ -1,0 +1,96 @@
+# Implementation plan — where to start
+
+## M0 — import and verify (first session)
+
+1. Import this source tree into the empty repository. Keep version 0.0.1 until the
+   baseline is reproduced; commit the import separately from later changes.
+2. Run `./scripts/check.sh` on Fedora 45/x86_64 and in GitHub CI. Record exact `rustc -Vv`,
+   `cargo -V`, kernel, display session and locked dependency tree. Confirm all 11 media
+   correctness tests and workspace targets. Fix only import/build blockers.
+3. Launch `cargo run --locked --release -- --no-cache` with synthetic fixtures; verify
+   independent panes, listing/thumbnail/preview navigation, telemetry, clean exit.
+   Test a new private temporary cache separately. No destructive source operations.
+4. Check fixture provenance, notices, licenses and local-only benchmark data; review
+   `docs/IMPORT.md`. Record a baseline commit/hash and tag `v0.0.1` only after validation.
+5. Reproduce a small synthetic benchmark and a local media benchmark (do not upload
+   paths, source data, thumbnails or unredacted logs). Treat historical results as
+   reported, not measurements of this imported build.
+
+Gate: build/test/launch reproducible; clean repository; baseline commit recorded;
+no feature implementation. CI is prepared but not yet executed.
+
+## M1 — trustworthy read-only foundation (v0.1.0)
+
+Work one item at a time, each with a separate commit and tests. The ordering is
+intentional; safety defects precede new media formats and additional panes. Do not
+silently defer the ASF work again. See backlog IDs in [ROADMAP.md](ROADMAP.md).
+
+### M1.1 — safety and correctness audit (MS-010..013)
+
+- Independently audit cache path ownership, symlinks, arbitrary directory clearing,
+  cache key collisions/multiple sizes and CRC coverage. Replace unsafe cache clearing
+  and startup sweep, use unique atomic writes, enforce limits. Fault tests use only
+  fresh disposable dirs. Keep production browsing source read-only.
+- Audit raw syscall wrappers, FD lifecycle, bounds, errors and media parser/decode
+  assumptions. Audit `unsafe`, overflow and `panic=abort`. Add negative test fixtures.
+- Measure actual scheduler memory, bound all queues and returned buffers; introduce
+  containment for unsafe/hostile decoding if needed. Prove budgets with forced failures.
+- Add and run bounded fuzz targets for MP4, ASF and decoder boundaries; record seeds,
+  runtime and crashes. Gate on no known reproducible crashes or out-of-bounds access.
+
+Gate: no known arbitrary cache deletion or source modification; malformed content
+fails safely without crashing/hanging UI; all tests and explicit limits demonstrated.
+
+### M1.2 — ASF random access and MP4 correctness (MS-020..022)
+
+- Implement ASF Simple Index access and bounded unindexed seek, reassembly and
+  keyframe validation. Demonstrate long real WMV2 sample extraction near requested
+  position, with no linear traversal of the entire timeline. Add legally shareable
+  synthetic and reference fixtures, preserve independent same-frame oracle comparison.
+- Close MP4 validation gaps: sample offsets/size, arithmetic, trailing padding vs
+  truncation, supported sample descriptions, multiple slices, color/rotation policy.
+- Inventory actual large mixed-video directories locally; report aggregate counts only.
+  Distinguish unsupported containers/codecs and file failures. Do not optimize for the
+  97-file H.264-heavy sample alone.
+
+Gate: MP4 regression suite passes; indexed/unindexed ASF benchmarks and tests;
+coverage report includes every discovered candidate. If ASF cannot be completed,
+record exact blocker and evidence; no success claim or silent scope change.
+
+### M1.3 — pane architecture and responsive browsing (MS-030..032)
+
+- Extract stable pane IDs and active/target state from fixed arrays, including
+  telemetry, worker messages and cancellation generations. Keep the visible dual-pane
+  layout while refactoring; do not implement an elaborate tiling manager yet.
+- Correct selection persistence, raw filenames, hidden files, unknown metadata and
+  global size/date sorting. Preserve virtualization; benchmark regressions.
+- Define backend-independent event and rendering interfaces without adding a
+  heavyweight UI framework. Audit steady-state blocking calls and network-mount
+  isolation; move telemetry/cache I/O off the UI path.
+
+Gate: headless pane/state tests cover pane removal, reorder, stale messages and target
+ambiguity; GUI retains the baseline experience. No file-operation UI yet.
+
+### M1.4 — integrated gate (MS-040)
+
+- Test cold/warm local media, actual mixed directories, 8k photos, large directory
+  fixtures, 30-minute endurance, cache recovery and two visible panes.
+- Compare with baseline and, in an isolated session, Nemo using equivalent work.
+- Document passed/missed targets and limits. Release v0.1.0 only when mandatory
+  M1 safety and correctness gates are met; performance misses require explicit
+  maintainer disposition, never hidden regression. Update README support matrix.
+
+## After the foundation
+
+M2: expand native codecs and one-to-four-pane UI, design-approved styling, navigation
+and workspace polish. M3: implement safe file operations, desktop integration,
+Wayland, change monitoring. M4: package a daily-driver beta after reliability and
+performance acceptance. Details and backlog in [ROADMAP.md](ROADMAP.md).
+
+## How to work
+
+Each coding task begins with an issue and explicit acceptance criteria. Architect
+specifies behavior and tests; Developer implements only the approved scope; Reviewer
+independently checks the diff, tests, benchmark validity and invariants. Agent reports
+must contain changed files, commands actually run, outcomes, remaining issues and
+measured vs estimated values. Do not rewrite or discard measured code casually.

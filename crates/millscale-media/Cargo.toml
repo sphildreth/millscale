@@ -1,0 +1,15 @@
+[package]
+name = "millscale-media"
+description = "Pure-Rust video thumbnail engine: container indexing, keyframe decode, YUV resize."
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+millscale-sys = { workspace = true }
+oxideav-h264 = "0.1"
+wmv-decoder = { version = "0.2.0", default-features = false, features = ["video-only"] }
+fast_image_resize = "5"
+
+[dev-dependencies]
+# deliberately none: tests must run without ffmpeg or any native library

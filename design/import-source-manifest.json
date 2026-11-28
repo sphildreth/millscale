@@ -1,0 +1,260 @@
+{
+  "notes": "Source and fixture file hashes at import; matches_poc compares original archive bytes.",
+  "files": [
+    {
+      "path": "crates/millscale-bench/Cargo.toml",
+      "sha256": "92b14d70a3ad794a98c9304f2a198598e7054bc333e7533828a48db0739c250d",
+      "matches_poc": true
+    },
+    {
+      "path": "crates/millscale-bench/src/bin/evict.rs",
+      "sha256": "9b1de1e20b3c754a2ac1809cbbc8b523bf43823d15d1c6d302e3ff247ebd2dc1",
+      "matches_poc": true
+    },
+    {
+      "path": "crates/millscale-bench/src/bin/fixtures.rs",
+      "sha256": "f6f78f5a04caa9c0ca60a73369c87a77bba07c26e1e1e564ef04373f06da8c6e",
+      "matches_poc": true
+    },
+    {
+      "path": "crates/millscale-bench/src/main.rs",
+      "sha256": "a9262fd00576fa9d8445265596a700763453613c5cb581c7348af37a5bdd77f0",
+      "matches_poc": true
+    },
+    {
+      "path": "crates/millscale-content/src/bin/thumbbench.rs",
+      "sha256": "c108a97543e8f64af2def452a24b6dbb8248a8f8b49dc17dd9d27827d4f6321d",
+      "matches_poc": true
+    },
+    {
+      "path": "crates/millscale-content/src/cache.rs",
+      "sha256": "f568de52e73927ed66665617aed46a54c504cd42a03f1405f513b4e0f0e6a906",
+      "matches_poc": true
+    },
+    {
+      "path": "crates/millscale-content/src/decode.rs",
+      "sha256": "6c8c6f84cd9393efcbe4d54244ac1da9cd73e88bbaec44271cc9e8d26ce8ba8c",
+      "matches_poc": true
+    },
+    {
+      "path": "crates/millscale-content/src/engine.rs",
+      "sha256": "1506c7da042e5a0e7ff2d281a5ef6a7b23ec402a6ec82de4a5c0c483cf6d94c9",
+      "matches_poc": true
+    },
+    {
+      "path": "crates/millscale-content/src/lib.rs",
+      "sha256": "bead7ce20b18c6d34efe41717c9d6402f6653414afc5c011b955b175ca00fce6",
+      "matches_poc": true
+    },
+    {
+      "path": "crates/millscale-content/src/probe.rs",
+      "sha256": "40894fb896ecdf1726732be73a8f28abf137b6c1e0354147516b27924e1e5949",
+      "matches_poc": true
+    },
+    {
+      "path": "crates/millscale-content/src/video.rs",
+      "sha256": "3a31c8b981006600564ae29b2eeebd6712246bb18b06be84dc8d576b56924f74",
+      "matches_poc": true
+    },
+    {
+      "path": "crates/millscale-gui/src/gfx.rs",
+      "sha256": "e1596eb1842fcf2eb769330f4eba023ae23fd5e36e3947e97ca7052c792ccdd7",
+      "matches_poc": false
+    },
+    {
+      "path": "crates/millscale-gui/src/main.rs",
+      "sha256": "0eec7791f202fb529d5a1be698ecd996874ab09b55362ff1d56cfca0cb359cec",
+      "matches_poc": true
+    },
+    {
+      "path": "crates/millscale-gui/src/model.rs",
+      "sha256": "e3599d542da089fc47afe84dc3d19904e1141c444ae8f5327c2777659cd81543",
+      "matches_poc": true
+    },
+    {
+      "path": "crates/millscale-gui/src/telemetry.rs",
+      "sha256": "eea668dfd0859e47616d2711803721a41de8d4100bf62b9458fa0f21650b3dcb",
+      "matches_poc": true
+    },
+    {
+      "path": "crates/millscale-gui/src/work.rs",
+      "sha256": "383962b52490ed96d44fda02791722b7a3a7b9a15b80c714d2ee646dbf53c4e8",
+      "matches_poc": true
+    },
+    {
+      "path": "crates/millscale-gui/src/x11.rs",
+      "sha256": "04dd2aec89d974a6ea19873bd37e271bbcd790b8d1441b2707d3014909d1397e",
+      "matches_poc": true
+    },
+    {
+      "path": "crates/millscale-index/Cargo.toml",
+      "sha256": "5258dbae145af39d0ed03fb3a95c1c7fa23d6caad55daee52a92335a267cf876",
+      "matches_poc": true
+    },
+    {
+      "path": "crates/millscale-index/src/lib.rs",
+      "sha256": "123cd0741cb28f15a8e38a7cee429fca2350e6e785e5721ee805f8f7a68aefe7",
+      "matches_poc": true
+    },
+    {
+      "path": "crates/millscale-io/Cargo.toml",
+      "sha256": "71391fe1627f2c5548184b089dca3a130b31f3c038d753acba83c6ce9552b9f1",
+      "matches_poc": true
+    },
+    {
+      "path": "crates/millscale-io/src/copy.rs",
+      "sha256": "e2eae5bb492c61c36b14b5864e4eb9bfdcf24d787596551a87ec47dcf41310b5",
+      "matches_poc": true
+    },
+    {
+      "path": "crates/millscale-io/src/dirent.rs",
+      "sha256": "a6e43e27fc3b45f93561ab22b5c4024300d9dc7c2af72c9e6afc71946b3ca9b3",
+      "matches_poc": true
+    },
+    {
+      "path": "crates/millscale-io/src/lib.rs",
+      "sha256": "8582faf733c1b19f0bfb4a6b1a57aa4afc3c4bc72c8ce6860adbd9dab3e4f3a3",
+      "matches_poc": true
+    },
+    {
+      "path": "crates/millscale-io/src/statx.rs",
+      "sha256": "5b0b67b66d70794d341ca52ea4ddb49b1fbd1296e3126baa6a2ba8d71349a4e7",
+      "matches_poc": true
+    },
+    {
+      "path": "crates/millscale-io/src/walk.rs",
+      "sha256": "141cee8308c52a807771567d6104cf1904b71867ff9f84cfc564ade402a82a6f",
+      "matches_poc": true
+    },
+    {
+      "path": "crates/millscale-media/Cargo.toml",
+      "sha256": "91778363f61d12788a94f3c6d937bc67210b6810a0ed4b188e0302c45665705b",
+      "matches_poc": true
+    },
+    {
+      "path": "crates/millscale-media/fixtures/mp4_h264_320x180_4s.mp4",
+      "sha256": "e12bdf00bd8f34fc9ffe7f9c6a710aa99fe336ea09f8ca6352713ad305cbf58e",
+      "matches_poc": true
+    },
+    {
+      "path": "crates/millscale-media/fixtures/ref_full_mp4.ppm",
+      "sha256": "2300567995925ea1dea3cfc5a5aadbcd89cc1c2f5d1da7f3db26e0ebb8f4ff37",
+      "matches_poc": true
+    },
+    {
+      "path": "crates/millscale-media/fixtures/ref_full_wmv2.ppm",
+      "sha256": "c9f77fa182acf4c29b1ce7ed0075e8a2329dec54fb18adfd2f9198a101a42343",
+      "matches_poc": true
+    },
+    {
+      "path": "crates/millscale-media/fixtures/ref_thumb_mp4.ppm",
+      "sha256": "6eb2c72f8577aab1b9bd516208b3b2837078245d492621c9724117c4c69bf9ae",
+      "matches_poc": true
+    },
+    {
+      "path": "crates/millscale-media/fixtures/ref_thumb_wmv2.ppm",
+      "sha256": "883a5aa15583cf881e4e653513288d84089fea7ca1631770a5394b9e6efa1c5d",
+      "matches_poc": true
+    },
+    {
+      "path": "crates/millscale-media/fixtures/wmv1_320x180_4s.wmv",
+      "sha256": "21b753fe6077c7d52b6641679e8ab7d5ca720e6aa49ade959e82c7d10db276cc",
+      "matches_poc": true
+    },
+    {
+      "path": "crates/millscale-media/fixtures/wmv2_320x180_4s.wmv",
+      "sha256": "914db3d2edb5149003f8fb439bb6a17d99946c64acdbec8a5f7e30ab7b37e590",
+      "matches_poc": true
+    },
+    {
+      "path": "crates/millscale-media/src/asf_wmv.rs",
+      "sha256": "55fea9c07f3cdf10a4fb6e8233566045245d6de4f6e0ec8e0f33c3480971d432",
+      "matches_poc": true
+    },
+    {
+      "path": "crates/millscale-media/src/bin/media-bench.rs",
+      "sha256": "de4aa44da8fb8b05c9882dfe2dac2a1b1e4eccefd7c1044fd74ce5920ea40d4b",
+      "matches_poc": true
+    },
+    {
+      "path": "crates/millscale-media/src/bin/media-inventory.rs",
+      "sha256": "78c38d0833f1957d4e6c500c293481d49d928c819d86372ece835b44477e47b4",
+      "matches_poc": true
+    },
+    {
+      "path": "crates/millscale-media/src/bin/media-thumb.rs",
+      "sha256": "ecc2bd27aa878ed9a6375fb17ce85b8bce268d20bf1f094751fb24d4d55730d0",
+      "matches_poc": true
+    },
+    {
+      "path": "crates/millscale-media/src/color.rs",
+      "sha256": "341662324a52525576c77f8f5256f8fde42fa540ec225211c45a882160f7fa1e",
+      "matches_poc": true
+    },
+    {
+      "path": "crates/millscale-media/src/inventory.rs",
+      "sha256": "745c0d3ca0eb44de2a5a134916fc708b73ba121d22a7d64168177fc706e72391",
+      "matches_poc": true
+    },
+    {
+      "path": "crates/millscale-media/src/lib.rs",
+      "sha256": "6c28058c469aaaa10c95ec2c9f17e707dc226892bbbe1c770a9a57df037a1459",
+      "matches_poc": true
+    },
+    {
+      "path": "crates/millscale-media/src/metrics.rs",
+      "sha256": "7aa19f171068abf01142a86c253be74622989a1b2f7c07008605c14501ca5e32",
+      "matches_poc": true
+    },
+    {
+      "path": "crates/millscale-media/src/mp4_demux.rs",
+      "sha256": "5b37dab395bed843a07b0631822286f436564f60ece0d2479a538fb76eb49911",
+      "matches_poc": true
+    },
+    {
+      "path": "crates/millscale-media/src/mp4_h264.rs",
+      "sha256": "4e098cacd3ccb213a95c9f69d41ba1f2b07242f0d6d2735880a6f9315012fd83",
+      "matches_poc": true
+    },
+    {
+      "path": "crates/millscale-media/src/resize.rs",
+      "sha256": "ea5612519d05c9423d484343a026ec35b061cf02e7f33fddd5a116e83a659508",
+      "matches_poc": true
+    },
+    {
+      "path": "crates/millscale-media/tests/correctness.rs",
+      "sha256": "6800533203941d1e599386f8622848615c2581d8a958e4cbe7e7d95377014d36",
+      "matches_poc": true
+    },
+    {
+      "path": "crates/millscale-sys/Cargo.toml",
+      "sha256": "ce4e1a9e3e7d77bc8e16062162c27b7443fadb659106c04de7f86d6a0e896df9",
+      "matches_poc": true
+    },
+    {
+      "path": "crates/millscale-sys/src/consts.rs",
+      "sha256": "a35acc409f098e3e879fadc88c28bde3c480adfca11025ddcf053d2d0ebf501d",
+      "matches_poc": true
+    },
+    {
+      "path": "crates/millscale-sys/src/fs.rs",
+      "sha256": "8459b5ed4e6f98fee167a2ab9ba85cd32a0a90351343c879324b7e07989640f3",
+      "matches_poc": true
+    },
+    {
+      "path": "crates/millscale-sys/src/lib.rs",
+      "sha256": "f9c281cf68084d91ca6c8f160f3f445b425af93bfc8b93b31a73097b9eefe7ba",
+      "matches_poc": true
+    },
+    {
+      "path": "crates/millscale-sys/src/stat.rs",
+      "sha256": "374e05ffffb0fff7b85742b7708700af0c5c01f8aeb6d945bb66b04654e910b4",
+      "matches_poc": true
+    },
+    {
+      "path": "crates/millscale-sys/src/timer.rs",
+      "sha256": "dbcd088abade5fb3510cc010b4e33339a9c94856a2d0a28d80d482b999b3d6c2",
+      "matches_poc": true
+    }
+  ]
+}

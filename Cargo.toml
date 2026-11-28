@@ -1,0 +1,62 @@
+# The workspace root *is* the application package, so that `cargo run --release`
+# does the obvious thing with no arguments and no `-p` flag.
+[package]
+name = "millscale"
+description = "Dual-pane file manager performance PoC (X11, pure Rust)."
+version = "0.0.1"
+edition = "2024"
+license = "MIT"
+default-run = "millscale"
+
+[lib]
+name = "millscale_content"
+path = "crates/millscale-content/src/lib.rs"
+
+[[bin]]
+name = "millscale"
+path = "crates/millscale-gui/src/main.rs"
+
+[[bin]]
+name = "thumbbench"
+path = "crates/millscale-content/src/bin/thumbbench.rs"
+
+[dependencies]
+millscale-sys = { path = "crates/millscale-sys" }
+millscale-io = { path = "crates/millscale-io" }
+millscale-index = { path = "crates/millscale-index" }
+millscale-media = { path = "crates/millscale-media" }
+x11rb = { version = "0.14", default-features = false, features = ["allow-unsafe-code"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "bmp", "tiff", "webp"] }
+jpeg-decoder = "0.3"
+fast_image_resize = "5"
+fontdue = "0.9"
+
+[workspace]
+resolver = "3"
+members = [
+    "crates/millscale-sys",
+    "crates/millscale-io",
+    "crates/millscale-index",
+    "crates/millscale-bench",
+    "crates/millscale-media",
+]
+
+[workspace.package]
+version = "0.0.1"
+edition = "2024"
+license = "MIT"
+
+[workspace.dependencies]
+millscale-sys = { path = "crates/millscale-sys" }
+millscale-io = { path = "crates/millscale-io" }
+millscale-index = { path = "crates/millscale-index" }
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+opt-level = 3
+
+[profile.bench]
+inherits = "release"
+debug = 1

@@ -1,0 +1,35 @@
+Upstream fix for oxideav-mp4: tolerate trailing padding at end of file.
+
+oxideav-mp4 0.0.11, src/boxes.rs, read_box_header():
+
+    Ok(0) => {
+        if got == 0 {
+            return Ok(None);
+        } else {
+            return Err(Error::invalid("MP4: truncated box header"));
+        }
+    }
+
+A short read after `got > 0` bytes is reported as corruption. In practice a file
+may end with 1..7 padding bytes after the last complete box (ISO/IEC 14496-12
+does not forbid it, and real muxers emit it). Three files in our reference corpus
+do exactly this, with 1, 2 and 1 trailing bytes, and are otherwise valid.
+
+Suggested change: treat a partial header at end-of-stream as end-of-boxes, and
+keep the strict error for reads that fail for any other reason.
+
+--- a/src/boxes.rs
++++ b/src/boxes.rs
+@@ -44,7 +44,13 @@
+             Ok(0) => {
+                 if got == 0 {
+                     return Ok(None);
+                 } else {
+-                    return Err(Error::invalid("MP4: truncated box header"));
++                    // Trailing bytes shorter than a box header: treat as end of
++                    // boxes rather than corruption. A genuine truncation in the
++                    // middle of the file still fails inside the box body parsers,
++                    // which validate their own lengths.
++                    return Ok(None);
+                 }
+             }

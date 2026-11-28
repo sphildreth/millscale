@@ -1,0 +1,545 @@
+//! Pixel format, canvas, fonts and glyph cache.
+//!
+//! Everything is composed in a plain `0x00RRGGBB` canvas and uploaded with a
+//! single `PutImage` per damage rectangle. On a standard depth-24 TrueColor
+//! server the canvas bytes are already in the wire format, so upload is a
+//! zero-copy cast. If the visual has unusual masks we convert per pixel.
+
+use std::collections::HashMap;
+use std::sync::OnceLock;
+
+pub type Px = u32;
+
+#[inline(always)]
+pub const fn rgb(r: u8, g: u8, b: u8) -> Px {
+    ((r as u32) << 16) | ((g as u32) << 8) | b as u32
+}
+
+pub const BG: Px = rgb(0x18, 0x18, 0x1b);
+pub const PANE_BG: Px = rgb(0x21, 0x21, 0x25);
+pub const PANE_BG_ALT: Px = rgb(0x1e, 0x1e, 0x22);
+pub const HEADER_BG: Px = rgb(0x2c, 0x2c, 0x33);
+pub const HEADER_BG_ACTIVE: Px = rgb(0x35, 0x3f, 0x55);
+pub const COL_HEAD_BG: Px = rgb(0x26, 0x26, 0x2c);
+pub const SEL_BG: Px = rgb(0x2f, 0x3d, 0x58);
+pub const CUR_BG: Px = rgb(0x3d, 0x57, 0x84);
+pub const FG: Px = rgb(0xd6, 0xd6, 0xdc);
+pub const FG_DIM: Px = rgb(0x8b, 0x8b, 0x96);
+pub const FG_DIR: Px = rgb(0x8e, 0xb8, 0xff);
+pub const FG_LINK: Px = rgb(0x8f, 0xd6, 0xc8);
+pub const ACCENT: Px = rgb(0x62, 0xa0, 0xea);
+pub const WARN: Px = rgb(0xe5, 0xa5, 0x0a);
+pub const ERR: Px = rgb(0xe0, 0x3e, 0x3e);
+
+/// How to turn a `0x00RRGGBB` canvas into server pixels.
+pub struct PixelFormat {
+    /// True when the visual is exactly 0x00RRGGBB and needs no conversion.
+    pub identity: bool,
+    pub depth: u8,
+    lut: [u32; 768],
+}
+
+static FMT: OnceLock<PixelFormat> = OnceLock::new();
+
+pub fn set_pixel_format(depth: u8, red: u32, green: u32, blue: u32) {
+    let identity = depth == 24 && red == 0x00ff_0000 && green == 0x0000_ff00 && blue == 0x0000_00ff;
+    let mut lut = [0u32; 768];
+    let chan = |mask: u32| -> (u32, u32) {
+        if mask == 0 {
+            return (0, 0);
+        }
+        let shift = mask.trailing_zeros();
+        let max = mask >> shift;
+        (shift, max)
+    };
+    let (rs, rm) = chan(red);
+    let (gs, gm) = chan(green);
+    let (bs, bm) = chan(blue);
+    for i in 0..256u32 {
+        lut[i as usize] = ((i * rm / 255) << rs) & red;
+        lut[256 + i as usize] = ((i * gm / 255) << gs) & green;
+        lut[512 + i as usize] = ((i * bm / 255) << bs) & blue;
+    }
+    let _ = FMT.set(PixelFormat {
+        identity,
+        depth,
+        lut,
+    });
+}
+
+pub fn pixel_format() -> &'static PixelFormat {
+    FMT.get_or_init(|| PixelFormat {
+        identity: true,
+        depth: 24,
+        lut: [0; 768],
+    })
+}
+
+/// Convert a canvas to raw server bytes.
+pub fn to_wire(canvas: &[Px], out: &mut Vec<u8>) {
+    let f = pixel_format();
+    out.clear();
+    if f.identity {
+        out.reserve(canvas.len() * 4);
+        // LSB-first image order on a little-endian host: the u32 already has the
+        // right byte layout.
+        for &p in canvas {
+            out.extend_from_slice(&p.to_ne_bytes());
+        }
+    } else {
+        out.reserve(canvas.len() * 4);
+        for &p in canvas {
+            let r = (p >> 16) & 0xff;
+            let g = (p >> 8) & 0xff;
+            let b = p & 0xff;
+            let v = f.lut[r as usize] | f.lut[256 + g as usize] | f.lut[512 + b as usize];
+            out.extend_from_slice(&v.to_ne_bytes());
+        }
+    }
+}
+
+// ---------------------------------------------------------------- canvas
+
+impl Default for Canvas {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+pub struct Canvas {
+    pub w: u32,
+    pub h: u32,
+    pub px: Vec<Px>,
+}
+
+impl Canvas {
+    pub fn new() -> Self {
+        Self {
+            w: 0,
+            h: 0,
+            px: Vec::new(),
+        }
+    }
+
+    pub fn resize(&mut self, w: u32, h: u32) {
+        self.w = w;
+        self.h = h;
+        let n = (w as usize) * (h as usize);
+        self.px.resize(n, BG);
+    }
+
+    #[inline]
+    pub fn fill(&mut self, c: Px) {
+        self.px.iter_mut().for_each(|p| *p = c);
+    }
+
+    #[inline]
+    pub fn fill_rect(&mut self, x: i32, y: i32, w: i32, h: i32, c: Px) {
+        let x0 = x.max(0) as u32;
+        let y0 = y.max(0) as u32;
+        let x1 = (x + w).max(0).min(self.w as i32) as u32;
+        let y1 = (y + h).max(0).min(self.h as i32) as u32;
+        if x0 >= x1 || y0 >= y1 {
+            return;
+        }
+        for yy in y0..y1 {
+            let row = (yy as usize) * (self.w as usize);
+            self.px[row + x0 as usize..row + x1 as usize].fill(c);
+        }
+    }
+
+    #[inline]
+    pub fn blend_rect(&mut self, x: i32, y: i32, w: i32, h: i32, c: Px, a: u8) {
+        let x0 = x.max(0) as u32;
+        let y0 = y.max(0) as u32;
+        let x1 = (x + w).max(0).min(self.w as i32) as u32;
+        let y1 = (y + h).max(0).min(self.h as i32) as u32;
+        if x0 >= x1 || y0 >= y1 {
+            return;
+        }
+        for yy in y0..y1 {
+            let row = (yy as usize) * (self.w as usize);
+            for xx in x0..x1 {
+                let d = self.px[row + xx as usize];
+                self.px[row + xx as usize] = blend(d, c, a);
+            }
+        }
+    }
+
+    #[inline]
+    pub fn pixel(&mut self, x: i32, y: i32, c: Px) {
+        if x >= 0 && y >= 0 && (x as u32) < self.w && (y as u32) < self.h {
+            self.px[(y as usize) * (self.w as usize) + x as usize] = c;
+        }
+    }
+
+    /// Blit a `0x00RRGGBB` source with nearest-neighbour scaling already applied.
+    #[inline]
+    pub fn blit(&mut self, x: i32, y: i32, src: &[Px], sw: u32, sh: u32) {
+        // Defensive: a caller that passes dimensions which disagree with the
+        // buffer would otherwise read past the end.
+        if sw == 0 || sh == 0 || src.len() < (sw as usize) * (sh as usize) {
+            return;
+        }
+        let x0 = x.max(0) as u32;
+        let y0 = y.max(0) as u32;
+        let x1 = (x + sw as i32).max(0).min(self.w as i32) as u32;
+        let y1 = (y + sh as i32).max(0).min(self.h as i32) as u32;
+        if x0 >= x1 || y0 >= y1 {
+            return;
+        }
+        for yy in y0..y1 {
+            let srow = ((yy as i32 - y) as usize) * (sw as usize);
+            let drow = (yy as usize) * (self.w as usize);
+            let n = (x1 - x0) as usize;
+            let sx = (x0 as i32 - x) as usize;
+            self.px[drow + x0 as usize..drow + x0 as usize + n]
+                .copy_from_slice(&src[srow + sx..srow + sx + n]);
+        }
+    }
+}
+
+#[inline(always)]
+pub fn blend(dst: Px, src: Px, a: u8) -> Px {
+    if a == 0 {
+        return dst;
+    }
+    if a == 255 {
+        return src;
+    }
+    let ia = 255 - a as u32;
+    let a = a as u32;
+    let r = (((dst >> 16) & 0xff) * ia + ((src >> 16) & 0xff) * a) >> 8;
+    let g = (((dst >> 8) & 0xff) * ia + ((src >> 8) & 0xff) * a) >> 8;
+    let b = ((dst & 0xff) * ia + (src & 0xff) * a) >> 8;
+    (r << 16) | (g << 8) | b
+}
+
+// ---------------------------------------------------------------- fonts
+
+pub struct Glyph {
+    pub w: u32,
+    pub h: u32,
+    pub xmin: i32,
+    pub ymin: i32,
+    pub advance: f32,
+    pub cov: Vec<u8>,
+}
+
+pub struct Fonts {
+    pub regular: fontdue::Font,
+    pub bold: fontdue::Font,
+    cache: HashMap<(u16, u16, u32), Glyph>,
+    pub loaded_from: String,
+}
+
+/// Well-known font locations, checked before any directory walking.
+const KNOWN: &[&str] = &[
+    "/usr/share/fonts/dejavu-sans-fonts/",
+    "/usr/share/fonts/truetype/dejavu/",
+    "/usr/share/fonts/TTF/",
+    "/usr/share/fonts/liberation-sans-fonts/",
+    "/usr/share/fonts/truetype/liberation/",
+    "/usr/share/fonts/google-noto/",
+    "/usr/share/fonts/noto/",
+];
+
+fn find_font(candidates: &[&str]) -> Option<(Vec<u8>, String)> {
+    // Fast path: a handful of known directories. Walking all of /usr/share/fonts
+    // and calling `is_dir()` on every entry costs thousands of statx calls at
+    // startup — measurable, and exactly the kind of thing this project exists to
+    // not do.
+    for want in candidates {
+        for dir in KNOWN {
+            let p = std::path::Path::new(dir).join(want);
+            if let Ok(b) = std::fs::read(&p) {
+                return Some((b, p.display().to_string()));
+            }
+        }
+    }
+    // Slow path: walk, but with getdents64 and d_type so that classifying an
+    // entry never costs a syscall. The file manager's own engine is used to find
+    // the file manager's font.
+    let mut roots = vec![
+        std::path::PathBuf::from("/usr/share/fonts"),
+        std::path::PathBuf::from("/usr/local/share/fonts"),
+    ];
+    if let Some(data) = std::env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty()) {
+        roots.push(std::path::PathBuf::from(data).join("fonts"));
+    } else if let Some(home) = std::env::var_os("HOME") {
+        roots.push(std::path::PathBuf::from(home).join(".local/share/fonts"));
+    }
+    if let Some(home) = std::env::var_os("HOME") {
+        roots.push(std::path::PathBuf::from(home).join(".fonts"));
+    }
+    for want in candidates {
+        for root in &roots {
+            if let Some(p) = walk_find(root, want, 6) {
+                if let Ok(b) = std::fs::read(&p) {
+                    return Some((b, p.display().to_string()));
+                }
+            }
+        }
+    }
+    None
+}
+
+fn walk_find(dir: &std::path::Path, name: &str, depth: usize) -> Option<std::path::PathBuf> {
+    use millscale_io::{consts::*, dirent, fs};
+    if depth == 0 {
+        return None;
+    }
+    let mut c = dir.as_os_str().as_encoded_bytes().to_vec();
+    c.push(0);
+    let fd =
+        unsafe { fs::openat(AT_FDCWD, c.as_ptr(), O_RDONLY | O_DIRECTORY | O_CLOEXEC, 0) }.ok()?;
+    let mut buf = vec![0u8; 64 * 1024];
+    let mut table = millscale_io::NameTable::with_capacity(64);
+    let ok = dirent::scan(fd, &mut buf, &mut table).is_ok();
+    let _ = fs::close(fd);
+    if !ok {
+        return None;
+    }
+
+    let mut subdirs = Vec::new();
+    for e in &table.ents {
+        let n = e.name(&table);
+        if n == b"." || n == b".." {
+            continue;
+        }
+        let nm = std::str::from_utf8(n).ok()?;
+        if nm == name {
+            return Some(dir.join(nm));
+        }
+        if e.is_dir() {
+            subdirs.push(dir.join(nm));
+        }
+    }
+    for d in subdirs {
+        if let Some(p) = walk_find(&d, name, depth - 1) {
+            return Some(p);
+        }
+    }
+    None
+}
+
+impl Fonts {
+    pub fn load() -> Self {
+        let regular = find_font(&[
+            "DejaVuSans.ttf",
+            "LiberationSans-Regular.ttf",
+            "NotoSans-Regular.ttf",
+            "FreeSans.ttf",
+        ])
+        .or_else(|| find_font(&["Inter-Regular.ttf", "OpenSans-Regular.ttf"]))
+        .expect("no usable TTF font found in /usr/share/fonts");
+
+        let bold = find_font(&[
+            "DejaVuSans-Bold.ttf",
+            "LiberationSans-Bold.ttf",
+            "NotoSans-Bold.ttf",
+        ])
+        .map(|(b, _)| b)
+        .unwrap_or_else(|| regular.0.clone());
+
+        let settings = fontdue::FontSettings::default();
+        let loaded_from = regular.1.clone();
+        Self {
+            regular: fontdue::Font::from_bytes(regular.0, settings).expect("parse regular font"),
+            bold: fontdue::Font::from_bytes(bold, settings).expect("parse bold font"),
+            cache: HashMap::with_capacity(1024),
+            loaded_from,
+        }
+    }
+
+    fn glyph(&mut self, bold: bool, size_px: f32, ch: char) -> &Glyph {
+        let key = (size_px as u16, bold as u16, ch as u32);
+        if !self.cache.contains_key(&key) {
+            let font = if bold { &self.bold } else { &self.regular };
+            let (m, cov) = font.rasterize(ch, size_px);
+            self.cache.insert(
+                key,
+                Glyph {
+                    w: m.width as u32,
+                    h: m.height as u32,
+                    xmin: m.xmin,
+                    ymin: m.ymin,
+                    advance: m.advance_width,
+                    cov,
+                },
+            );
+        }
+        self.cache.get(&key).unwrap()
+    }
+
+    pub fn width(&mut self, size_px: f32, s: &str) -> f32 {
+        let mut w = 0.0;
+        for ch in s.chars() {
+            w += self.glyph(false, size_px, ch).advance;
+        }
+        w
+    }
+
+    pub fn width_bold(&mut self, size_px: f32, s: &str) -> f32 {
+        let mut w = 0.0;
+        for ch in s.chars() {
+            w += self.glyph(true, size_px, ch).advance;
+        }
+        w
+    }
+
+    /// Draw at (x, baseline). Returns the advance width.
+    pub fn draw(
+        &mut self,
+        cv: &mut Canvas,
+        size_px: f32,
+        bold: bool,
+        x: i32,
+        baseline: i32,
+        s: &str,
+        color: Px,
+    ) -> i32 {
+        let mut pen = x as f32;
+        for ch in s.chars() {
+            let g = self.glyph(bold, size_px, ch);
+            let gx = pen.round() as i32 + g.xmin;
+            let gy = baseline - g.ymin - g.h as i32;
+            if g.w > 0 && g.h > 0 {
+                let gx0 = gx.max(0) as u32;
+                let gy0 = gy.max(0) as u32;
+                let gx1 = (gx + g.w as i32).max(0).min(cv.w as i32) as u32;
+                let gy1 = (gy + g.h as i32).max(0).min(cv.h as i32) as u32;
+                if gx0 < gx1 && gy0 < gy1 {
+                    for yy in gy0..gy1 {
+                        let srow = ((yy as i32 - gy) as usize) * (g.w as usize);
+                        let drow = (yy as usize) * (cv.w as usize);
+                        for xx in gx0..gx1 {
+                            let a = g.cov[srow + (xx as i32 - gx) as usize];
+                            if a != 0 {
+                                let i = drow + xx as usize;
+                                cv.px[i] = blend(cv.px[i], color, a);
+                            }
+                        }
+                    }
+                }
+            }
+            pen += g.advance;
+        }
+        pen.round() as i32 - x
+    }
+
+    /// Draw, truncating with an ellipsis to fit `max_w` pixels.
+    pub fn draw_fit(
+        &mut self,
+        cv: &mut Canvas,
+        size_px: f32,
+        bold: bool,
+        x: i32,
+        baseline: i32,
+        s: &str,
+        max_w: i32,
+        color: Px,
+    ) -> i32 {
+        let full = if bold {
+            self.width_bold(size_px, s)
+        } else {
+            self.width(size_px, s)
+        };
+        if full <= max_w as f32 {
+            return self.draw(cv, size_px, bold, x, baseline, s, color);
+        }
+        let ell = "…";
+        let ell_w = self.width(size_px, ell);
+        let mut out = String::with_capacity(s.len());
+        let mut w = 0.0f32;
+        for ch in s.chars() {
+            let a = self.glyph(bold, size_px, ch).advance;
+            if w + a + ell_w > max_w as f32 {
+                break;
+            }
+            w += a;
+            out.push(ch);
+        }
+        out.push_str(ell);
+        self.draw(cv, size_px, bold, x, baseline, &out, color)
+    }
+}
+
+// ---------------------------------------------------------------- formatting
+
+pub fn fmt_size(b: u64) -> String {
+    const U: [&str; 6] = ["B", "K", "M", "G", "T", "P"];
+    if b < 1024 {
+        return format!("{b} B");
+    }
+    let mut v = b as f64;
+    let mut i = 0;
+    while v >= 1024.0 && i < U.len() - 1 {
+        v /= 1024.0;
+        i += 1;
+    }
+    if v >= 100.0 {
+        format!("{v:.0} {}", U[i])
+    } else if v >= 10.0 {
+        format!("{v:.1} {}", U[i])
+    } else {
+        format!("{v:.2} {}", U[i])
+    }
+}
+
+/// `YYYY-MM-DD HH:MM` from a Unix timestamp, UTC (deliberately TZ-free here).
+pub fn fmt_time(secs: i64) -> String {
+    if secs <= 0 {
+        return "-".into();
+    }
+    let days = secs.div_euclid(86400);
+    let rem = secs.rem_euclid(86400);
+    let (h, mi) = (rem / 3600, (rem % 3600) / 60);
+    let (y, m, d) = civil_from_days(days);
+    format!("{y:04}-{m:02}-{d:02} {h:02}:{mi:02}")
+}
+
+fn civil_from_days(z: i64) -> (i64, u32, u32) {
+    let z = z + 719468;
+    let era = if z >= 0 { z } else { z - 146096 } / 146097;
+    let doe = (z - era * 146097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    (if m <= 2 { y + 1 } else { y }, m, d)
+}
+
+/// `12:34` under an hour, `1:02:03` above.
+pub fn fmt_duration(ms: u32) -> String {
+    let s = ms / 1000;
+    let (h, m, sec) = (s / 3600, (s % 3600) / 60, s % 60);
+    if h > 0 {
+        format!("{h}:{m:02}:{sec:02}")
+    } else {
+        format!("{m}:{sec:02}")
+    }
+}
+
+pub fn type_label(dtype: u8, ext: &str) -> String {
+    match dtype {
+        millscale_io::DT_DIR => "dir".into(),
+        millscale_io::DT_LNK => "link".into(),
+        millscale_io::DT_SOCK => "sock".into(),
+        millscale_io::DT_FIFO => "fifo".into(),
+        millscale_io::DT_CHR => "char".into(),
+        millscale_io::DT_BLK => "block".into(),
+        _ => {
+            let e = ext.to_ascii_lowercase();
+            if e.is_empty() {
+                "file".into()
+            } else if e.len() > 6 {
+                e[..6].to_string()
+            } else {
+                e
+            }
+        }
+    }
+}
