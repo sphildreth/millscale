@@ -107,6 +107,41 @@ Home opens the home directory, Last session restores the saved session (when
 `restore_session` is on), and Current directory opens the directory the
 application was launched from.
 
+### Custom actions (`action =`)
+
+A custom action is one line:
+
+```text
+action = <escaped name> <escaped program> <escaped arguments>...
+```
+
+Elements are percent-escaped like paths (a space is `%20`, a literal percent is
+`%25`); the placeholders may be written as plain whole elements:
+
+```text
+action = Slideshow %F %d
+action = Archive list /usr/bin/viewer --start %f
+```
+
+- `%f` — the first selected path; `%F` — every selected path, in selection
+  order, one argv element each; `%d` — the active pane directory. `%f`/`%F`
+  need a selection.
+- A placeholder must stand alone as one element; writing `--file=%f` is
+  rejected at load with a warning, because paths may contain spaces and `%`
+  and are never re-parsed.
+- Execution is direct `execve` of the program with the expanded argv and the
+  active directory as working directory — **no shell is evaluated**, so `$()`,
+  backticks, `;` and quotes are literal data, never commands.
+- The program element must not contain placeholders. Actions are capped at 16
+  and names at 64 characters; malformed, oversized or unsafe lines are rejected
+  with a load warning and the rest of the configuration is preserved.
+- Completion (or failure) reports the exit status and a bounded summary of
+  stderr in the status bar. A long-running process keeps its launcher thread
+  waiting; the UI is not blocked.
+
+Open the picker from the context menu, the palette (`Run custom action…`) or
+the command's configured shortcut.
+
 ## `window` record
 
 The separate `window` file stores the *observed* result, not a command:
