@@ -1,6 +1,6 @@
 # Source RPM template. Build in a clean mock/chroot; no network at runtime.
 Name:           millscale
-Version:        0.1.0
+Version:        0.0.1
 Release:        1%{?dist}
 Summary:        Native Rust multi-pane file manager
 License:        MIT
@@ -34,5 +34,7 @@ install -Dm644 assets/icons/png/06-app-orange/millscale-512.png \
 %{_datadir}/icons/hicolor/512x512/apps/millscale.png
 
 %changelog
-* Sun Nov 29 2026 Millscale maintainer <maintainer@example.invalid> - 0.1.0-1
-- Initial file-manager alpha package template.
+* Sun Nov 29 2026 Millscale maintainer <maintainer@example.invalid> - 0.0.1-1
+- Initial file-manager alpha package template; version aligned with Cargo.
+  Build evidence: local `rpmbuild -tb` on the reference host; clean-chroot
+  (mock) reproduction remains open for MS-301.
