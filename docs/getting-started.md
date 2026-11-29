@@ -194,6 +194,16 @@ reported as such. Choosing a mounted endpoint opens its local path; an unmounted
 endpoint is explained rather than opened, because Millscale never fabricates a
 GVFS mount.
 
+## Wayland
+
+On a Wayland session (or with `--backend wayland`) Millscale uses the native
+xdg-shell/wl_shm backend; it does not require XWayland. Window lifecycle,
+keyboard input, clipboard copy/paste, integer display scaling and output
+information use the Wayland protocols directly. X11 remains available with
+`--backend x11`. Data-device drag-and-drop from/to other Wayland applications is
+not implemented yet; use the clipboard instead. See `design/WAYLAND.md` for the
+exact verification status.
+
 ## Display scaling
 
 - Millscale uses one logical coordinate space for layout, typography, icons,

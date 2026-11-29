@@ -19,8 +19,8 @@ use crate::window::{Monitor, WindowRecord, WindowState};
 use crate::x11::{ClipboardAtoms, WmAtoms, X11, XdndAtoms};
 
 pub enum Backend {
-    X11(X11),
-    Wayland(crate::wayland::Wayland),
+    X11(Box<X11>),
+    Wayland(Box<crate::wayland::Wayland>),
 }
 
 pub enum Event {
@@ -84,7 +84,7 @@ impl Window {
             xdnd,
             monitors,
             initial_state,
-            backend: Backend::X11(x),
+            backend: Backend::X11(Box::new(x)),
         })
     }
 
@@ -127,7 +127,7 @@ impl Window {
             xdnd: zero_xdnd_atoms(),
             monitors,
             initial_state,
-            backend: Backend::Wayland(wl),
+            backend: Backend::Wayland(Box::new(wl)),
         })
     }
 
@@ -205,14 +205,25 @@ impl Window {
     }
 
     // ------------------------------------------------------------- clipboard
-    pub fn own_clipboard(&self) {
-        if let Backend::X11(x) = &self.backend {
-            x.own_clipboard();
+    /// Advertise plain text and optional file URIs on the system clipboard.
+    /// X11 serves the payload from `App` when a SelectionRequest arrives; the
+    /// Wayland backend stores it in its data source immediately.
+    pub fn set_clipboard(
+        &mut self,
+        text: Option<&str>,
+        files: Option<&[std::path::PathBuf]>,
+        cut: bool,
+    ) {
+        match &mut self.backend {
+            Backend::X11(x) => x.own_clipboard(),
+            Backend::Wayland(w) => w.set_clipboard(text, files, cut),
         }
     }
-    pub fn request_uri_list(&self) {
-        if let Backend::X11(x) = &self.backend {
-            x.request_uri_list();
+
+    pub fn request_clipboard(&mut self) {
+        match &mut self.backend {
+            Backend::X11(x) => x.request_uri_list(),
+            Backend::Wayland(w) => w.start_paste(),
         }
     }
     pub fn read_paste_property(&self) -> Option<String> {

@@ -10,10 +10,18 @@
 //! protocol directly.
 
 use std::collections::VecDeque;
+use std::io::Read;
+use std::sync::mpsc::{self, Receiver};
 use std::time::Duration;
 
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState},
+    data_device_manager::{
+        DataDeviceManagerState, WritePipe,
+        data_device::{DataDevice, DataDeviceHandler},
+        data_offer::{DataOfferHandler, DragOffer},
+        data_source::{DataSourceData, DataSourceHandler},
+    },
     delegate_registry,
     output::{OutputHandler, OutputState},
     registry::{ProvidesRegistryState, RegistryState},
@@ -89,6 +97,9 @@ pub enum Event {
         ctrl: bool,
     },
     ScaleChanged(i32),
+    ClipboardUris(String),
+    ClipboardText(String),
+    ClipboardLost,
 }
 
 pub struct Wayland {
@@ -97,6 +108,7 @@ pub struct Wayland {
     qh: QueueHandle<State>,
     state: State,
     pub scale: f32,
+    paste_rx: Option<Receiver<(bool, Vec<u8>)>>,
 }
 
 impl Wayland {
@@ -114,6 +126,7 @@ impl Wayland {
         let compositor = CompositorState::bind(&globals, &qh)?;
         let xdg_shell = XdgShell::bind(&globals, &qh)?;
         let shm = Shm::bind(&globals, &qh)?;
+        let data_device_manager = DataDeviceManagerState::bind(&globals, &qh).ok();
         let surface = compositor.create_surface(&qh);
         let window = xdg_shell.create_window(surface, WindowDecorations::RequestServer, &qh);
         window.set_title(title);
@@ -145,6 +158,13 @@ impl Wayland {
             mods: Mods::default(),
             keys: 0,
             pointer: (0, 0),
+            data_device_manager,
+            data_device: None,
+            copy_source: None,
+            clipboard_text: String::new(),
+            clipboard_uris: String::new(),
+            serial: 0,
+            seats: Vec::new(),
         };
         state.refresh_monitors();
         Ok(Self {
@@ -153,6 +173,7 @@ impl Wayland {
             qh,
             state,
             scale: 1.0,
+            paste_rx: None,
         })
     }
 
@@ -164,7 +185,112 @@ impl Wayland {
     }
 
     pub fn poll_event(&mut self) -> Option<Event> {
+        if let Some(rx) = &self.paste_rx
+            && let Ok((uris, data)) = rx.try_recv()
+        {
+            self.paste_rx = None;
+            if uris {
+                return Some(Event::ClipboardUris(
+                    String::from_utf8_lossy(&data).to_string(),
+                ));
+            }
+            return Some(Event::ClipboardText(
+                String::from_utf8_lossy(&data).to_string(),
+            ));
+        }
         self.state.events.pop_front()
+    }
+
+    /// Advertise a clipboard payload. `text` is a plain-text fallback; `files`
+    /// become an RFC 3986 `text/uri-list`.
+    pub fn set_clipboard(
+        &mut self,
+        text: Option<&str>,
+        files: Option<&[std::path::PathBuf]>,
+        _cut: bool,
+    ) {
+        let Some(manager) = &self.state.data_device_manager else {
+            return;
+        };
+        self.state.clipboard_text = text.unwrap_or_default().to_string();
+        self.state.clipboard_uris = files
+            .map(|f| {
+                f.iter()
+                    .map(|p| format!("{}\r\n", crate::x11::path_to_uri(p)))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let source = manager
+            .data_device_manager()
+            .create_data_source(&self.qh, DataSourceData::new(()));
+        // Weston (15) currently exposes only the first offered type to a new
+        // data offer; order by intent: files first for file copies, text first
+        // for a plain-text clipboard.
+        if files.is_some() {
+            source.offer("text/uri-list".to_string());
+            source.offer("text/plain;charset=utf-8".to_string());
+            source.offer("UTF8_STRING".to_string());
+        } else {
+            source.offer("text/plain;charset=utf-8".to_string());
+            source.offer("UTF8_STRING".to_string());
+        }
+        if let Some(device) = &self.state.data_device {
+            device
+                .inner()
+                .set_selection(Some(&source), self.state.serial);
+        }
+        if let Some(old) = self.state.copy_source.replace(source) {
+            old.destroy();
+        }
+    }
+
+    /// Ask the current selection owner for a file list (or text fallback).
+    pub fn start_paste(&mut self) {
+        let Some(device) = &self.state.data_device else {
+            self.state
+                .events
+                .push_back(Event::ClipboardText(String::new()));
+            return;
+        };
+        let Some(offer) = device.data().selection_offer() else {
+            self.state
+                .events
+                .push_back(Event::ClipboardText(String::new()));
+            return;
+        };
+        let mime = offer
+            .with_mime_types(|types| {
+                types
+                    .iter()
+                    .find(|m| m.as_str() == "text/uri-list")
+                    .cloned()
+                    .or_else(|| {
+                        types
+                            .iter()
+                            .find(|m| {
+                                m.as_str() == "text/plain;charset=utf-8"
+                                    || m.as_str() == "UTF8_STRING"
+                                    || m.as_str() == "text/plain"
+                            })
+                            .cloned()
+                    })
+            })
+            .unwrap_or_else(|| "text/plain;charset=utf-8".to_string());
+        let uris = mime == "text/uri-list";
+        let Ok(pipe) = offer.receive(mime) else {
+            return;
+        };
+        let (tx, rx) = mpsc::channel();
+        std::thread::Builder::new()
+            .name("ms-wl-paste".into())
+            .spawn(move || {
+                let mut pipe = pipe;
+                let mut data = Vec::new();
+                let _ = pipe.read_to_end(&mut data);
+                let _ = tx.send((uris, data));
+            })
+            .ok();
+        self.paste_rx = Some(rx);
     }
 
     fn sync_framebuffer(&mut self) {
@@ -308,6 +434,13 @@ struct State {
     mods: Mods,
     keys: u32,
     pointer: (i32, i32),
+    data_device_manager: Option<DataDeviceManagerState>,
+    data_device: Option<DataDevice>,
+    copy_source: Option<wayland_client::protocol::wl_data_source::WlDataSource>,
+    clipboard_text: String,
+    clipboard_uris: String,
+    serial: u32,
+    seats: Vec<wl_seat::WlSeat>,
 }
 
 impl State {
@@ -489,7 +622,12 @@ impl SeatHandler for State {
     fn seat_state(&mut self) -> &mut SeatState {
         &mut self.seat_state
     }
-    fn new_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat) {}
+    fn new_seat(&mut self, _: &Connection, qh: &QueueHandle<Self>, seat: wl_seat::WlSeat) {
+        self.seats.push(seat.clone());
+        if let Some(manager) = &self.data_device_manager {
+            self.data_device = Some(manager.get_data_device(qh, &seat));
+        }
+    }
     fn new_capability(
         &mut self,
         _: &Connection,
@@ -497,6 +635,11 @@ impl SeatHandler for State {
         seat: wl_seat::WlSeat,
         capability: Capability,
     ) {
+        if self.data_device.is_none()
+            && let Some(manager) = &self.data_device_manager
+        {
+            self.data_device = Some(manager.get_data_device(qh, &seat));
+        }
         if capability == Capability::Keyboard {
             let _ = self.seat_state.get_keyboard(qh, &seat, None);
         }
@@ -541,9 +684,10 @@ impl KeyboardHandler for State {
         _: &Connection,
         _: &QueueHandle<Self>,
         _: &wl_keyboard::WlKeyboard,
-        _: u32,
+        serial: u32,
         event: KeyEvent,
     ) {
+        self.serial = serial;
         self.keys += 1;
         self.events.push_back(Event::Key {
             keysym: event.keysym.raw(),
@@ -613,7 +757,13 @@ impl PointerHandler for State {
                     self.events.push_back(Event::Motion { x, y });
                 }
                 PointerEventKind::Leave { .. } => {}
-                PointerEventKind::Press { button, time, .. } => {
+                PointerEventKind::Press {
+                    button,
+                    time,
+                    serial,
+                    ..
+                } => {
+                    self.serial = *serial;
                     let detail = match button {
                         0x110 => 1u8,
                         0x111 => 3,
@@ -648,6 +798,142 @@ impl PointerHandler for State {
                 }
             }
         }
+    }
+}
+
+impl DataDeviceHandler for State {
+    fn enter(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wayland_client::protocol::wl_data_device::WlDataDevice,
+        _: f64,
+        _: f64,
+        _: &wl_surface::WlSurface,
+    ) {
+    }
+    fn leave(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wayland_client::protocol::wl_data_device::WlDataDevice,
+    ) {
+    }
+    fn motion(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wayland_client::protocol::wl_data_device::WlDataDevice,
+        _: f64,
+        _: f64,
+    ) {
+    }
+    fn drop_performed(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wayland_client::protocol::wl_data_device::WlDataDevice,
+    ) {
+    }
+    fn selection(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wayland_client::protocol::wl_data_device::WlDataDevice,
+    ) {
+        let offer = self
+            .data_device
+            .as_ref()
+            .and_then(|d| d.data().selection_offer());
+        if offer.is_some() {
+            if let Some(old) = self.copy_source.take() {
+                old.destroy();
+            }
+            self.events.push_back(Event::ClipboardLost);
+        }
+    }
+}
+
+impl DataSourceHandler for State {
+    fn accept_mime(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wayland_client::protocol::wl_data_source::WlDataSource,
+        _: Option<String>,
+    ) {
+    }
+    fn send_request(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wayland_client::protocol::wl_data_source::WlDataSource,
+        mime: String,
+        write_pipe: WritePipe,
+    ) {
+        use std::io::Write;
+        let mut pipe = write_pipe;
+        let body = if mime == "text/uri-list" {
+            &self.clipboard_uris
+        } else {
+            &self.clipboard_text
+        };
+        let _ = pipe.write_all(body.as_bytes());
+        let _ = pipe.flush();
+    }
+    fn cancelled(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wayland_client::protocol::wl_data_source::WlDataSource,
+    ) {
+        if let Some(old) = self.copy_source.take() {
+            old.destroy();
+        }
+    }
+    fn dnd_dropped(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wayland_client::protocol::wl_data_source::WlDataSource,
+    ) {
+    }
+    fn dnd_finished(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wayland_client::protocol::wl_data_source::WlDataSource,
+    ) {
+        if let Some(old) = self.copy_source.take() {
+            old.destroy();
+        }
+    }
+    fn action(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wayland_client::protocol::wl_data_source::WlDataSource,
+        _: wayland_client::protocol::wl_data_device_manager::DndAction,
+    ) {
+    }
+}
+
+impl DataOfferHandler for State {
+    fn source_actions(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &mut DragOffer,
+        _: wayland_client::protocol::wl_data_device_manager::DndAction,
+    ) {
+    }
+    fn selected_action(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &mut DragOffer,
+        _: wayland_client::protocol::wl_data_device_manager::DndAction,
+    ) {
     }
 }
 

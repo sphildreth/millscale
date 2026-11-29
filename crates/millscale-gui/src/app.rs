@@ -2076,9 +2076,9 @@ impl App {
             self.set_msg("Nothing to copy", false);
             return;
         }
-        self.x.own_clipboard();
         self.clipboard = Some(text);
         self.clipboard_files = None;
+        self.x.set_clipboard(self.clipboard.as_deref(), None, false);
         self.set_msg(
             match kind {
                 CopyKind::Full => "Full path copied to clipboard",
@@ -2138,7 +2138,6 @@ impl App {
             self.set_msg("Nothing to copy", false);
             return;
         }
-        self.x.own_clipboard();
         // The text fallback is the newline-separated path list. File managers
         // read the URI targets first; plain-text editors get a useful value.
         self.clipboard = Some(
@@ -2152,6 +2151,8 @@ impl App {
             paths: paths.clone(),
             cut,
         });
+        self.x
+            .set_clipboard(self.clipboard.as_deref(), Some(paths.as_slice()), cut);
         let n = paths.len();
         self.set_msg(
             &if cut {
@@ -3962,7 +3963,7 @@ impl App {
         let Some(files) = self.clipboard_files.clone() else {
             self.foreign_paste_pending = true;
             self.set_msg("Reading the system clipboard…", false);
-            self.x.request_uri_list();
+            self.x.request_clipboard();
             return;
         };
         let Some(dest) = self.active_tab().map(|t| t.cwd.clone()) else {
@@ -5095,6 +5096,45 @@ impl App {
                 vertical,
                 ctrl,
             } => self.wheel(x, y, vertical, ctrl),
+            W::ClipboardUris(text) => {
+                self.foreign_paste_pending = false;
+                let paths: Vec<PathBuf> = text
+                    .lines()
+                    .filter(|l| !l.is_empty() && !l.starts_with('#'))
+                    .filter_map(crate::x11::uri_to_path)
+                    .collect();
+                if paths.is_empty() {
+                    self.set_msg("The system clipboard has no file URI list", true);
+                    return;
+                }
+                self.clipboard_files = Some(ClipboardFiles {
+                    paths: paths.clone(),
+                    cut: false,
+                });
+                let Some(dest) = self.active_tab().map(|t| t.cwd.clone()) else {
+                    return;
+                };
+                self.request_confirm(
+                    crate::ops::Plan::copy(paths, dest.clone()),
+                    "Paste here",
+                    &format!("Copy the system clipboard files into {}.", dest.display()),
+                    "Paste",
+                );
+            }
+            W::ClipboardText(text) => {
+                self.foreign_paste_pending = false;
+                if text.is_empty() {
+                    self.set_msg("The system clipboard has no file list", true);
+                } else {
+                    self.clipboard = Some(text);
+                    self.clipboard_files = None;
+                }
+            }
+            W::ClipboardLost => {
+                self.clipboard = None;
+                self.clipboard_files = None;
+                self.invalidate_all();
+            }
             W::ScaleChanged(scale) => {
                 if self.cfg.ui_scale.is_none() {
                     self.ui_scale = (scale as f32).clamp(1.0, 2.5);
@@ -6948,15 +6988,15 @@ impl App {
                 Some(0x63) => {
                     self.clipboard = Some(edit.text.clone());
                     self.clipboard_files = None;
-                    self.x.own_clipboard();
                     self.edit = Some(edit);
+                    self.x.set_clipboard(self.clipboard.as_deref(), None, false);
                     self.set_msg("Text copied", false);
                     return;
                 }
                 Some(0x78) => {
                     self.clipboard = Some(edit.text.clone());
                     self.clipboard_files = None;
-                    self.x.own_clipboard();
+                    self.x.set_clipboard(self.clipboard.as_deref(), None, false);
                     edit.text.clear();
                     edit.cursor = 0;
                     edit.select_all = false;

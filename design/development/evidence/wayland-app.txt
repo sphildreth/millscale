@@ -42,5 +42,18 @@ Known defects / not yet verified
   --w 1100 --h 700 renders one correct 2x UI
   (design/ui/implementation/session-09/wayland-app-scale-2.png). Fractional
   scale (125/150/250%) still needs wp_fractional_scale_v1/wp_viewporter.
-- Clipboard and data-device drag-and-drop are not implemented on Wayland yet.
+5. Wayland clipboard (implemented and verified)
+   - copy out: focused the app, Ctrl+A then Ctrl+C, then
+     `wl-paste --list-types` -> text/uri-list and
+     `wl-paste --type text/uri-list` ->
+       file:///tmp/.../pics/photo.png
+       file:///tmp/.../pics/a.txt
+   - paste in: `wl-copy --type text/uri-list` with a synthetic URI, focused the
+     app, Ctrl+V -> "Paste here" confirmation showing the destination
+     (screenshot wayland-app-paste.png).
+   - limitation: Weston 15 exposes only the first offered MIME type on a data
+     offer, so a file copy offers text/uri-list first (text fallback is second)
+     and a plain-text copy offers text first. Mixed clients that require both
+     cannot be satisfied until/unless the compositor exposes all offered types.
+- Data-device drag-and-drop (files out and in) is not implemented on Wayland yet.
 - Session size restore is wired (logical size) but not exercised.

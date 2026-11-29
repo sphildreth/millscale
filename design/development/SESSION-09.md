@@ -94,8 +94,10 @@ reference host in this session. NOT STARTED is explicit.
    Weston through wl_shm, Ctrl+K works through wl_keyboard/xkbcommon, and X11
    still works via `--backend x11`. Fixed the scale-2 tiling defect (physical
    source stride) and verified a correct 2x UI; pointer Enter/Motion verified,
-   click/drag still unverified under synthetic injection, clipboard and DnD not
-   implemented, fractional scaling pending. Evidence: `design/WAYLAND.md`,
+   click/drag still unverified under synthetic injection. Wayland clipboard is
+   implemented and verified both directions with wl-copy/wl-paste (URI list out,
+   external URI list in -> confirmation); data-device drag-and-drop and
+   fractional scaling remain. Evidence: `design/WAYLAND.md`,
    `design/development/evidence/wayland-app.txt`, screenshots.
    Phase 1 detail:
    Added Smithay client toolkit + wayland-client; `examples/wayland-smoke.rs`

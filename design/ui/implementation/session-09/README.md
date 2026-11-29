@@ -12,6 +12,7 @@ or caches are visible.
 | `scale-1.00.png` … `scale-2.50.png` | The same synthetic picture folder at 100%, 125%, 150%, 200% and 250% logical scale (single pane at 250% because the logical width is 640 px). Typography, icons, chrome, rows, columns and thumbnails scale together; the detail columns shrink and ellipsize rather than overlapping |
 | `scale-2.00-thumbs.png` | Thumbnail gallery at 200%: decoded thumbnails are requested at physical size and fit their logical cells without clipping, next to a narrow detail pane whose columns stay separated |
 | `wayland-app-auto.png` | The real Millscale application running natively under Weston 15 (no XWayland), auto-selected from `WAYLAND_DISPLAY` while an X11 `DISPLAY` was also present |
+| `wayland-app-paste.png` | Native Wayland clipboard: an external `wl-copy` URI list was pasted with Ctrl+V and routed into the normal confirmation dialog |
 | `wayland-app-scale-2.png` | The same native Wayland application on a 200% Weston output; one correctly scaled UI after the source-stride fix, with pointer-hover tooltip visible |
 | `wayland-app-palette.png` | Native Wayland keyboard path: Ctrl+K delivered through wl_keyboard/xkbcommon opened the real command palette |
 | `wayland-smoke.png` | Native Wayland: the protocol/dependency smoke client (Smithay client toolkit, xdg-shell, wl_shm) rendering an animated test pattern in a nested Weston compositor. This validates the backend plumbing, not yet the full application |
