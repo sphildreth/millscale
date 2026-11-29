@@ -194,6 +194,23 @@ reported as such. Choosing a mounted endpoint opens its local path; an unmounted
 endpoint is explained rather than opened, because Millscale never fabricates a
 GVFS mount.
 
+## Display scaling
+
+- Millscale uses one logical coordinate space for layout, typography, icons,
+  geometry, controls, dialogs, hit testing and thumbnails. Settings → Appearance
+  → Display scale selects 100%–250%, or **Auto** reads `Xft.dpi` from the desktop
+  (falling back to 100%). `--ui-scale N` overrides it for a run.
+- At every factor the physical window keeps the requested size and the logical
+  layout shrinks accordingly; fonts are rasterised at physical size and icons and
+  controls scale with them. Thumbnails are requested at the physical box size,
+  so a 200% display gets 2× pixels rather than an upscaled blur.
+- Narrow logical panes stay readable: detail columns shrink and ellipsize instead
+  of overlapping, and the tab strip and dialogs clamp safely. Screenshots at
+  100%, 125%, 150%, 200% and 250% are recorded under
+  `design/ui/implementation/session-09/`.
+- Changing the scale immediately re-lays out the window, reloads the brand mark
+  at the new physical size and invalidates thumbnail work.
+
 ## Window placement
 
 Millscale saves the monitor identity, position, size, maximized/fullscreen state

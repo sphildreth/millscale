@@ -102,6 +102,10 @@ pub struct X11 {
     /// unavailable (the caller then uses a synthetic screen-sized monitor).
     pub monitors: Vec<Monitor>,
     pub initial_state: WindowState,
+    /// Physical pixels per logical pixel. All drawing and window geometry APIs
+    /// take logical coordinates and convert here, so the renderer and hit
+    /// testing stay in one coordinate space.
+    pub scale: f32,
     max_request_bytes: usize,
     wire: Vec<u8>,
 }
@@ -336,6 +340,7 @@ impl X11 {
             keys,
             monitors,
             initial_state: start.state,
+            scale: 1.0,
             max_request_bytes,
             wire: Vec::new(),
         })
@@ -853,6 +858,15 @@ impl X11 {
         Some((tr.dst_x as i32, tr.dst_y as i32))
     }
 
+    pub fn set_scale(&mut self, scale: f32) {
+        self.scale = scale.clamp(1.0, 2.5);
+    }
+
+    #[inline]
+    fn physical(&self, v: i32) -> i32 {
+        (v as f32 * self.scale).round() as i32
+    }
+
     pub fn set_title(&self, title: &str) {
         if let (Ok(name), Ok(utf8)) = (
             self.conn.intern_atom(false, b"_NET_WM_NAME"),
@@ -884,6 +898,9 @@ impl X11 {
         if w == 0 || h == 0 {
             return;
         }
+        let (x, y) = (self.physical(x), self.physical(y));
+        let w = self.physical(w as i32) as u32;
+        let h = self.physical(h as i32) as u32;
         gfx::to_wire(px, &mut self.wire);
         let row_bytes = (w as usize) * 4;
         let max_rows = (self.max_request_bytes.saturating_sub(4096) / row_bytes).max(1);
@@ -913,6 +930,9 @@ impl X11 {
         if w == 0 || h == 0 || src_y == dst_y {
             return;
         }
+        let (src_y, dst_y, x) = (self.physical(src_y), self.physical(dst_y), self.physical(x));
+        let w = self.physical(w as i32) as u32;
+        let h = self.physical(h as i32) as u32;
         let _ = self.conn.copy_area(
             self.win,
             self.win,

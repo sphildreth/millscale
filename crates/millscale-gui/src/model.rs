@@ -681,8 +681,10 @@ impl LayoutNode {
         match self {
             LayoutNode::Leaf(id) => out.push((*id, area)),
             LayoutNode::H { a, b, ratio } => {
-                let split = ((area.w as f32 * ratio).round() as i32)
-                    .clamp(crate::theme::MIN_PANE_W, area.w - crate::theme::MIN_PANE_W);
+                let split = ((area.w as f32 * ratio).round() as i32).clamp(
+                    crate::theme::MIN_PANE_W,
+                    (area.w - crate::theme::MIN_PANE_W).max(crate::theme::MIN_PANE_W),
+                );
                 path.push(0);
                 a.arrange(
                     Rect {
@@ -720,8 +722,10 @@ impl LayoutNode {
                 ));
             }
             LayoutNode::V { a, b, ratio } => {
-                let split = ((area.h as f32 * ratio).round() as i32)
-                    .clamp(crate::theme::MIN_PANE_H, area.h - crate::theme::MIN_PANE_H);
+                let split = ((area.h as f32 * ratio).round() as i32).clamp(
+                    crate::theme::MIN_PANE_H,
+                    (area.h - crate::theme::MIN_PANE_H).max(crate::theme::MIN_PANE_H),
+                );
                 path.push(0);
                 a.arrange(
                     Rect {
@@ -791,8 +795,10 @@ impl LayoutNode {
         match self {
             LayoutNode::Leaf(_) => {}
             LayoutNode::H { a, b, ratio } => {
-                let split = ((area.w as f32 * *ratio).round() as i32)
-                    .clamp(crate::theme::MIN_PANE_W, area.w - crate::theme::MIN_PANE_W);
+                let split = ((area.w as f32 * *ratio).round() as i32).clamp(
+                    crate::theme::MIN_PANE_W,
+                    (area.w - crate::theme::MIN_PANE_W).max(crate::theme::MIN_PANE_W),
+                );
                 if path.is_empty() {
                     let r = (mx - area.x) as f32 / area.w.max(1) as f32;
                     *ratio = r.clamp(
@@ -824,8 +830,10 @@ impl LayoutNode {
                 }
             }
             LayoutNode::V { a, b, ratio } => {
-                let split = ((area.h as f32 * *ratio).round() as i32)
-                    .clamp(crate::theme::MIN_PANE_H, area.h - crate::theme::MIN_PANE_H);
+                let split = ((area.h as f32 * *ratio).round() as i32).clamp(
+                    crate::theme::MIN_PANE_H,
+                    (area.h - crate::theme::MIN_PANE_H).max(crate::theme::MIN_PANE_H),
+                );
                 if path.is_empty() {
                     let r = (my - area.y) as f32 / area.h.max(1) as f32;
                     *ratio = r.clamp(

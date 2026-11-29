@@ -160,31 +160,6 @@ impl Canvas {
         self.px[i] = blend(self.px[i], c, a);
     }
 
-    /// Blit a `0x00RRGGBB` source with nearest-neighbour scaling already applied.
-    #[inline]
-    pub fn blit(&mut self, x: i32, y: i32, src: &[Px], sw: u32, sh: u32) {
-        // Defensive: a caller that passes dimensions which disagree with the
-        // buffer would otherwise read past the end.
-        if sw == 0 || sh == 0 || src.len() < (sw as usize) * (sh as usize) {
-            return;
-        }
-        let x0 = x.max(0) as u32;
-        let y0 = y.max(0) as u32;
-        let x1 = (x + sw as i32).max(0).min(self.w as i32) as u32;
-        let y1 = (y + sh as i32).max(0).min(self.h as i32) as u32;
-        if x0 >= x1 || y0 >= y1 {
-            return;
-        }
-        for yy in y0..y1 {
-            let srow = ((yy as i32 - y) as usize) * (sw as usize);
-            let drow = (yy as usize) * (self.w as usize);
-            let n = (x1 - x0) as usize;
-            let sx = (x0 as i32 - x) as usize;
-            self.px[drow + x0 as usize..drow + x0 as usize + n]
-                .copy_from_slice(&src[srow + sx..srow + sx + n]);
-        }
-    }
-
     /// Nearest-neighbour scaled blit, used by Quick Look when a decoded preview
     /// is larger than the available viewport. Source bounds are validated first.
     #[allow(clippy::too_many_arguments)]

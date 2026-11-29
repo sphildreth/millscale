@@ -9,6 +9,8 @@ or caches are visible.
 |---|---|
 | `open-with-chooser.png` | `Open with…` with a synthetic `photo.png` selected: detected MIME `image/png`, recommended applications first, search field, `Default`/`Recommended` badges and the keyboard footer |
 | `xdnd-drop-confirm.png` | An external XDND source dropped two synthetic files into the active pane; Millscale negotiated `XdndActionCopy`, received the `text/uri-list`, and asks for explicit confirmation before copying |
+| `scale-1.00.png` … `scale-2.50.png` | The same synthetic picture folder at 100%, 125%, 150%, 200% and 250% logical scale (single pane at 250% because the logical width is 640 px). Typography, icons, chrome, rows, columns and thumbnails scale together; the detail columns shrink and ellipsize rather than overlapping |
+| `scale-2.00-thumbs.png` | Thumbnail gallery at 200%: decoded thumbnails are requested at physical size and fit their logical cells without clipping, next to a narrow detail pane whose columns stay separated |
 | `network-discovery.png` | The bounded SMB/NFS discovery overlay rendered from a synthetic report fixture (no network query): SMB/NFS badges, mounted endpoints with their local paths, unmounted endpoints with canonical remote paths, and the bounds/credentials footer |
 
 Capture method:

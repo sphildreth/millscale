@@ -87,6 +87,8 @@ pub struct Args {
     /// Render a synthetic discovery report instead of touching the network
     /// (documentation/test harness only).
     pub discovery_fixture: Option<PathBuf>,
+    /// Explicit logical scale override for scaling validation.
+    pub ui_scale: Option<f32>,
 }
 
 /// One step of the deterministic UI harness. It drives the same `key`, `click`
@@ -102,6 +104,10 @@ pub enum ScriptStep {
     },
     Type(String),
     Click(i32, i32),
+    /// Click in physical X11 coordinates; converted through the display scale
+    /// exactly as a real button event is.
+    ClickPhysical(i32, i32),
+    AssertSelected(String),
     AssertOverlay(String),
     AssertMessage(String),
     AssertOpenWithMin(usize),
@@ -158,6 +164,7 @@ impl Default for Args {
             script_log: None,
             xdnd_drag: None,
             discovery_fixture: None,
+            ui_scale: None,
         }
     }
 }
@@ -274,6 +281,7 @@ pub fn parse_args() -> Args {
             }
             "--script-log" => a.script_log = val().map(PathBuf::from),
             "--discovery-fixture" => a.discovery_fixture = val().map(PathBuf::from),
+            "--ui-scale" => a.ui_scale = val().and_then(|v| v.parse().ok()),
             "--xdnd-drag" => {
                 a.xdnd_drag = val().and_then(|v| {
                     let v = v.trim();
@@ -389,6 +397,22 @@ fn parse_script(text: &str) -> Result<Vec<ScriptStep>, String> {
             ),
             "key" => script_key(rest).ok_or_else(|| format!("line {at}: unknown key '{rest}'"))?,
             "type" => ScriptStep::Type(rest.to_string()),
+            "click-physical" => {
+                let mut it = rest.split_whitespace();
+                let x = it
+                    .next()
+                    .and_then(|v| v.parse().ok())
+                    .ok_or_else(|| format!("line {at}: click-physical needs X Y"))?;
+                let y = it
+                    .next()
+                    .and_then(|v| v.parse().ok())
+                    .ok_or_else(|| format!("line {at}: click-physical needs X Y"))?;
+                if it.next().is_some() {
+                    return Err(format!("line {at}: click-physical takes exactly X Y"));
+                }
+                ScriptStep::ClickPhysical(x, y)
+            }
+            "assert-selected" => ScriptStep::AssertSelected(rest.to_string()),
             "click" => {
                 let mut it = rest.split_whitespace();
                 let x = it
@@ -1114,6 +1138,9 @@ impl App {
         };
         let mut cfg = cfg;
         let mut warns = warns;
+        if let Some(scale) = args.ui_scale {
+            cfg.ui_scale = Some(scale.clamp(1.0, 2.5));
+        }
         if let Some(mb) = args.cache_mb {
             cfg.cache_mb = mb as u32;
         }
@@ -1126,7 +1153,7 @@ impl App {
         } else {
             crate::window::WindowRecord::load()
         };
-        let x = X11::open(
+        let mut x = X11::open(
             args.w,
             args.h,
             "Millscale",
@@ -1137,12 +1164,15 @@ impl App {
         let ui_scale = cfg
             .ui_scale
             .or_else(|| x.xft_dpi().map(|dpi| dpi / 96.0))
-            .map(|s| s.clamp(1.0, 2.0))
+            .map(|s| s.clamp(1.0, 2.5))
             .unwrap_or(1.0);
+        x.set_scale(ui_scale);
+        x.w = ((args.w as f32) / ui_scale).round().max(1.0) as u16;
+        x.h = ((args.h as f32) / ui_scale).round().max(1.0) as u16;
         let observed_geom = x.window_geometry();
         let initial_window_state = x.initial_state;
         let fonts = Fonts::load();
-        let brand = BrandMark::load(28);
+        let brand = BrandMark::load((28.0 * ui_scale).round() as u32);
         let metrics = Metrics::new(cfg.density, cfg.text_scale);
 
         let (work, rx) = Work::spawn(2, cfg.meta_workers as usize, 1);
@@ -4969,22 +4999,22 @@ impl App {
     /// Column rectangles for the detailed listing: Name, Size, Type, Modified.
     /// Widths are user-adjustable per tab and shared by painting and hit-testing.
     pub fn detail_columns(&self, tab: &Tab, lr: Rect) -> [Rect; 4] {
-        let size_w = tab.col_w[0].unwrap_or(96).clamp(72, 200);
-        let type_w = tab.col_w[1].unwrap_or(132).clamp(90, 260);
-        let date_w = tab.col_w[2].unwrap_or(156).clamp(110, 280);
-        let name_w = self
-            .detail_name_w(tab, lr)
-            .min((lr.w - size_w - type_w - date_w).max(160));
+        let (name_w, size_w, type_w, date_w) = fit_detail_columns(
+            lr.w,
+            self.detail_name_w(tab, lr),
+            tab.col_w[0].unwrap_or(96),
+            tab.col_w[1].unwrap_or(132),
+            tab.col_w[2].unwrap_or(156),
+        );
         let x0 = lr.x;
         let x1 = x0 + name_w;
         let x2 = x1 + size_w;
         let x3 = x2 + type_w;
-        let x4 = lr.right();
         [
             Rect::new(x0, lr.y, name_w, lr.h),
             Rect::new(x1, lr.y, size_w, lr.h),
             Rect::new(x2, lr.y, type_w, lr.h),
-            Rect::new(x3, lr.y, x4 - x3, lr.h),
+            Rect::new(x3, lr.y, date_w, lr.h),
         ]
     }
 
@@ -5008,9 +5038,11 @@ impl App {
         match ev {
             Event::Expose(_) => self.invalidate_all(),
             Event::ConfigureNotify(c) => {
-                if c.width != self.x.w || c.height != self.x.h {
-                    self.x.w = c.width;
-                    self.x.h = c.height;
+                let lw = ((c.width as f32) / self.ui_scale).round().max(1.0) as u16;
+                let lh = ((c.height as f32) / self.ui_scale).round().max(1.0) as u16;
+                if lw != self.x.w || lh != self.x.h {
+                    self.x.w = lw;
+                    self.x.h = lh;
                     self.invalidate_all();
                 }
                 // Observe the window manager's result. Only a normal-state
@@ -5146,7 +5178,7 @@ impl App {
                     self.capture_mouse_button(action, b.detail);
                     return;
                 }
-                let (x, y) = (b.event_x as i32, b.event_y as i32);
+                let (x, y) = self.logical_point(b.event_x as i32, b.event_y as i32);
                 let ctrl = b.state.contains(KeyButMask::CONTROL);
                 let shift = b.state.contains(KeyButMask::SHIFT);
                 // Side-button history navigation. Unlike wheel buttons 4/5, the
@@ -5176,14 +5208,13 @@ impl App {
                 }
             }
             Event::ButtonRelease(b) => {
-                self.end_drag(
-                    b.event_x as i32,
-                    b.event_y as i32,
-                    b.state.contains(KeyButMask::SHIFT),
-                    b.time,
-                );
+                let (lx, ly) = self.logical_point(b.event_x as i32, b.event_y as i32);
+                self.end_drag(lx, ly, b.state.contains(KeyButMask::SHIFT), b.time);
             }
-            Event::MotionNotify(m) => self.motion(m.event_x as i32, m.event_y as i32),
+            Event::MotionNotify(m) => {
+                let (x, y) = self.logical_point(m.event_x as i32, m.event_y as i32);
+                self.motion(x, y);
+            }
             _ => {}
         }
     }
@@ -5988,6 +6019,23 @@ impl App {
                     self.click(x, y, false, false);
                     self.script_log(&label, true, "");
                 }
+                ScriptStep::ClickPhysical(px, py) => {
+                    let (x, y) = self.logical_point(px, py);
+                    self.click(x, y, false, false);
+                    self.script_log(&label, true, &format!("logical={x},{y}"));
+                }
+                ScriptStep::AssertSelected(name) => {
+                    let actual = self
+                        .active_tab()
+                        .filter(|t| t.len() > 0)
+                        .map(|t| t.display_name(t.sel.min(t.len() - 1)))
+                        .unwrap_or_default();
+                    self.script_assert(
+                        actual == name,
+                        &label,
+                        &format!("selected={actual} expected={name}"),
+                    );
+                }
                 ScriptStep::AssertOverlay(name) => {
                     let actual = overlay_name(self.overlay);
                     self.script_assert(
@@ -6033,7 +6081,10 @@ impl App {
             }
             budget -= 1;
         }
-        if self.script_index >= self.args.script.len() && !self.script_done {
+        if self.script_index >= self.args.script.len()
+            && !self.script_done
+            && Instant::now() >= self.script_wait_until
+        {
             self.script_done = true;
             self.script_log(
                 "script-end",
@@ -6232,6 +6283,7 @@ impl App {
             let dest = self
                 .x
                 .root_to_local(rx, ry)
+                .map(|(lx, ly)| self.logical_point(lx, ly))
                 .and_then(|(lx, ly)| self.pane_drop_dir_at(lx, ly));
             let offers = self
                 .xdnd_in
@@ -6771,6 +6823,16 @@ impl App {
             return;
         }
         self.run_command(cmd);
+    }
+
+    /// Physical X11 coordinates to the logical coordinate space used by layout,
+    /// rendering and hit testing.
+    #[inline]
+    fn logical_point(&self, x: i32, y: i32) -> (i32, i32) {
+        (
+            (x as f32 / self.ui_scale).round() as i32,
+            (y as f32 / self.ui_scale).round() as i32,
+        )
     }
 
     fn metrics_for_active(&self) -> (usize, i32, i32) {
@@ -8219,10 +8281,13 @@ impl App {
         let mut x = strip.x + 6;
         let mut out = Vec::new();
         let max_w = ((strip.w - 60) / p.tabs.len().max(1) as i32).clamp(120, 240);
+        // A narrow logical window (high display scale) can leave less than the
+        // normal tab width; keep drawing without an inverted clamp.
+        let min_w = 148.min(max_w).max(1);
         for t in &p.tabs {
             let title = tab_title(t);
             let tw = fonts.width(self.metrics.type_.body, &title) as i32 + 48;
-            let w = tw.clamp(148, max_w);
+            let w = tw.clamp(min_w, max_w.max(min_w));
             let r = Rect::new(x, strip.y + 4, w, strip.h - 4);
             let close = Rect::new(r.right() - 24, r.y + 8, 16, 16);
             out.push((r, close));
@@ -8306,8 +8371,12 @@ impl App {
     // ------------------------------------------------------------ overlays geometry
 
     pub fn dialog_rect(&self, wf: f32, hf: f32) -> Rect {
-        let w = ((self.x.w as f32 * wf) as i32).clamp(420, self.x.w as i32 - 40);
-        let h = ((self.x.h as f32 * hf) as i32).clamp(280, self.x.h as i32 - 40);
+        let avail_w = (self.x.w as i32 - 40).max(1);
+        let avail_h = (self.x.h as i32 - 40).max(1);
+        let min_w = 420.min(avail_w);
+        let min_h = 280.min(avail_h);
+        let w = ((self.x.w as f32 * wf) as i32).clamp(min_w, avail_w.max(min_w));
+        let h = ((self.x.h as f32 * hf) as i32).clamp(min_h, avail_h.max(min_h));
         Rect::new((self.x.w as i32 - w) / 2, (self.x.h as i32 - h) / 2, w, h)
     }
 
@@ -9441,9 +9510,14 @@ impl App {
             if r.is_empty() {
                 continue;
             }
-            self.canvas.resize(r.w as u32, r.h as u32);
+            let scale = self.ui_scale;
+            let pw = ((r.w as f32) * scale).round().max(1.0) as u32;
+            let ph = ((r.h as f32) * scale).round().max(1.0) as u32;
+            let ox = ((r.x as f32) * scale).round() as i32;
+            let oy = ((r.y as f32) * scale).round() as i32;
+            self.canvas.resize(pw, ph);
             self.canvas.fill(theme::WINDOW);
-            self.draw_at(r.x, r.y);
+            self.draw_at(ox, oy);
             let px = std::mem::take(&mut self.canvas.px);
             self.x.put_image(r.x, r.y, r.w as u32, r.h as u32, &px);
             self.canvas.px = px;
@@ -9519,6 +9593,7 @@ impl App {
                 f: &mut fonts,
                 ox,
                 oy,
+                scale: self.ui_scale,
                 m: self.metrics,
             };
             crate::render::scene(self, &mut pen);
@@ -10146,6 +10221,44 @@ fn parse_preset_box(text: &str) -> Option<(i32, i32)> {
 /// Convert a logical image slot to the physical decode request. The worker
 /// enforces the same bounds; keeping the conversion in one function makes the
 /// scale behaviour testable without a display.
+/// Fit the four detailed-listing columns into the pane width.
+///
+/// Fixed preferred widths are honoured when there is room. On a narrow logical
+/// pane (a high display scale or a narrow window) the optional columns shrink
+/// proportionally instead of drawing over each other, and the name column keeps
+/// at least half the width when the pane is very small.
+fn fit_detail_columns(
+    lr_w: i32,
+    requested_name: i32,
+    size_req: i32,
+    type_req: i32,
+    date_req: i32,
+) -> (i32, i32, i32, i32) {
+    let lr_w = lr_w.max(1);
+    let size_req = size_req.clamp(72, 200);
+    let type_req = type_req.clamp(90, 260);
+    let date_req = date_req.clamp(110, 280);
+    let name_floor = if lr_w >= 360 {
+        160.min(lr_w)
+    } else {
+        (lr_w / 2).max(1)
+    };
+    let requested = requested_name.clamp(1, lr_w);
+    let available = (lr_w - requested).max(0);
+    if available >= size_req + type_req + date_req {
+        return (requested, size_req, type_req, date_req);
+    }
+    let available = (lr_w - name_floor).max(0);
+    if available == 0 {
+        return (lr_w, 0, 0, 0);
+    }
+    let size_w = (available * 30 / 100).min(size_req);
+    let type_w = (available * 25 / 100).min(type_req);
+    let date_w = (available - size_w - type_w).min(date_req).max(0);
+    let leftover = (available - size_w - type_w - date_w).max(0);
+    (name_floor + leftover, size_w, type_w, date_w)
+}
+
 pub fn physical_thumbnail_request(w: i32, h: i32, scale: f32) -> (u32, u32) {
     let scale = scale.clamp(1.0, 2.0);
     let w = ((w.max(1) as f32) * scale).round().clamp(1.0, 8192.0) as u32;
@@ -10214,6 +10327,28 @@ mod tests {
         assert_eq!(mouse_navigation(7, 6, 7), Some(MouseNav::Forward));
         assert_eq!(mouse_navigation(1, 8, 9), None);
         assert_eq!(mouse_navigation(3, 8, 9), None);
+    }
+
+    #[test]
+    fn detail_columns_fit_without_overlap_at_every_width() {
+        let mut prev = None;
+        for w in 1..=2000 {
+            let (n, s, t, d) = fit_detail_columns(w, w - 320, 96, 132, 156);
+            assert_eq!(n + s + t + d, w, "columns must fill exactly at width {w}");
+            assert!(
+                n > 0 && s >= 0 && t >= 0 && d >= 0,
+                "width {w}: {n},{s},{t},{d}"
+            );
+            if let Some((pn, ps, pt, pd)) = prev {
+                let _ = (pn, ps, pt, pd);
+            }
+            prev = Some((n, s, t, d));
+        }
+        // A narrow logical pane (for example 250% scaling on a 1600px window)
+        // still reserves visible size/type/modified columns instead of letting
+        // the name column overrun them.
+        let (n, s, t, d) = fit_detail_columns(427, 160, 96, 132, 156);
+        assert!(n >= 160 && s >= 60 && t >= 50 && d >= 60, "{n},{s},{t},{d}");
     }
 
     #[test]
@@ -11014,8 +11149,15 @@ impl App {
                     .cfg
                     .ui_scale
                     .or_else(|| self.x.xft_dpi().map(|dpi| dpi / 96.0))
-                    .map(|s| s.clamp(1.0, 2.0))
+                    .map(|s| s.clamp(1.0, 2.5))
                     .unwrap_or(1.0);
+                self.x.set_scale(self.ui_scale);
+                if let Some((_, _, pw, ph)) = self.x.window_geometry() {
+                    self.x.w = ((pw as f32) / self.ui_scale).round().max(1.0) as u16;
+                    self.x.h = ((ph as f32) / self.ui_scale).round().max(1.0) as u16;
+                }
+                self.brand = BrandMark::load((28.0 * self.ui_scale).round() as u32);
+                self.content.bump_generation();
                 for pane in &mut self.panes {
                     for tab in &mut pane.tabs {
                         tab.last_thumb_w = 0;

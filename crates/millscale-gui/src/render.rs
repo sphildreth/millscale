@@ -15,19 +15,51 @@ use crate::theme as th;
 pub struct Pen<'a> {
     pub cv: &'a mut Canvas,
     pub f: &'a mut Fonts,
+    /// Physical damage-rectangle origin.
     pub ox: i32,
     pub oy: i32,
+    /// Physical pixels per logical pixel.
+    pub scale: f32,
     pub m: crate::theme::Metrics,
 }
 
 impl<'a> Pen<'a> {
     #[inline]
+    fn px(&self, v: i32) -> i32 {
+        (v as f32 * self.scale).round() as i32
+    }
+    #[inline]
+    fn fs(&self, v: f32) -> f32 {
+        v * self.scale
+    }
+    /// Convert a decoded image's physical dimensions into logical units.
+    #[inline]
+    pub fn image_size(&self, w: u32, h: u32) -> (i32, i32) {
+        (
+            ((w as f32) / self.scale).ceil().max(1.0) as i32,
+            ((h as f32) / self.scale).ceil().max(1.0) as i32,
+        )
+    }
+    #[inline]
     pub fn fill(&mut self, x: i32, y: i32, w: i32, h: i32, c: Px) {
-        self.cv.fill_rect(x - self.ox, y - self.oy, w, h, c);
+        self.cv.fill_rect(
+            self.px(x) - self.ox,
+            self.px(y) - self.oy,
+            self.px(w),
+            self.px(h),
+            c,
+        );
     }
     #[inline]
     pub fn blend(&mut self, x: i32, y: i32, w: i32, h: i32, c: Px, a: u8) {
-        self.cv.blend_rect(x - self.ox, y - self.oy, w, h, c, a);
+        self.cv.blend_rect(
+            self.px(x) - self.ox,
+            self.px(y) - self.oy,
+            self.px(w),
+            self.px(h),
+            c,
+            a,
+        );
     }
     #[inline]
     pub fn rect(&mut self, r: Rect, c: Px) {
@@ -35,18 +67,37 @@ impl<'a> Pen<'a> {
     }
     #[inline]
     pub fn round(&mut self, r: Rect, radius: i32, c: Px) {
-        self.cv
-            .fill_round_rect(r.x - self.ox, r.y - self.oy, r.w, r.h, radius, c);
+        self.cv.fill_round_rect(
+            self.px(r.x) - self.ox,
+            self.px(r.y) - self.oy,
+            self.px(r.w),
+            self.px(r.h),
+            self.px(radius),
+            c,
+        );
     }
     #[inline]
     pub fn stroke(&mut self, r: Rect, c: Px, t: i32) {
-        self.cv
-            .stroke_rect(r.x - self.ox, r.y - self.oy, r.w, r.h, t, c);
+        self.cv.stroke_rect(
+            self.px(r.x) - self.ox,
+            self.px(r.y) - self.oy,
+            self.px(r.w),
+            self.px(r.h),
+            self.px(t).max(1),
+            c,
+        );
     }
     #[inline]
     pub fn stroke_round(&mut self, r: Rect, radius: i32, c: Px, t: i32) {
-        self.cv
-            .stroke_round_rect(r.x - self.ox, r.y - self.oy, r.w, r.h, radius, t, c);
+        self.cv.stroke_round_rect(
+            self.px(r.x) - self.ox,
+            self.px(r.y) - self.oy,
+            self.px(r.w),
+            self.px(r.h),
+            self.px(radius),
+            self.px(t).max(1),
+            c,
+        );
     }
     #[inline]
     pub fn hline(&mut self, x: i32, y: i32, w: i32, c: Px) {
@@ -58,8 +109,15 @@ impl<'a> Pen<'a> {
     }
     #[inline]
     pub fn text(&mut self, size: f32, bold: bool, x: i32, base: i32, s: &str, c: Px) -> i32 {
-        self.f
-            .draw(self.cv, size, bold, x - self.ox, base - self.oy, s, c)
+        self.f.draw(
+            self.cv,
+            self.fs(size),
+            bold,
+            self.px(x) - self.ox,
+            self.px(base) - self.oy,
+            s,
+            c,
+        )
     }
     #[inline]
     #[allow(clippy::too_many_arguments)]
@@ -75,17 +133,18 @@ impl<'a> Pen<'a> {
     ) -> i32 {
         self.f.draw_fit(
             self.cv,
-            size,
+            self.fs(size),
             bold,
-            x - self.ox,
-            base - self.oy,
+            self.px(x) - self.ox,
+            self.px(base) - self.oy,
             s,
-            max_w.max(1),
+            self.px(max_w.max(1)),
             c,
         )
     }
     #[inline]
     pub fn width(&mut self, size: f32, bold: bool, s: &str) -> i32 {
+        let size = self.fs(size);
         if bold {
             self.f.width_bold(size, s) as i32
         } else {
@@ -96,6 +155,27 @@ impl<'a> Pen<'a> {
     pub fn text_right(&mut self, size: f32, bold: bool, right: i32, base: i32, s: &str, c: Px) {
         let w = self.width(size, bold, s);
         self.text(size, bold, right - w, base, s, c);
+    }
+    /// Right-align text, shrinking it into `max_w` instead of letting it run
+    /// left over the neighbouring column on a narrow pane.
+    #[inline]
+    #[allow(clippy::too_many_arguments)]
+    pub fn text_right_fit(
+        &mut self,
+        size: f32,
+        bold: bool,
+        right: i32,
+        base: i32,
+        s: &str,
+        max_w: i32,
+        c: Px,
+    ) {
+        let w = self.width(size, bold, s);
+        if w <= max_w {
+            self.text_right(size, bold, right, base, s, c);
+        } else {
+            self.text_fit(size, bold, right - max_w.max(1), base, s, max_w, c);
+        }
     }
     #[inline]
     pub fn text_center(&mut self, size: f32, bold: bool, cx: i32, base: i32, s: &str, c: Px) {
@@ -108,25 +188,37 @@ impl<'a> Pen<'a> {
     }
     #[inline]
     pub fn circle(&mut self, cx: i32, cy: i32, r: i32, c: Px) {
-        self.cv.fill_circle(cx - self.ox, cy - self.oy, r, c);
+        self.cv
+            .fill_circle(self.px(cx) - self.ox, self.px(cy) - self.oy, self.px(r), c);
     }
     #[inline]
     pub fn icon(&mut self, icon: Icon, x: i32, y: i32, size: i32, c: Px) {
-        ic::draw(self.cv, icon, x - self.ox, y - self.oy, size, c);
-    }
-    #[inline]
-    pub fn blit(&mut self, x: i32, y: i32, px: &[Px], w: u32, h: u32) {
-        self.cv.blit(x - self.ox, y - self.oy, px, w, h);
+        ic::draw(
+            self.cv,
+            icon,
+            self.px(x) - self.ox,
+            self.px(y) - self.oy,
+            self.px(size),
+            c,
+        );
     }
     #[inline]
     #[allow(clippy::too_many_arguments)]
     pub fn blit_scaled(&mut self, x: i32, y: i32, dw: i32, dh: i32, px: &[Px], w: u32, h: u32) {
-        self.cv
-            .blit_scaled(x - self.ox, y - self.oy, dw, dh, px, w, h);
+        self.cv.blit_scaled(
+            self.px(x) - self.ox,
+            self.px(y) - self.oy,
+            self.px(dw),
+            self.px(dh),
+            px,
+            w,
+            h,
+        );
     }
     #[inline]
     pub fn blit_rgba(&mut self, x: i32, y: i32, px: &[u8], w: u32, h: u32) {
-        self.cv.blit_rgba(x - self.ox, y - self.oy, px, w, h);
+        self.cv
+            .blit_rgba(self.px(x) - self.ox, self.px(y) - self.oy, px, w, h);
     }
 }
 
@@ -536,7 +628,7 @@ fn draw_toolbar(app: &App, p: &mut Pen) {
     // Compact brand block: approved fast-folder mark plus the Millscale
     // wordmark. No edition or mode descriptor is appended to the product name.
     if let Some(b) = &app.brand {
-        let by = r.y + (r.h - b.h as i32) / 2;
+        let by = r.y + (r.h - 28) / 2;
         p.blit_rgba(12, by, &b.px, b.w, b.h);
     }
     let title_base = r.y + (r.h as f32 + 16.0 * 0.72) as i32 / 2;
@@ -1337,12 +1429,13 @@ fn draw_detailed(app: &App, p: &mut Pen, id: PaneId, lr: Rect) {
         } else {
             fmt_size(m.size)
         };
-        p.text_right(
+        p.text_right_fit(
             p.m.type_.small,
             false,
             cols[1].right() - 14,
             base,
             &size_s,
+            (cols[1].w - 18).max(1),
             dim,
         );
         let tl = type_label(tab.dtype(item), tab.ext(item));
@@ -1360,12 +1453,13 @@ fn draw_detailed(app: &App, p: &mut Pen, id: PaneId, lr: Rect) {
         } else {
             "…".into()
         };
-        p.text_right(
+        p.text_right_fit(
             p.m.type_.small,
             false,
             cols[3].right() - 14,
             base,
             &date,
+            (cols[3].w - 18).max(1),
             dim,
         );
     }
@@ -1388,48 +1482,52 @@ fn draw_detailed_header(p: &mut Pen, tab: &Tab, cols: &[Rect; 4], hdr: Rect) {
             name.to_string()
         }
     };
-    p.text(
+    p.text_fit(
         p.m.type_.small,
         sort == SortKey::Name,
         cols[0].x + 38,
         base,
         &label("Name", SortKey::Name),
+        (cols[0].w - 48).max(1),
         if sort == SortKey::Name {
             th::TEXT
         } else {
             th::TEXT_DIM
         },
     );
-    p.text_right(
+    p.text_right_fit(
         p.m.type_.small,
         sort == SortKey::Size,
         cols[1].right() - 14,
         base,
         &label("Size", SortKey::Size),
+        (cols[1].w - 18).max(1),
         if sort == SortKey::Size {
             th::TEXT
         } else {
             th::TEXT_DIM
         },
     );
-    p.text(
+    p.text_fit(
         p.m.type_.small,
         sort == SortKey::Type,
         cols[2].x + 12,
         base,
         &label("Type", SortKey::Type),
+        (cols[2].w - 16).max(1),
         if sort == SortKey::Type {
             th::TEXT
         } else {
             th::TEXT_DIM
         },
     );
-    p.text_right(
+    p.text_right_fit(
         p.m.type_.small,
         sort == SortKey::Mtime,
         cols[3].right() - 14,
         base,
         &label("Modified", SortKey::Mtime),
+        (cols[3].w - 18).max(1),
         if sort == SortKey::Mtime {
             th::TEXT
         } else {
@@ -1504,8 +1602,7 @@ fn draw_grid(app: &App, p: &mut Pen, id: PaneId, lr: Rect) {
                     // The decode may be larger than the logical box when the
                     // display scale requires extra pixels. Fit it down into the
                     // slot rather than clipping or ignoring the scale.
-                    let sw = *w as i32;
-                    let sh = *h as i32;
+                    let (sw, sh) = p.image_size(*w, *h);
                     let scale = (img.w as f32 / sw.max(1) as f32)
                         .min(img.h as f32 / sh.max(1) as f32)
                         .min(1.0);
@@ -2737,18 +2834,15 @@ fn draw_quick(app: &App, p: &mut Pen) {
             th::TEXT_DIM,
         );
     } else if let Some((px, tw, th)) = thumb {
-        let scale = (img_area.w as f64 / *tw as f64)
-            .min(img_area.h as f64 / *th as f64)
+        let (twl, thl) = p.image_size(*tw, *th);
+        let scale = (img_area.w as f64 / twl as f64)
+            .min(img_area.h as f64 / thl as f64)
             .min(1.0);
-        let dw = (*tw as f64 * scale).round().max(1.0) as i32;
-        let dh = (*th as f64 * scale).round().max(1.0) as i32;
+        let dw = (twl as f64 * scale).round().max(1.0) as i32;
+        let dh = (thl as f64 * scale).round().max(1.0) as i32;
         let bx = img_area.x + (img_area.w - dw) / 2;
         let by = img_area.y + (img_area.h - dh) / 2;
-        if dw < *tw as i32 || dh < *th as i32 {
-            p.blit_scaled(bx, by, dw, dh, px, *tw, *th);
-        } else {
-            p.blit(bx, by, px, *tw, *th);
-        }
+        p.blit_scaled(bx, by, dw, dh, px, *tw, *th);
     } else {
         match q.text.as_ref() {
             Some(Err(e)) => {
@@ -3005,18 +3099,15 @@ fn draw_props(app: &App, p: &mut Pen) {
     p.round(thumb_r, th::RADIUS, th::WINDOW);
     p.stroke_round(thumb_r, th::RADIUS, th::BORDER, 1);
     if let Some((px, tw, th)) = thumb {
-        let scale = (thumb_r.w as f64 / *tw as f64)
-            .min(thumb_r.h as f64 / *th as f64)
+        let (twl, thl) = p.image_size(*tw, *th);
+        let scale = (thumb_r.w as f64 / twl as f64)
+            .min(thumb_r.h as f64 / thl as f64)
             .min(1.0);
-        let dw = (*tw as f64 * scale).round().max(1.0) as i32;
-        let dh = (*th as f64 * scale).round().max(1.0) as i32;
+        let dw = (twl as f64 * scale).round().max(1.0) as i32;
+        let dh = (thl as f64 * scale).round().max(1.0) as i32;
         let bx = thumb_r.x + (thumb_r.w - dw) / 2;
         let by = thumb_r.y + (thumb_r.h - dh) / 2;
-        if dw < *tw as i32 || dh < *th as i32 {
-            p.blit_scaled(bx, by, dw, dh, px, *tw, *th);
-        } else {
-            p.blit(bx, by, px, *tw, *th);
-        }
+        p.blit_scaled(bx, by, dw, dh, px, *tw, *th);
     } else {
         let (icon, col) = ic::kind_icon(
             tab.is_dir(pos),

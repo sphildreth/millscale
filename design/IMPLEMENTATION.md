@@ -250,8 +250,12 @@ M3 write operations were approved. Status and evidence are in
 | FO-07 packaging | template only | contrib desktop/spec; no mock build or release acceptance |
 | FO-08 network mounts | complete | mounted-network sidebar and manual locations; user-initiated bounded/cancellable SMB (mDNS + anonymous share listing) and NFS (known-host exports) discovery with per-child deadlines, output caps, no credential storage and no address-range scanning |
 
-Remaining M3/M4 gaps are explicit: Wayland/HiDPI, external DnD, watches,
-restore-to, network discovery, packaging acceptance.
+Remaining M3/M4 gaps are explicit: native Wayland, packaging acceptance and the
+full security/verification debt. HiDPI logical scaling is implemented app-wide
+(100–250%, physical fonts/icons/thumbnails, scaled hit testing, responsive
+detail columns) and captured at five factors under
+`ui/implementation/session-09/`; external XDND, Open With, watches, restore-to
+and bounded discovery are complete.
 
 ## How to work
 

@@ -1,0 +1,82 @@
+# Session 09 — F-A10 fidelity, Open With, bidirectional XDND and network discovery
+
+Date: 2026-11-29. Reference host: Fedora 45, X11, rustc/cargo 1.100.1. This
+session began from clean tree `a369848` (Session 08) and is part of the active
+release-candidate goal. Work is committed incrementally; the checklist at the end
+is the durable continuation record.
+
+## Commits
+
+| Commit | Scope |
+|---|---|
+| `4b7b1fd` | **F-A10 file-operation fidelity.** `millscale-sys` gains `fchownat`, `fchmodat`, `utimensat`, `linkat`, xattr and positional-I/O wrappers. New `millscale-io::fidelity` copies ownership where permitted, mode, nanosecond times, `user.*` xattrs, POSIX ACLs, hard-link identity, symlinks and sparse extents; explicit policy refuses `security.*`, `trusted.*` and unknown `system.*`, and strips setuid/setgid from unprivileged regular-file copies. The copy engine uses the reflink/sparse ladder and gained a buffered 4 KiB-block fallback that preserves holes where cross-filesystem `copy_file_range` returns `EXDEV`. Temporary files are removed on every failure path; cross-filesystem moves delete the source only after commit. |
+| `433f5af` | **MS-202 Open With.** XDG desktop-entry discovery with precedence, shared-mime-info globs MIME detection, default-association lookup, candidate ordering (default → recommended → alphabetical), searchable overlay, open-once and explicit `Ctrl+D` default change written atomically to the user's `mimeapps.list`. `Exec` tokenisation/field-code expansion is shell-free; launching/loading/default changes run on workers. |
+| `99555d2` | **MS-202 external drag-and-drop.** XDND v5 source and target in the X11 backend: window-tree target discovery with `XdndAware`/`XdndProxy`, pointer grab, Enter/Position/Status/Drop/Finished, `XdndSelection`, percent-encoded `text/uri-list`, TARGETS negotiation, refusal of unrelated requestors, 3 s drop timeout; target-side pane hit testing, copy-only negotiation, confirmation then normal copy/conflict path. Adds `examples/xdnd-test-client.rs` and the deterministic `--script`/`--script-log` UI harness. |
+| `f6d1d86` | **MS-209 network discovery.** One user-initiated bounded pass: mounted endpoints, local-link SMB announcements (`avahi-browse`), anonymous `smbclient -L` for announced/configured hosts only, `showmount -e` only for known NFS servers. 2 s per child, 9 s total, 64 KiB output cap, 4 hosts, 128 results, cancellable and killed on Escape; no credentials, no persistence, no address-range scanning. |
+
+## Verification observed this session
+
+```text
+cargo fmt --all -- --check                      clean
+cargo clippy --workspace --all-targets -- -D warnings   clean
+cargo test --workspace                          all suites pass
+  root bin: 116 tests; io fidelity: 13; media: 18; isolation: 11
+  documented XDND/Open With/discovery screenshots captured
+```
+
+Reproduction commands for the XDND evidence are in
+[`development/evidence/README.md`](evidence/README.md). Screenshots are in
+[`ui/implementation/session-09/`](../ui/implementation/session-09/README.md).
+
+## Outstanding checklist (release-candidate goal)
+
+Statuses: VERIFIED means executed evidence exists this session. IMPLEMENTED means
+code and unit tests exist but the acceptance path has not been exercised on the
+reference host in this session. NOT STARTED is explicit.
+
+1. [x] F-A10 copy/move fidelity — VERIFIED (`4b7b1fd`; 13 + 4 tests, real
+   cross-device move).
+2. [x] Open With chooser — VERIFIED (`433f5af`; 12 tests, real spawn, screenshot).
+3. [x] External XDND both directions — VERIFIED (`99555d2`; independent client,
+   source and target runs, screenshot, evidence logs).
+4. [x] Bounded network discovery — IMPLEMENTED; parser/runner/policy/UI verified
+   with fixtures and screenshots (`f6d1d86`). Live discovery was **not** run
+   against the maintainer's network for safety; each query path is covered by
+   unit tests and the bounded runner is exercised with cancellation.
+5. [ ] Native Wayland backend (MS-203) — NOT STARTED. X11 backend remains the
+   only window backend. Requires a `wayland-client`/`wayland-protocols` backend
+   abstraction around the existing renderer: xdg-shell lifecycle, wl_shm buffers,
+   wl_seat keyboard/pointer, wl_output display info, data-device clipboard/DnD,
+   resize and session restoration.
+6. [x] HiDPI/app-wide logical scaling 100–250% — VERIFIED. One logical
+   coordinate space now covers the renderer (Pen), fonts, icons, geometry,
+   controls, dialogs, hit testing, window input conversion, thumbnail requests
+   and thumbnail drawing. Screenshots at 100/125/150/200/250%, a physical-click
+   hit-test at 250% (`assert-selected photo-2.png`), and a width-sweep unit test
+   for column fitting are recorded. Narrow-pane clamp panics were found and
+   fixed. See the new scaling note in `docs/getting-started.md`.
+7. [ ] Accessibility review — keyboard navigation/focus largely present; contrast
+   and focus-ring review plus a clear visual-vs-assistive-technology statement
+   are outstanding.
+8. [ ] WMV1 decode (MS-021/MS-022) — NOT STARTED. Vendored `wmv-decoder` handles
+   WMV2/WMV3/WVC1 only; WMV1 needs its own picture header, VLC and motion path
+   and a legal FFmpeg-oracle fixture. Also re-verify WMV3/VC-1 coverage.
+9. [ ] Packaging MS-301 — local rpmbuild exists (Session 08). Reproducible-build
+   evidence, clean-room/mock build, install/uninstall tests and release artifacts
+   remain.
+10. [ ] Verification debt — new `--script`/`--script-log` harness exists; still
+    needed: archive inspector/action picker/network add/remove/watch-refresh
+    event-path runs, performance benchmarks, fuzz corpus validation, resource
+    limits, endurance gate.
+11. [ ] Security review (MS-301/R12) — adversarial review and remediation of file
+    operations, Trash, archives, cache, media parsing, worker isolation, network
+    integration and unsafe boundaries; evidence prepared for an independent
+    reviewer (self-review must not be labelled independent).
+12. [ ] Backlog audit — re-read `design/REQUIREMENTS-RECONCILIATION.md` and every
+    item in `ROADMAP.md`; update statuses and acceptance matrices as items close.
+
+## Safety notes
+
+- No destructive test touched real files, home Trash, mounts or network shares.
+- The incident Trash directories were not inspected or modified again.
+- No package, tag, remote commit or release was published.
