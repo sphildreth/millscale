@@ -275,3 +275,25 @@ The 4K software-renderer frame latency and the >200 MiB integrated memory target
 remain measured misses from Session 04; the new aggregate worker `RLIMIT_AS`
 ceiling is a hard worker-address-space bound, not a claim that the whole process
 target is met. Real-world codec success rates are not claimed.
+
+### 30-minute final soak (Session 05)
+
+1800 s, 1200×800, two panes, 8k photos + 1k/10k/100k directory fixtures,
+continuous scroll and 4 s scripted navigation/mode/thumbnail/settings changes.
+No concurrent benchmark or build ran.
+
+| Metric | Result |
+|---|---|
+| App RSS current / peak | 119.9 / **132.4 MiB** |
+| Aggregate app + workers current / peak | 140.5 / **153.0 MiB** |
+| CPU over run | **3.15%** |
+| Paints / frames | 40,576 / 40,576 |
+| Frame app p50 / p95 / p99 / max | 1.03 / 1.98 / 3.56 / 4.69 ms |
+| Content submitted / decoded / hits | 4,967 / 1,100 / 3,867 |
+| Failures / queue refusals | 0 / 0 |
+| Worker crashes / restarts / timeouts | 0 / 0 / 0 |
+| Cache at exit | 717 entries / 80.4 MiB |
+| Pending at exit | 0 |
+
+This meets the <200 MiB aggregate target for the photo/navigation workload. It
+does not overturn the recorded Session 02 4K/HEVC/12 MP miss.

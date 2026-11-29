@@ -435,7 +435,7 @@ on the old workflow's missing `libxcb`, remediated by `1d5c41e` and documented.
 | MS-022 — codec inventory | passed on synthetic matrix | 18/18 probe; AVI/MKV inventory support added; no real corpus |
 | MS-031 — navigation/sorting | passed | 1M entries: 243.6 ms enumeration, 742.7 ms first listing paint, pending 0 |
 | MS-032 — slow mount isolation | passed | FUSE/SFTP + 300 ms delay: first UI paint 12.9 ms while slow pane listing took 2.42 s |
-| MS-040 — reliability/performance | pending final 30-minute run | final soak figures appended to Session 05 |
+| MS-040 — reliability/performance | passed for final photo/navigation soak | 1800 s: app peak 132.4 MiB, aggregate 153.0 MiB, CPU 3.15%, 0 faults; 4K/HEVC/12 MP target miss retained |
 | MS-108 — aggregate memory ceiling | passed | `worker_mem_mb` divides a hard `RLIMIT_AS` budget; kernel-limit and fault tests |
 | MS-101/MS-102 — codec coverage | passed for supported synthetic matrix; WMV3/VC-1 unverified, WMV1 unsupported | generated MP4/HEVC/MKV/AVI/WMV2 matrix; no legal WMV3/VC1 sample |
 | MS-104/105/107/109–113 | passed (Session 02–04 evidence) | previews, 1M/8k measurements, clipboard, bookmarks, sorting, thumbnails, window placement |

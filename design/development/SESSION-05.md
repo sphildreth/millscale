@@ -137,14 +137,42 @@ OxideAV registration used for decode. An 18-file matrix (MP4 H.264/HEVC, MKV
 H.264/HEVC, AVI H.264/MPEG-4/MJPEG, ASF/WMV2, WMV1, malformed ASF seeds) now
 probes 18/18, including the previously “unsupported container Avi/Matroska” rows.
 Decode results: 15/18; the two malformed ASF seeds are expected refusals, and WMV1
-is explicitly unsupported. Aggregate counts are recorded in the run output; no
-real-media coverage is claimed.
+is explicitly unsupported.
+
+Combined inventory over the 96-file MP4 corpus and the matrix:
+
+```text
+media-inventory mp4-96 codec-corpus
+→ scanned 114 files, 114 ok, 0 failed
+→ mp4/h264 98, mp4/hevc 2, matroska/H.264 2, matroska/HEVC 1,
+   avi/H.264 2, avi/MPEG-4 2, avi/MJPG 2, asf/WMV2 4, asf/WMV1 1
+```
+
+No real-media coverage is claimed.
 
 ### MS-040 integrated reliability — pending final 30-minute run
 
-A clean 30-minute soak is running separately and its measured memory plateau,
-CPU, worker faults and cache figures are appended below when complete. Prior
-Session 02/04 runs and the Nemo comparison below are not substituted for it.
+Final clean 30-minute soak (1800 s, two panes, 8k photos + 100k/10k/1k
+directories, continuous scroll and 4 s scripted navigation/mode/thumbnail/
+settings changes; no concurrent workload):
+
+| Metric | Result |
+|---|---|
+| App RSS current / peak | 119.9 / **132.4 MiB** |
+| Aggregate app + workers current / peak | 140.5 / **153.0 MiB** |
+| CPU over 1800 s | **3.15%** |
+| Paints / frames | 40,576 / 40,576 |
+| Frame app p50 / p95 / p99 / max | 1.03 / 1.98 / 3.56 / 4.69 ms |
+| Content submitted / decoded / cache hits | 4,967 / 1,100 / 3,867 |
+| Decode failures / queue refusals | 0 / 0 |
+| Worker crashes / restarts / timeouts | 0 / 0 / 0 |
+| Cache at exit | 717 entries, 80.4 MiB |
+| Pending at exit | 0 |
+
+The <200 MiB aggregate target is met for this photo/navigation soak. It is **not**
+claimed for the Session 02 mixed 4K/HEVC/12 MP workload, which remains a recorded
+miss. Prior Session 02/04 runs and the Nemo comparison are not substituted for
+this run.
 
 Nemo 6.8.3 was launched with a new window on the 1M-entry directory:
 window appeared in 345–348 ms (3 runs), RSS after 8 s was 231,772 KB. This is a
