@@ -20,6 +20,17 @@ is the durable continuation record.
   narrow-pane clamp panics and detail-column overlap fixed with responsive
   fitting and clipped right-aligned text. |
 
+| `3ae5662` | **MS-203 accessibility review.** WCAG contrast tests (essential
+  text >=4.5:1, faint/disabled >=3:1, focus ring >=3:1); `TEXT_FAINT` raised for
+  legibility; scripted keyboard-navigation event path; focus-ring screenshot;
+  explicit statement that there is no AT-SPI/screen-reader tree, no IME input
+  and no system high-contrast integration. |
+| `c83a220`, `158c417` | **MS-301 packaging.** Reproducible two-run build script,
+  rootless clean-room Fedora root script, desktop-entry category fix, install/
+  uninstall verification, evidence and user/engineering docs. |
+| `dbc7df3` | Final packaging evidence: source `158c417`, three byte-identical
+  RPMs; clean-room install/remove log. |
+
 ## Verification observed this session
 
 ```text
@@ -31,6 +42,19 @@ bash scripts/check.sh
   == locked release build ==  ok
   check.sh: all gates passed
 cargo deny check   advisories ok, bans ok, licenses ok, sources ok
+```
+
+Packaging (see `development/evidence/PACKAGING-2026-11-29.md`):
+
+```text
+scripts/repro-rpm.sh (source 158c417)
+  MATCH millscale-0.0.1-1.fc45.x86_64.rpm        bce1bd72...
+  MATCH millscale-debuginfo-...rpm                e21173cd...
+  MATCH millscale-debugsource-...rpm              dbea3d93...
+scripts/cleanroom-rpm.sh (source 3ae5662; later commits only scripts/evidence)
+  build in disposable Fedora 45 user-namespace root
+  rpm -i -> desktop-file-validate clean -> millscale --help (48 lines, 0 stderr)
+  -> rpm -e -> binary/desktop/icon all gone
 ```
 
 ```text
