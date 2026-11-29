@@ -22,6 +22,8 @@ pub enum Method {
     KernelCopy,
     /// Hole-aware kernel copy.
     SparseCopy,
+    /// Userspace buffered copy (cross-filesystem or exotic filesystem).
+    Buffered,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -107,7 +109,57 @@ pub fn same_device(a: &Statx, b: &Statx) -> bool {
     a.dev() == b.dev()
 }
 
-/// Full ladder: reflink, then hole-aware kernel copy, then plain kernel copy.
+/// Tier 3: a userspace copy that still preserves sparseness.
+///
+/// `copy_file_range` returns `EXDEV` across some filesystem pairs (for example
+/// tmpfs -> btrfs on Linux 7.3) even though both ends support it locally, so a
+/// cross-filesystem move needs a fallback that does not densify files. The
+/// destination is written in 4 KiB blocks and whole zero blocks are skipped, so
+/// holes stay holes and `st_blocks` stays honest. The file is truncated to its
+/// logical size at the end.
+pub fn copy_buffered(src: i32, dst: i32, size: i64) -> SysResult<u64> {
+    const BLOCK: usize = 4096;
+    let mut buf = vec![0u8; CHUNK];
+    let mut total = 0u64;
+    let mut off = 0i64;
+    while off < size {
+        let want = ((size - off) as usize).min(CHUNK);
+        let n = fs::pread(src, &mut buf[..want], off)?;
+        if n == 0 {
+            break;
+        }
+        let chunk = &buf[..n];
+        for (k, block) in chunk.chunks(BLOCK).enumerate() {
+            if block.iter().all(|b| *b == 0) {
+                continue;
+            }
+            let at = off + (k * BLOCK) as i64;
+            let mut written = 0usize;
+            while written < block.len() {
+                let w = fs::pwrite(dst, &block[written..], at + written as i64)?;
+                if w == 0 {
+                    return Err(Errno(Errno::EIO));
+                }
+                written += w;
+            }
+            total += block.len() as u64;
+        }
+        off += n as i64;
+    }
+    fs::ftruncate(dst, size)?;
+    Ok(total)
+}
+
+/// Reset an empty destination after a failed copy tier so the next tier starts
+/// from a clean slate. The engine only ever passes its own unique temp file.
+fn reset_dst(dst: i32) -> SysResult<()> {
+    fs::ftruncate(dst, 0)?;
+    fs::lseek(dst, 0, SEEK_SET)?;
+    Ok(())
+}
+
+/// Full ladder: reflink, then hole-aware kernel copy, then plain kernel copy,
+/// then a buffered sparse-aware copy for cross-filesystem moves.
 ///
 /// `src` and `dst` must be open; `dst` must be empty and writable.
 pub fn copy(src: i32, dst: i32) -> SysResult<Report> {
@@ -120,21 +172,44 @@ pub fn copy(src: i32, dst: i32) -> SysResult<Report> {
 
     let size = fs::lseek(src, 0, SEEK_END)?;
     fs::lseek(src, 0, SEEK_SET)?;
-    preallocate(dst, size)?;
+
+    // Preallocation makes progress honest on dense files, but it would turn the
+    // holes of a sparse source into allocated (if unwritten) extents. Only
+    // preallocate when the source is already fully allocated.
+    let dense = size <= 0
+        || match fs::fstatx(src, 0, STATX_BASIC_STATS) {
+            Ok(s) => s.stx_blocks.saturating_mul(512) >= size as u64,
+            Err(_) => true,
+        };
+    if dense {
+        preallocate(dst, size)?;
+    }
 
     match copy_sparse(src, dst) {
         Ok(bytes) => Ok(Report {
             bytes,
             method: Method::SparseCopy,
         }),
-        Err(e) if fs::is_unsupported(e) => {
+        // `EXDEV` here means the kernel will not move bytes between these two
+        // filesystems; it is a "try the next tier" signal, not a failure.
+        Err(e) if fs::is_unsupported(e) || e.0 == Errno::EXDEV => {
+            reset_dst(dst)?;
             fs::lseek(src, 0, SEEK_SET)?;
-            fs::lseek(dst, 0, SEEK_SET)?;
-            let bytes = copy_range(src, dst)?;
-            Ok(Report {
-                bytes,
-                method: Method::KernelCopy,
-            })
+            match copy_range(src, dst) {
+                Ok(bytes) => Ok(Report {
+                    bytes,
+                    method: Method::KernelCopy,
+                }),
+                Err(e2) if fs::is_unsupported(e2) || e2.0 == Errno::EXDEV => {
+                    reset_dst(dst)?;
+                    let bytes = copy_buffered(src, dst, size)?;
+                    Ok(Report {
+                        bytes,
+                        method: Method::Buffered,
+                    })
+                }
+                Err(e2) => Err(e2),
+            }
         }
         Err(e) => Err(e),
     }

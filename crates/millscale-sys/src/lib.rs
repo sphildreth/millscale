@@ -30,11 +30,14 @@ impl Errno {
     pub const EIO: i32 = 5;
     pub const ENXIO: i32 = 6;
     pub const EBADF: i32 = 9;
+    pub const EACCES: i32 = 13;
     pub const EEXIST: i32 = 17;
     pub const EXDEV: i32 = 18;
     pub const ENOTDIR: i32 = 20;
     pub const EISDIR: i32 = 21;
     pub const EINVAL: i32 = 22;
+    pub const E2BIG: i32 = 7;
+    pub const ERANGE: i32 = 34;
     pub const ENOSYS: i32 = 38;
     pub const ENOATTR: i32 = 61;
     pub const EOPNOTSUPP: i32 = 95;

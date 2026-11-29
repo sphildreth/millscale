@@ -144,6 +144,34 @@ pub unsafe fn renameat2(
     check(r).map(|_| ())
 }
 
+/// `pread(2)` — positional read, no shared file offset.
+pub fn pread(fd: i32, buf: &mut [u8], offset: i64) -> SysResult<usize> {
+    let r = unsafe {
+        raw::syscall4(
+            SYS_pread64,
+            fd as usize,
+            buf.as_mut_ptr() as usize,
+            buf.len(),
+            offset as usize,
+        )
+    };
+    check(r)
+}
+
+/// `pwrite(2)` — positional write, no shared file offset.
+pub fn pwrite(fd: i32, buf: &[u8], offset: i64) -> SysResult<usize> {
+    let r = unsafe {
+        raw::syscall4(
+            SYS_pwrite64,
+            fd as usize,
+            buf.as_ptr() as usize,
+            buf.len(),
+            offset as usize,
+        )
+    };
+    check(r)
+}
+
 // ------------------------------------------------------------------ copy
 
 /// Share extents instead of copying bytes. On btrfs/XFS this makes a "copy" of
@@ -281,4 +309,160 @@ pub fn sleep_ns(ns: u64) {
 /// Best-effort errno check for a booleano feature probe.
 pub fn is_unsupported(e: Errno) -> bool {
     matches!(e.0, Errno::EOPNOTSUPP | Errno::EINVAL | Errno::ENOSYS)
+}
+
+// ------------------------------------------------- metadata fidelity (F-A10)
+//
+// These are the primitives the copy engine needs to reproduce a file rather
+// than merely its bytes. They are deliberately path-based (rather than fd-based)
+// because the engine applies metadata to its own unique temporary path before
+// the atomic rename into place; nothing here is ever pointed at an
+// attacker-controlled name.
+
+/// `fchownat(2)`. With `flags = AT_SYMLINK_NOFOLLOW` a symbolic link's own
+/// ownership is changed instead of its target's.
+///
+/// # Safety
+/// `path` must be NUL-terminated.
+pub unsafe fn fchownat(
+    dirfd: i32,
+    path: *const u8,
+    uid: u32,
+    gid: u32,
+    flags: i32,
+) -> SysResult<()> {
+    let r = unsafe {
+        raw::syscall5(
+            SYS_fchownat,
+            dirfd as usize,
+            path as usize,
+            uid as usize,
+            gid as usize,
+            flags as usize,
+        )
+    };
+    check(r).map(|_| ())
+}
+
+/// `fchmodat(2)`. Linux does not support `AT_SYMLINK_NOFOLLOW` here, so this
+/// must only be called for regular files and directories.
+///
+/// # Safety
+/// `path` must be NUL-terminated.
+pub unsafe fn fchmodat(dirfd: i32, path: *const u8, mode: u32, flags: i32) -> SysResult<()> {
+    let r = unsafe {
+        raw::syscall4(
+            SYS_fchmodat,
+            dirfd as usize,
+            path as usize,
+            mode as usize,
+            flags as usize,
+        )
+    };
+    check(r).map(|_| ())
+}
+
+/// `utimensat(2)` with full nanosecond precision. `times` is `[atime, mtime]`.
+/// `UTIME_OMIT` / `UTIME_NOW` sentinels are honoured by the kernel.
+///
+/// # Safety
+/// `path` must be NUL-terminated.
+pub unsafe fn utimensat(
+    dirfd: i32,
+    path: *const u8,
+    times: &[Timespec; 2],
+    flags: i32,
+) -> SysResult<()> {
+    let r = unsafe {
+        raw::syscall4(
+            SYS_utimensat,
+            dirfd as usize,
+            path as usize,
+            times.as_ptr() as usize,
+            flags as usize,
+        )
+    };
+    check(r).map(|_| ())
+}
+
+/// `linkat(2)`. Used to reproduce hard-link identity inside one copy plan.
+///
+/// # Safety
+/// Both paths must be NUL-terminated.
+pub unsafe fn linkat(
+    olddirfd: i32,
+    oldpath: *const u8,
+    newdirfd: i32,
+    newpath: *const u8,
+    flags: i32,
+) -> SysResult<()> {
+    let r = unsafe {
+        raw::syscall5(
+            SYS_linkat,
+            olddirfd as usize,
+            oldpath as usize,
+            newdirfd as usize,
+            newpath as usize,
+            flags as usize,
+        )
+    };
+    check(r).map(|_| ())
+}
+
+/// `pathconf`-style query is not needed: call with a null list to get the size.
+///
+/// # Safety
+/// `path` must be NUL-terminated; `list` must be valid for `size` bytes.
+pub unsafe fn llistxattr(path: *const u8, list: *mut u8, size: usize) -> SysResult<usize> {
+    let r = unsafe { raw::syscall3(SYS_llistxattr, path as usize, list as usize, size) };
+    check(r)
+}
+
+/// # Safety
+/// `path` and `name` must be NUL-terminated; `value` must be valid for `size`.
+pub unsafe fn lgetxattr(
+    path: *const u8,
+    name: *const u8,
+    value: *mut u8,
+    size: usize,
+) -> SysResult<usize> {
+    let r = unsafe {
+        raw::syscall4(
+            SYS_lgetxattr,
+            path as usize,
+            name as usize,
+            value as usize,
+            size,
+        )
+    };
+    check(r)
+}
+
+/// # Safety
+/// `path` and `name` must be NUL-terminated; `value` must be valid for `size`.
+pub unsafe fn lsetxattr(
+    path: *const u8,
+    name: *const u8,
+    value: *const u8,
+    size: usize,
+    flags: i32,
+) -> SysResult<()> {
+    let r = unsafe {
+        raw::syscall5(
+            SYS_lsetxattr,
+            path as usize,
+            name as usize,
+            value as usize,
+            size,
+            flags as usize,
+        )
+    };
+    check(r).map(|_| ())
+}
+
+/// Effective uid, decoded without `libc` so the copy policy can decide whether
+/// ownership may be reproduced.
+pub fn geteuid() -> u32 {
+    let r = unsafe { raw::syscall0(SYS_geteuid) };
+    r as u32
 }

@@ -242,7 +242,7 @@ M3 write operations were approved. Status and evidence are in
 | Package | Status | Evidence |
 |---|---|---|
 | FO-01 operation plan/worker | complete | dedicated background worker, progress, cancellation, conflict responder, no UI-thread filesystem work |
-| FO-02 copy/move/rename/new folder/paste/delete | complete | temp+rename commit, source preservation, merge/skip/keep-both/replace, symlink and read-only tests |
+| FO-02 copy/move/rename/new folder/paste/delete | complete, F-A10 fidelity verified | temp+rename commit, source preservation, merge/skip/keep-both/replace; ownership/mode/nanosecond-time/xattr/ACL/hardlink/sparse/symlink preservation with an explicit security policy (`design/security/METADATA-FIDELITY.md`); cross-filesystem move keeps the source on failure |
 | FO-03 Trash | complete for home/local mounts | freedesktop info, home and `.Trash-uid`, list/restore/delete/empty, network roots not probed |
 | FO-04 archives | complete for ZIP/TAR/tar.gz/tar.zst create/extract | pure-Rust deps, traversal/link/size guards, atomic staging |
 | FO-05 clipboard/desktop | partial | foreign URI-list paste, internal drag/drop, desktop open; external DnD/watches and restore-to remain |

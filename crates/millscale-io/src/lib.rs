@@ -11,6 +11,7 @@
 
 pub mod copy;
 pub mod dirent;
+pub mod fidelity;
 pub mod statx;
 pub mod walk;
 

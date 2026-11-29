@@ -6,8 +6,9 @@
 //! happens only after the destination has been committed. Symlinks are always
 //! operated on as links and never followed.
 
+use std::collections::HashMap;
 use std::ffi::OsString;
-use std::fs::{self, File, Metadata, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt, symlink};
@@ -20,6 +21,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use flate2::Compression;
 use flate2::read::GzDecoder;
 use flate2::write::GzEncoder;
+use millscale_io::fidelity::{self, CopyPolicy, LinkKey};
 use zip::write::SimpleFileOptions;
 use zip::{ZipArchive, ZipWriter};
 
@@ -399,6 +401,18 @@ fn transfer(
         skipped: 0,
         bytes: 0,
     };
+    // Hard-link identity and metadata policy are scoped to one plan: links only
+    // exist where the whole set of names is being reproduced together.
+    let mut links: HashMap<LinkKey, PathBuf> = HashMap::new();
+    let policy = CopyPolicy::detect();
+    let mut ctx = TransferCtx {
+        plan,
+        tx,
+        cancel,
+        undo,
+        links: &mut links,
+        policy: &policy,
+    };
     for (i, source) in plan.sources.iter().enumerate() {
         check_cancel(cancel)?;
         let _ = tx.send(Msg::Progress {
@@ -419,7 +433,7 @@ fn transfer(
                 source.display()
             )));
         }
-        let result = transfer_one(source, &target, plan, tx, cancel, undo)?;
+        let result = transfer_one(source, &target, &mut ctx)?;
         match result {
             OneResult::Done(bytes) => {
                 summary.completed += 1;
@@ -441,26 +455,31 @@ enum OneResult {
     Skipped,
 }
 
-fn transfer_one(
-    source: &Path,
-    target: &Path,
-    plan: &Plan,
-    tx: &Sender<Msg>,
-    cancel: &AtomicBool,
-    undo: &mut Vec<Undo>,
-) -> Result<OneResult, OpError> {
-    check_cancel(cancel)?;
+/// Everything one plan's entries share: conflict policy, cancellation, undo
+/// log, hard-link map and metadata policy. Bundled so recursion cannot pass the
+/// pieces in the wrong order.
+struct TransferCtx<'a> {
+    plan: &'a Plan,
+    tx: &'a Sender<Msg>,
+    cancel: &'a AtomicBool,
+    undo: &'a mut Vec<Undo>,
+    links: &'a mut HashMap<LinkKey, PathBuf>,
+    policy: &'a CopyPolicy,
+}
+
+fn transfer_one(source: &Path, target: &Path, ctx: &mut TransferCtx) -> Result<OneResult, OpError> {
+    check_cancel(ctx.cancel)?;
     revalidate_source(source)?;
     let source_meta = fs::symlink_metadata(source)?;
     let target_meta = fs::symlink_metadata(target).ok();
-    let is_copy = plan.kind == Kind::Copy;
+    let is_copy = ctx.plan.kind == Kind::Copy;
 
     if let Some(tm) = &target_meta
         && source_meta.is_dir()
         && tm.is_dir()
     {
         // Merge directory trees; conflicts inside ask through the same policy.
-        let (bytes, skipped) = merge_tree(source, target, plan, tx, cancel, undo)?;
+        let (bytes, skipped) = merge_tree(source, target, ctx)?;
         if !is_copy {
             if skipped > 0 {
                 return Err(OpError::Failed(format!(
@@ -470,7 +489,7 @@ fn transfer_one(
             }
             // Source is removed only after all children were committed.
             fs::remove_dir(source)?;
-            undo.push(Undo::Remove {
+            ctx.undo.push(Undo::Remove {
                 path: source.to_path_buf(),
                 is_dir: true,
             });
@@ -478,28 +497,28 @@ fn transfer_one(
         return Ok(OneResult::Done(bytes));
     }
 
-    let Some(target) = resolve_conflict(target, plan, tx, cancel)? else {
+    let Some(target) = resolve_conflict(target, ctx.plan, ctx.tx, ctx.cancel)? else {
         return Ok(OneResult::Skipped);
     };
 
     if !is_copy && same_device(source, &target) {
         fs::rename(source, &target)?;
-        undo.push(Undo::MoveBack {
+        ctx.undo.push(Undo::MoveBack {
             from: target,
             to: source.to_path_buf(),
         });
         return Ok(OneResult::Done(source_meta.len()));
     }
 
-    let bytes = copy_entry(source, &target, plan, tx, cancel)?;
+    let bytes = copy_entry(source, &target, ctx.policy, ctx.links, ctx.cancel)?;
     if !is_copy {
         remove_path(source)?;
-        undo.push(Undo::MoveBack {
+        ctx.undo.push(Undo::MoveBack {
             from: target,
             to: source.to_path_buf(),
         });
     } else {
-        undo.push(Undo::Remove {
+        ctx.undo.push(Undo::Remove {
             path: target.clone(),
             is_dir: source_meta.is_dir(),
         });
@@ -510,19 +529,16 @@ fn transfer_one(
 fn merge_tree(
     source: &Path,
     target: &Path,
-    plan: &Plan,
-    tx: &Sender<Msg>,
-    cancel: &AtomicBool,
-    undo: &mut Vec<Undo>,
+    ctx: &mut TransferCtx,
 ) -> Result<(u64, usize), OpError> {
     let mut bytes = 0u64;
     let mut skipped = 0usize;
     for entry in fs::read_dir(source)? {
-        check_cancel(cancel)?;
+        check_cancel(ctx.cancel)?;
         let entry = entry?;
         let child_source = entry.path();
         let child_target = target.join(entry.file_name());
-        match transfer_one(&child_source, &child_target, plan, tx, cancel, undo)? {
+        match transfer_one(&child_source, &child_target, ctx)? {
             OneResult::Done(n) => bytes += n,
             OneResult::Skipped => skipped += 1,
         }
@@ -530,22 +546,36 @@ fn merge_tree(
     Ok((bytes, skipped))
 }
 
+/// Copy one entry — bytes, links, mode, ownership, xattrs, ACLs and timestamps.
+///
+/// Every destination is written to a unique temporary sibling and renamed into
+/// place, so a failure never leaves a half-written file at the final name. On
+/// failure the temporary is removed and the error propagates; the caller only
+/// removes a move source after this returns `Ok`.
 fn copy_entry(
     source: &Path,
     target: &Path,
-    plan: &Plan,
-    tx: &Sender<Msg>,
+    policy: &CopyPolicy,
+    links: &mut HashMap<LinkKey, PathBuf>,
     cancel: &AtomicBool,
 ) -> Result<u64, OpError> {
     check_cancel(cancel)?;
-    let meta = fs::symlink_metadata(source)?;
-    if meta.file_type().is_symlink() {
+    let meta = fidelity::stat_path(source)?;
+
+    if meta.is_symlink() {
         let link = fs::read_link(source)?;
         let temp = temp_path(target);
         symlink(&link, &temp)?;
+        // Link text plus the link's own timestamps and ownership. There is no
+        // portable xattr namespace for symlinks on Linux.
+        if let Err(e) = fidelity::apply_metadata(&temp, &meta, policy) {
+            let _ = remove_path(&temp);
+            return Err(e.into());
+        }
         commit_temp(&temp, target)?;
         return Ok(0);
     }
+
     if meta.is_dir() {
         let temp = temp_path(target);
         fs::create_dir(&temp)?;
@@ -555,60 +585,90 @@ fn copy_entry(
             let entry = entry?;
             let child = entry.path();
             let child_target = temp.join(entry.file_name());
-            bytes += copy_entry(&child, &child_target, plan, tx, cancel)?;
+            match copy_entry(&child, &child_target, policy, links, cancel) {
+                Ok(n) => bytes += n,
+                Err(e) => {
+                    // A partial tree must not survive; it is our own temp path,
+                    // never a user-visible destination.
+                    let _ = remove_path(&temp);
+                    return Err(e);
+                }
+            }
         }
-        copy_permissions_and_time(&meta, &temp, true);
+        // Directory metadata is applied last: a read-only directory mode must
+        // not prevent the children from being created.
+        if let Err(e) = fidelity::apply_with_xattrs(source, &temp, &meta, policy) {
+            let _ = remove_path(&temp);
+            return Err(e.into());
+        }
         commit_temp(&temp, target)?;
         return Ok(bytes);
     }
-    if !meta.is_file() {
+
+    if !meta.is_reg() {
         return Err(OpError::Failed(format!(
             "unsupported file type: {}",
             source.display()
         )));
     }
-    let mut input = File::open(source)?;
+
+    // Reproduce hard-link identity: the second name for an inode becomes a link
+    // to the first committed destination rather than a second copy. `EXDEV`
+    // (for example a bind-mount boundary or a destination on another fs) means
+    // the pair cannot share an inode; fall back to an independent copy.
+    let key = fidelity::link_key(&meta);
+    if let Some(key) = key
+        && let Some(existing) = links.get(&key)
+    {
+        let temp = temp_path(target);
+        match fidelity::link_existing(existing, &temp) {
+            Ok(()) => {
+                commit_temp(&temp, target)?;
+                return Ok(0);
+            }
+            Err(e) if e.raw_os_error() == Some(millscale_io::Errno::EXDEV) => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+
+    // No-follow read: the entry was classified from `lstat` above; if it is
+    // swapped for a symlink between the stat and the open, refuse rather than
+    // read an unexpected target.
+    let input = OpenOptions::new()
+        .read(true)
+        .custom_flags(millscale_io::consts::O_NOFOLLOW as i32)
+        .open(source)?;
     let temp = temp_path(target);
-    let mut output = OpenOptions::new()
+    let output = OpenOptions::new()
         .write(true)
         .create_new(true)
-        .mode(meta.permissions().mode() & 0o7777)
+        .mode(0o600)
         .open(&temp)?;
-    let n = copy_stream(&mut input, &mut output)?;
-    output.sync_all()?;
+    let copied = match fidelity::copy_contents(&input, &output, meta.stx_size) {
+        Ok(v) => v,
+        Err(e) => {
+            let _ = remove_path(&temp);
+            return Err(e.into());
+        }
+    };
+    if let Err(e) = output.sync_all() {
+        let _ = remove_path(&temp);
+        return Err(e.into());
+    }
     drop(output);
-    copy_permissions_and_time(&meta, &temp, false);
-    commit_temp(&temp, target)?;
-    let _ = (plan, tx);
-    Ok(n)
-}
-
-fn copy_stream(input: &mut File, output: &mut File) -> std::io::Result<u64> {
-    let mut buf = vec![0u8; 1 << 20];
-    let mut total = 0u64;
-    loop {
-        let n = input.read(&mut buf)?;
-        if n == 0 {
-            return Ok(total);
-        }
-        output.write_all(&buf[..n])?;
-        total += n as u64;
+    drop(input);
+    if let Err(e) = fidelity::apply_with_xattrs(source, &temp, &meta, policy) {
+        let _ = remove_path(&temp);
+        return Err(e.into());
     }
-}
-
-fn copy_permissions_and_time(meta: &Metadata, path: &Path, is_dir: bool) {
-    let _ = fs::set_permissions(path, fs::Permissions::from_mode(meta.permissions().mode()));
-    if is_dir {
-        if let Ok(file) = File::open(path)
-            && let Ok(modified) = meta.modified()
-        {
-            let _ = file.set_times(fs::FileTimes::new().set_modified(modified));
-        }
-    } else if let Ok(file) = OpenOptions::new().write(true).open(path)
-        && let Ok(modified) = meta.modified()
-    {
-        let _ = file.set_times(fs::FileTimes::new().set_modified(modified));
+    if let Err(e) = commit_temp(&temp, target) {
+        let _ = remove_path(&temp);
+        return Err(e);
     }
+    if let Some(key) = key {
+        links.entry(key).or_insert_with(|| target.to_path_buf());
+    }
+    Ok(copied.0)
 }
 
 fn commit_temp(temp: &Path, target: &Path) -> Result<(), OpError> {
@@ -2624,5 +2684,185 @@ mod tests {
         assert_eq!(s.completed, 1);
         assert!(root.join("dir").is_dir());
         let _ = fs::remove_dir_all(&root);
+    }
+
+    // ---------------------------------------------------------------- F-A10
+
+    #[test]
+    fn copy_plan_preserves_xattrs_hardlinks_mode_and_mtime() {
+        use std::os::unix::ffi::OsStrExt;
+        let root = temp("fidelity");
+        let src = root.join("src");
+        fs::create_dir(&src).unwrap();
+        let a = src.join("a.bin");
+        fs::write(&a, b"same inode").unwrap();
+        fs::hard_link(&a, src.join("b.bin")).unwrap();
+        millscale_io::fidelity::set_xattr(&a, b"user.millscale.origin", b"fixture").unwrap();
+        fs::set_permissions(&a, fs::Permissions::from_mode(0o640)).unwrap();
+        let when = millscale_io::fs::Timespec {
+            tv_sec: 1_650_000_000,
+            tv_nsec: 314_159_265,
+        };
+        let c = std::ffi::CString::new(a.as_os_str().as_bytes()).unwrap();
+        unsafe {
+            millscale_io::fs::utimensat(
+                millscale_io::consts::AT_FDCWD,
+                c.as_ptr() as *const u8,
+                &[when, when],
+                millscale_io::consts::AT_SYMLINK_NOFOLLOW,
+            )
+            .unwrap();
+        }
+        let dest = root.join("dest");
+        fs::create_dir(&dest).unwrap();
+        let (s, _) = run_plan(Plan::copy(vec![src.clone()], dest.clone()), Policy::Replace);
+        assert_eq!(s.completed, 1);
+
+        let da = fs::symlink_metadata(dest.join("src/a.bin")).unwrap();
+        let db = fs::symlink_metadata(dest.join("src/b.bin")).unwrap();
+        assert_eq!(da.ino(), db.ino(), "hard links must stay hard links");
+        assert_eq!(da.nlink(), 2);
+        assert_eq!(
+            millscale_io::fidelity::get_xattr(&dest.join("src/a.bin"), b"user.millscale.origin")
+                .unwrap(),
+            b"fixture"
+        );
+        assert_eq!(da.permissions().mode() & 0o777, 0o640);
+        assert_eq!(da.mtime(), when.tv_sec);
+        assert_eq!(da.mtime_nsec(), when.tv_nsec);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn copy_plan_strips_setuid_when_unprivileged() {
+        if millscale_io::fidelity::CopyPolicy::detect().privileged {
+            return; // root preserves modes by policy; covered by the io tests
+        }
+        let root = temp("setuid-plan");
+        let src = root.join("tool");
+        fs::write(&src, b"#!/bin/sh\ntrue\n").unwrap();
+        fs::set_permissions(&src, fs::Permissions::from_mode(0o4755)).unwrap();
+        let dest = root.join("dest");
+        fs::create_dir(&dest).unwrap();
+        let (s, _) = run_plan(Plan::copy(vec![src.clone()], dest.clone()), Policy::Replace);
+        assert_eq!(s.completed, 1);
+        let mode = fs::symlink_metadata(dest.join("tool"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o6000, 0, "setuid must not be manufactured");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn failed_copy_leaves_no_partial_temporary_at_the_destination() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = temp("no-temp");
+        let src = root.join("src");
+        fs::create_dir(&src).unwrap();
+        fs::write(src.join("a.txt"), b"a").unwrap();
+        fs::write(src.join("b.txt"), b"b").unwrap();
+        let dest = root.join("dest");
+        fs::create_dir(&dest).unwrap();
+        fs::set_permissions(&dest, fs::Permissions::from_mode(0o555)).unwrap();
+        let (tx, rx) = mpsc::channel();
+        let _h = start(Plan::copy(vec![src.clone()], dest.clone()), tx);
+        let mut failed = false;
+        while let Ok(msg) = rx.recv_timeout(Duration::from_secs(5)) {
+            match msg {
+                Msg::NeedPolicy { responder, .. } => responder.send(Policy::Replace).unwrap(),
+                Msg::Failed { .. } => {
+                    failed = true;
+                    break;
+                }
+                Msg::Done { .. } => break,
+                _ => {}
+            }
+        }
+        assert!(failed, "copy into a read-only directory must fail");
+        let leftovers: Vec<_> = fs::read_dir(&dest)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .collect();
+        assert!(
+            leftovers.is_empty(),
+            "failed copy left temporary entries: {leftovers:?}"
+        );
+        fs::set_permissions(&dest, fs::Permissions::from_mode(0o755)).unwrap();
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// A cross-filesystem move must copy + verify + commit before removing the
+    /// source, and a failure must leave the source byte-identical.
+    #[test]
+    fn cross_filesystem_move_preserves_source_on_failure_and_metadata_on_success() {
+        use std::os::unix::fs::MetadataExt;
+        let here = std::env::temp_dir();
+        let other = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target");
+        if fs::metadata(&here).unwrap().dev() == fs::metadata(&other).unwrap().dev() {
+            eprintln!("skipping cross-filesystem test: one device on this host");
+            return;
+        }
+        let src_root = here.join(format!("ms-cross-src-{}", std::process::id()));
+        let dst_root = other.join(format!("ms-cross-dst-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&src_root);
+        let _ = fs::remove_dir_all(&dst_root);
+        fs::create_dir_all(&src_root).unwrap();
+        fs::create_dir_all(&dst_root).unwrap();
+
+        // Failure: destination is read-only, so the copy step fails before the
+        // source may be removed.
+        let src = src_root.join("payload.bin");
+        fs::write(&src, b"important bytes").unwrap();
+        let blocked = dst_root.join("blocked");
+        fs::create_dir(&blocked).unwrap();
+        fs::set_permissions(&blocked, fs::Permissions::from_mode(0o555)).unwrap();
+        let (tx, rx) = mpsc::channel();
+        let _h = start(Plan::move_to(vec![src.clone()], blocked.clone()), tx);
+        let mut failed = false;
+        while let Ok(msg) = rx.recv_timeout(Duration::from_secs(10)) {
+            match msg {
+                Msg::NeedPolicy { responder, .. } => responder.send(Policy::Replace).unwrap(),
+                Msg::Failed { .. } => {
+                    failed = true;
+                    break;
+                }
+                Msg::Done { .. } => break,
+                _ => {}
+            }
+        }
+        assert!(failed, "cross-device move into read-only dir must fail");
+        assert_eq!(fs::read(&src).unwrap(), b"important bytes");
+        assert!(fs::symlink_metadata(&src).unwrap().is_file());
+        assert!(
+            fs::read_dir(&blocked).unwrap().next().is_none(),
+            "failed move must not leave a partial destination"
+        );
+        fs::set_permissions(&blocked, fs::Permissions::from_mode(0o755)).unwrap();
+
+        // Success: content, mode and xattrs cross the device boundary and only
+        // then is the source removed.
+        millscale_io::fidelity::set_xattr(&src, b"user.millscale.cross", b"1").unwrap();
+        fs::set_permissions(&src, fs::Permissions::from_mode(0o600)).unwrap();
+        let ok_dir = dst_root.join("ok");
+        fs::create_dir(&ok_dir).unwrap();
+        let (s, _) = run_plan(
+            Plan::move_to(vec![src.clone()], ok_dir.clone()),
+            Policy::Replace,
+        );
+        assert_eq!(s.completed, 1);
+        assert!(!src.exists());
+        let moved = ok_dir.join("payload.bin");
+        assert_eq!(fs::read(&moved).unwrap(), b"important bytes");
+        assert_eq!(
+            fs::symlink_metadata(&moved).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert_eq!(
+            millscale_io::fidelity::get_xattr(&moved, b"user.millscale.cross").unwrap(),
+            b"1"
+        );
+        let _ = fs::remove_dir_all(&src_root);
+        let _ = fs::remove_dir_all(&dst_root);
     }
 }

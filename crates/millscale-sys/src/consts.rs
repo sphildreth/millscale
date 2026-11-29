@@ -33,6 +33,46 @@ pub const SYS_poll: usize = 7;
 pub const SYS_pipe2: usize = 293;
 pub const SYS_openat2: usize = 437;
 
+// ------------------------------------------------- metadata fidelity (F-A10)
+pub const SYS_fchownat: usize = 260;
+pub const SYS_fchmodat: usize = 268;
+pub const SYS_utimensat: usize = 280;
+pub const SYS_linkat: usize = 265;
+pub const SYS_mkdirat: usize = 258;
+pub const SYS_getuid: usize = 102;
+pub const SYS_geteuid: usize = 107;
+
+// ------------------------------------------------------------- xattr(7)
+pub const SYS_setxattr: usize = 188;
+pub const SYS_lsetxattr: usize = 189;
+pub const SYS_fsetxattr: usize = 190;
+pub const SYS_getxattr: usize = 191;
+pub const SYS_lgetxattr: usize = 192;
+pub const SYS_fgetxattr: usize = 193;
+pub const SYS_listxattr: usize = 194;
+pub const SYS_llistxattr: usize = 195;
+pub const SYS_flistxattr: usize = 196;
+pub const SYS_removexattr: usize = 197;
+
+pub const XATTR_CREATE: i32 = 0x1;
+pub const XATTR_REPLACE: i32 = 0x2;
+
+/// xattr namespace prefixes. The fidelity engine copies `user.*` and the POSIX
+/// ACL attributes; every other namespace is security-sensitive and is handled
+/// by an explicit policy rather than copied blindly.
+pub const XATTR_USER: &[u8] = b"user.";
+pub const XATTR_SYSTEM_ACL_ACCESS: &[u8] = b"system.posix_acl_access";
+pub const XATTR_SYSTEM_ACL_DEFAULT: &[u8] = b"system.posix_acl_default";
+pub const XATTR_SECURITY: &[u8] = b"security.";
+pub const XATTR_TRUSTED: &[u8] = b"trusted.";
+pub const XATTR_SYSTEM: &[u8] = b"system.";
+
+// ------------------------------------------------------------- utimensat(2)
+/// Leave this timestamp untouched (`UTIME_OMIT`).
+pub const UTIME_OMIT: i64 = 0x3fff_fffe;
+/// Set this timestamp to "now" (`UTIME_NOW`).
+pub const UTIME_NOW: i64 = 0x3fff_ffff;
+
 // ---------------------------------------------------------------- open(2)
 pub const AT_FDCWD: i32 = -100;
 pub const AT_SYMLINK_NOFOLLOW: i32 = 0x100;
