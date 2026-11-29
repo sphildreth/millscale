@@ -102,7 +102,8 @@ mount-Trash enumeration for tests; see security self-review F-S4.
 ## Endurance
 
 A 30-minute scripted soak (`scripts/soak.sh 1800`) over the synthetic image and
-20k-file trees is running against this commit (PID 117924, SOAK_ROOT
-`/tmp/millscale-soak-9`, expected finish ~18:11 local). Its telemetry
+20k-file trees is running against the scroll-clip build (`d68637a`; PID 195723,
+SOAK_ROOT `/tmp/millscale-soak-10`). An earlier soak was stopped when the clip
+fix changed the release binary. Its telemetry
 (`samples.csv`, `telemetry.json`, `app.log`) is appended here when the run
 completes. It must be read from the generated CSV/JSON, not from this paragraph.
