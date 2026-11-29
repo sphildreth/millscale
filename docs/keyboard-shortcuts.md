@@ -82,6 +82,7 @@ currently ship a recursive search; the filter does not pretend to be one.
 | `F8` / `Delete` | Move to Trash (or permanent when configured) |
 | `Shift+Delete` | Delete permanently |
 | `Ctrl+Z` | Undo the last eligible operation |
+| Palette | Restore Trash item to… (Trash view) |
 | `Alt+Enter` / `Ctrl+I` | Properties |
 | `Ctrl+Z` / `Ctrl+Shift+Z` | Undo / redo a supported file operation |
 

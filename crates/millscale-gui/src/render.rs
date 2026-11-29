@@ -1921,8 +1921,8 @@ fn command_icon(cmd: commands::Cmd) -> Icon {
         Copy | CopyPath => Icon::Copy,
         Move => Icon::Move,
         NewFolder => Icon::Plus,
-        Trash | OpenTrash | EmptyTrash | ExtractArchive => Icon::Archive,
-        CompressZip | CompressTarGz | CompressTarZst => Icon::Archive,
+        Trash | OpenTrash | RestoreTrashTo | EmptyTrash => Icon::Trash,
+        CompressZip | CompressTarGz | CompressTarZst | ExtractArchive => Icon::Archive,
         Terminal => Icon::Terminal,
         Menu => Icon::Menu,
         Open => Icon::FolderOpen,
@@ -3957,6 +3957,7 @@ fn draw_trash(app: &App, p: &mut Pen) {
     let b = app.trash_buttons(r);
     for (i, (label, primary)) in [
         ("Restore", true),
+        ("Restore to…", false),
         ("Delete permanently", false),
         ("Empty Trash", false),
         ("Close", false),
@@ -3977,7 +3978,7 @@ fn draw_trash(app: &App, p: &mut Pen) {
         false,
         r.right() - 16,
         r.bottom() - 60,
-        "↑/↓ select · Enter restore · Delete permanently deletes · Esc closes",
+        "↑/↓ select · Enter restore · Restore to… chooses a folder · Delete permanently deletes · Esc closes",
         th::TEXT_FAINT,
     );
 }

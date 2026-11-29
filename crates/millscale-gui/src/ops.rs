@@ -1554,6 +1554,101 @@ pub fn start_trash_delete(entries: Vec<TrashEntry>, tx: Sender<Msg>) -> Handle {
     Handle { cancel }
 }
 
+/// Restore selected Trash entries into a caller-selected directory.
+pub fn start_trash_restore_to(
+    entries: Vec<TrashEntry>,
+    dest_dir: PathBuf,
+    tx: Sender<Msg>,
+) -> Handle {
+    let cancel = Arc::new(AtomicBool::new(false));
+    let c = cancel.clone();
+    std::thread::Builder::new()
+        .name("ms-trash-restore-to".into())
+        .spawn(move || {
+            let mut done = 0usize;
+            for (i, entry) in entries.into_iter().enumerate() {
+                if c.load(Ordering::Relaxed) {
+                    let _ = tx.send(Msg::Cancelled { undo: Vec::new() });
+                    return;
+                }
+                let _ = tx.send(Msg::Progress {
+                    done: i as u32,
+                    total: 1,
+                    current: entry.name.clone(),
+                });
+                let name = entry
+                    .path
+                    .file_name()
+                    .map(|s| s.to_os_string())
+                    .unwrap_or_else(|| "restored".into());
+                let mut target = dest_dir.join(name);
+                if fs::symlink_metadata(&target).is_ok() {
+                    let (ptx, prx) = mpsc::channel();
+                    if tx
+                        .send(Msg::NeedPolicy {
+                            conflicts: vec![target.clone()],
+                            responder: ptx,
+                        })
+                        .is_err()
+                    {
+                        let _ = tx.send(Msg::Cancelled { undo: Vec::new() });
+                        return;
+                    }
+                    match prx.recv() {
+                        Ok(Policy::Cancel) | Err(_) => {
+                            let _ = tx.send(Msg::Cancelled { undo: Vec::new() });
+                            return;
+                        }
+                        Ok(Policy::Skip) => continue,
+                        Ok(Policy::KeepBoth) => target = unique_path(&target),
+                        Ok(Policy::Replace) => {
+                            if let Err(e) = remove_path(&target) {
+                                let _ = tx.send(Msg::Failed {
+                                    error: match e {
+                                        OpError::Failed(s) => s,
+                                        OpError::Cancelled => "cancelled".into(),
+                                    },
+                                    undo: Vec::new(),
+                                });
+                                return;
+                            }
+                        }
+                    }
+                }
+                if let Err(e) = fs::create_dir_all(&dest_dir) {
+                    let _ = tx.send(Msg::Failed {
+                        error: e.to_string(),
+                        undo: Vec::new(),
+                    });
+                    return;
+                }
+                match fs::rename(&entry.path, &target) {
+                    Ok(()) => {
+                        let _ = fs::remove_file(&entry.info);
+                        done += 1;
+                    }
+                    Err(e) => {
+                        let _ = tx.send(Msg::Failed {
+                            error: format!("cannot restore {}: {e}", entry.name),
+                            undo: Vec::new(),
+                        });
+                        return;
+                    }
+                }
+            }
+            let _ = tx.send(Msg::Done {
+                summary: Summary {
+                    completed: done,
+                    skipped: 0,
+                    bytes: 0,
+                },
+                undo: Vec::new(),
+            });
+        })
+        .expect("spawn trash-restore-to worker");
+    Handle { cancel }
+}
+
 /// Permanently empty the home trash. Only the application-owned `files` and
 /// `info` children of the home trash root are removed; unrelated files under a
 /// foreign directory are never swept.

@@ -87,9 +87,9 @@ Manual X11 event-path checks (synthetic fixtures, isolated XDG dirs):
 - `xclip` supplied a foreign `text/uri-list`; Ctrl+V prompted and pasted it.
 - The Trash empty action was exercised against isolated data; mounted Trash
   listing uses the same `.trashinfo` format but was not emptied during tests.
-- Settings Delete-key/Trash/Network visibility toggles and foreign URI clipboard
-  paste were exercised manually; worker/UI unit tests cover the mapping and
-  persistence.
+- Settings Delete-key/Trash/Network visibility toggles, Trash restore-to and
+  foreign URI clipboard paste were exercised manually; worker/UI unit tests cover
+  mapping and persistence.
 - ZIP/TAR/tar.gz/tar.zst worker round-trips and ZIP traversal refusal are unit
   tests.
 
@@ -98,8 +98,8 @@ Manual X11 event-path checks (synthetic fixtures, isolated XDG dirs):
 - Native Wayland backend and full UI HiDPI scaling.
 - External drag-and-drop from other applications, desktop file associations and
   live filesystem change notifications.
-- Trash restore-to an alternative location; empty-Trash semantics currently cover
-  all reachable local roots.
+- Empty-Trash semantics currently cover all reachable local roots; there is no
+  per-root choice.
 - Archive browsing without extraction and tar.zst dependency packaging audit for
   distribution.
 - Network discovery and credential/connection UI.

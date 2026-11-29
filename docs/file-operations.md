@@ -15,6 +15,7 @@ rename, copy, move, Trash move, archive operation or recursive delete.
 | `Shift+Delete` | Delete permanently | Explicit irreversible action |
 | `Ctrl+C` / `Ctrl+X` / `Ctrl+V` | Copy / cut / paste | Internal files or a foreign `text/uri-list`; paste targets the active pane |
 | `Ctrl+Z` | Undo | Reverses the last eligible rename/move/Trash/copy operation |
+| Palette | Restore Trash item to… | Restores the selected Trash item into a chosen directory |
 
 Drag a row onto another pane to copy it; hold `Shift` while dropping to move it.
 Dragging a directory onto the Bookmarks section still adds a bookmark.

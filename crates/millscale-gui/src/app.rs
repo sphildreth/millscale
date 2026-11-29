@@ -328,6 +328,7 @@ pub enum EditTarget {
     CompressTarGz,
     CompressTarZst,
     ExtractName,
+    TrashRestoreTo,
     WorkspaceSave,
     WorkspaceRestore,
     WorkspaceRename,
@@ -1231,6 +1232,13 @@ impl App {
                 }
             }
             Cmd::PasteFiles => None,
+            Cmd::RestoreTrashTo => {
+                if self.trash.as_ref().is_some_and(|t| !t.entries.is_empty()) {
+                    None
+                } else {
+                    Some("Open Trash and select an item first")
+                }
+            }
             Cmd::EmptyTrash => {
                 if self.trash.is_some() || self.trash_loading {
                     None
@@ -1471,6 +1479,7 @@ impl App {
             }
             Cmd::AddBookmark => self.add_current_bookmark(),
             Cmd::OpenTrash => self.open_trash(),
+            Cmd::RestoreTrashTo => self.prompt_restore_to(),
             Cmd::EmptyTrash => self.empty_trash(),
             Cmd::BookmarkSelection => self.add_selected_bookmarks(),
             Cmd::BookmarkRename => self.bookmark_rename_prompt(),
@@ -2200,6 +2209,13 @@ impl App {
                     .unwrap_or_else(|| "archive".into());
                 format!("{stem}{suffix}")
             }
+            EditTarget::TrashRestoreTo => self
+                .trash
+                .as_ref()
+                .and_then(|t| t.entries.get(t.sel))
+                .and_then(|e| e.original.parent())
+                .map(|p| p.display().to_string())
+                .unwrap_or_default(),
             EditTarget::ExtractName => self
                 .operation_paths()
                 .first()
@@ -2430,6 +2446,39 @@ impl App {
                     "Extract into a new folder. Path traversal, symlinks and unsafe entries are refused.",
                     "Extract",
                 );
+            }
+            EditTarget::TrashRestoreTo => {
+                let Some(entry) = self
+                    .trash
+                    .as_ref()
+                    .and_then(|t| t.entries.get(t.sel))
+                    .cloned()
+                else {
+                    self.set_msg("No Trash item selected", true);
+                    self.invalidate_all();
+                    return;
+                };
+                let text = edit.text.trim();
+                if text.is_empty() {
+                    self.set_msg("Enter a destination directory", true);
+                    self.invalidate_all();
+                    return;
+                }
+                let mut dir = PathBuf::from(text);
+                if !dir.is_absolute()
+                    && let Some(cwd) = self.active_tab().map(|t| t.cwd.clone())
+                {
+                    dir = cwd.join(dir);
+                }
+                let handle =
+                    crate::ops::start_trash_restore_to(vec![entry], dir, self.op_tx.clone());
+                self.progress = Some(OpProgress {
+                    done: 0,
+                    total: 1,
+                    current: "Restoring…".into(),
+                    handle,
+                });
+                self.overlay = Overlay::Operation;
             }
             EditTarget::WorkspaceSave => {
                 let Some(name) = crate::workspaces::normalize_name(&edit.text) else {
@@ -3114,6 +3163,18 @@ impl App {
         });
         self.overlay = Overlay::Confirm;
         self.invalidate_all();
+    }
+
+    fn prompt_restore_to(&mut self) {
+        let Some(t) = &self.trash else {
+            self.set_msg("Open Trash first", false);
+            return;
+        };
+        if t.entries.is_empty() {
+            self.set_msg("Trash is empty", false);
+            return;
+        }
+        self.start_edit(EditTarget::TrashRestoreTo);
     }
 
     fn restore_trash_selected(&mut self) {
@@ -5398,6 +5459,7 @@ impl App {
             | EditTarget::CompressTarGz
             | EditTarget::CompressTarZst
             | EditTarget::ExtractName
+            | EditTarget::TrashRestoreTo
             | EditTarget::WorkspaceSave
             | EditTarget::WorkspaceRestore
             | EditTarget::WorkspaceRename
@@ -6215,8 +6277,9 @@ impl App {
                     if rr.contains(x, y) {
                         match i {
                             0 => self.restore_trash_selected(),
-                            1 => self.confirm_delete_trash(),
-                            2 => self.empty_trash(),
+                            1 => self.prompt_restore_to(),
+                            2 => self.confirm_delete_trash(),
+                            3 => self.empty_trash(),
                             _ => {
                                 self.overlay = Overlay::None;
                                 self.trash = None;
@@ -6594,13 +6657,14 @@ impl App {
             .collect()
     }
 
-    pub fn trash_buttons(&self, r: Rect) -> [Rect; 4] {
-        let w = (r.w - 64) / 4;
+    pub fn trash_buttons(&self, r: Rect) -> [Rect; 5] {
+        let w = (r.w - 80) / 5;
         [
             Rect::new(r.x + 16, r.bottom() - 48, w, 30),
             Rect::new(r.x + 24 + w, r.bottom() - 48, w, 30),
             Rect::new(r.x + 32 + w * 2, r.bottom() - 48, w, 30),
             Rect::new(r.x + 40 + w * 3, r.bottom() - 48, w, 30),
+            Rect::new(r.x + 48 + w * 4, r.bottom() - 48, w, 30),
         ]
     }
 

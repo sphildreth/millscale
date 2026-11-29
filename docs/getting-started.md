@@ -126,8 +126,8 @@ cancel; see [file-operations.md](file-operations.md).
 
 `F8`/`Delete` moves to Trash; `Shift+Delete` permanently deletes. The sidebar
 **Trash** view shows name, original location, deletion date and size, and offers
-Restore, Delete permanently and Empty Trash. `Ctrl+Z` reverses the last eligible
-rename/move/Trash/copy operation.
+Restore, Restore to…, Delete permanently and Empty Trash. `Ctrl+Z` reverses the
+last eligible rename/move/Trash/copy operation.
 
 **Compress to ZIP**, **tar.gz** and **tar.zst**, and **Extract archive** are in the
 context menu and palette. Extraction rejects path traversal, links and unsafe
