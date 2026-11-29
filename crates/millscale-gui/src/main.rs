@@ -19,6 +19,7 @@ mod terminal;
 mod theme;
 mod window;
 mod work;
+mod workspaces;
 mod x11;
 
 fn main() {

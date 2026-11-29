@@ -53,10 +53,25 @@ control new windows.
 
 ## Named workspaces
 
-Named workspace records (save/rename/remove) are modelled in the design but **not
-implemented** in this build. There is no workspace manager UI and no fake button for
-it. The single automatic session is the supported workspace mechanism; the roadmap
-keeps named workspaces as a later M2 item.
+Named workspaces are stored in `$XDG_CONFIG_HOME/millscale/workspaces` (separate
+from the automatic session). The command palette and application menu expose:
+
+| Command | Behaviour |
+|---|---|
+| Save workspace… | Prompt for a name and store the current visible panes, tabs, history, layout, sort/thumbnail state and column widths |
+| Restore workspace… | Prompt for a saved name and replace the current workspace with it; the status bar lists current names |
+| Rename workspace… | Prompt `old=new`; the session and files are untouched |
+| Delete workspace… | Prompt for a name; only the workspace record is removed |
+
+Up to 32 named workspaces are kept; names are 1–64 characters and must not contain
+control characters. Saving under an existing name updates that workspace. A
+workspace record is a versioned copy of the same state as the automatic session, so
+restoring one is deterministic and never reads or modifies the browsed files. A
+missing directory in a restored workspace is shown as a scan error in its pane; the
+rest of the workspace remains usable.
+
+There is intentionally no always-visible workspace manager: the four commands are
+discoverable in the palette/menu and keep the sidebar and pane chrome uncluttered.
 
 ## Tab lifecycle
 

@@ -8,6 +8,7 @@ filesystem and stores no network credentials.
 | `$XDG_CONFIG_HOME/millscale/config` (or `~/.config/millscale/config`) | Validated settings, bookmarks and keyboard profile/overrides |
 | `$XDG_CONFIG_HOME/millscale/session` | Last layout, divider ratios, active/target pane, tabs, history, per-tab sort/folders-first/thumbnail box and detailed-column widths |
 | `$XDG_CONFIG_HOME/millscale/window` | Observed window geometry, state and monitor identity |
+| `$XDG_CONFIG_HOME/millscale/workspaces` | Optional named workspace records (up to 32) |
 | `$XDG_CONFIG_HOME/millscale/keyboard-shortcuts` | Optional versioned shortcut export/import document |
 | `$XDG_CACHE_HOME/millscale/thumbs/` (or `~/.cache/millscale/thumbs/`) | Application-owned thumbnail cache |
 | `/tmp` | Nothing by default; only scripted runs with `--cache-dir` or `--dump` |
@@ -50,6 +51,7 @@ frame_pct = 15
 prefetch_rows = 3
 workers = 3
 meta_workers = 4
+worker_mem_mb = 1536
 cache_mb = 256
 diagnostics = false
 bookmark = Pictures /home/user/Pictures
@@ -71,7 +73,10 @@ is `small`, `medium`, `large`, `x-large` or `xx-large`; `default_layout` is
 `single`, `dual-h`, `dual-v`, `triple` or `quad`; `keyboard_profile` is
 `millscale`, `classic-commander`, `linux-desktop` or `custom`; `keyboard_base` is
 one of the three built-in profiles. `frame_pct` is 5–90; `prefetch_rows` 0–12;
-`workers` 1–8; `meta_workers` 1–16; `cache_mb` 16–4096. `ui_scale` is `auto` or
+`workers` 1–8; `meta_workers` 1–16; `worker_mem_mb` 128–8192; `cache_mb` 16–4096.
+`worker_mem_mb` is a hard aggregate `RLIMIT_AS` budget for all decoder workers;
+the effective per-worker limit is the ceiling divided by `workers` (with a 32 MiB
+worker minimum). It applies after restart. `ui_scale` is `auto` or
 0.5–4.0; `window_placement` is `restore`, `primary` or `manager`. `terminal` is
 an absolute executable path. Preset dimensions are `WIDTHxHEIGHT` in logical
 pixels, each 48–512. The final empty override deliberately leaves Diagnostics
@@ -176,7 +181,9 @@ and starts a fresh one for the next request. `workers` is the maximum number of
 concurrent decoder processes; the `--content-workers` switch overrides it for one
 run. The content scheduler also refuses work beyond its queue and memory permits.
 Diagnostics reports application RSS and aggregate application + worker RSS
-separately.
+separately. The aggregate worker address-space ceiling is derived from
+`worker_mem_mb` and is kernel-enforced through each worker's `RLIMIT_AS`; it is not
+a scheduler estimate.
 
 ## Clipboard
 

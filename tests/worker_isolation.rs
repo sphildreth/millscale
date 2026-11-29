@@ -131,6 +131,40 @@ fn aborting_worker_is_a_crash_not_a_process_kill() {
 }
 
 #[test]
+fn worker_address_space_limit_is_kernel_enforced() {
+    let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let w = WorkerProcess::spawn_binary(&worker_bin(), None, 64).expect("spawn");
+    let pid = w.pid();
+    // The child applies prlimit after exec; give it a bounded moment to do so.
+    let mut line = String::new();
+    let mut soft = 0u64;
+    for _ in 0..100 {
+        let limits = std::fs::read_to_string(format!("/proc/{pid}/limits")).expect("limits");
+        line = limits
+            .lines()
+            .find(|l| l.starts_with("Max address space"))
+            .expect("RLIMIT_AS line")
+            .to_string();
+        if let Some(v) = line
+            .split_whitespace()
+            .skip(3)
+            .find_map(|s| s.parse::<u64>().ok())
+        {
+            soft = v;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(soft > 0, "RLIMIT_AS was not applied: {line}");
+    assert!(
+        soft <= 64 * 1024 * 1024,
+        "RLIMIT_AS {soft} exceeds 64 MiB: {line}"
+    );
+    drop(w);
+    wait_gone(pid);
+}
+
+#[test]
 fn address_space_exhaustion_terminates_only_the_worker() {
     let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let mut w = WorkerProcess::spawn_binary(&worker_bin(), Some("oom"), 64).expect("spawn");

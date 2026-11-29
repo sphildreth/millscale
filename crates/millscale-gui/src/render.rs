@@ -182,7 +182,13 @@ pub fn scene(app: &App, p: &mut Pen) {
     if let Some(edit) = &app.edit
         && matches!(
             edit.target,
-            EditTarget::BookmarkLabel(_) | EditTarget::ThumbPreset(_) | EditTarget::TerminalPath
+            EditTarget::BookmarkLabel(_)
+                | EditTarget::ThumbPreset(_)
+                | EditTarget::TerminalPath
+                | EditTarget::WorkspaceSave
+                | EditTarget::WorkspaceRestore
+                | EditTarget::WorkspaceRename
+                | EditTarget::WorkspaceDelete
         )
     {
         draw_edit_prompt(app, p, edit);
@@ -217,6 +223,22 @@ fn draw_edit_prompt(app: &App, p: &mut Pen, edit: &Edit) {
         EditTarget::TerminalPath => (
             "Terminal executable",
             "Absolute path. Leave empty for automatic detection.",
+        ),
+        EditTarget::WorkspaceSave => (
+            "Save workspace",
+            "A name for the current panes, tabs, histories and view state.",
+        ),
+        EditTarget::WorkspaceRestore => (
+            "Restore workspace",
+            "Type a saved workspace name. The current workspace is replaced.",
+        ),
+        EditTarget::WorkspaceRename => (
+            "Rename workspace",
+            "Enter old=new. Saved names are listed in the status bar.",
+        ),
+        EditTarget::WorkspaceDelete => (
+            "Delete workspace",
+            "Type the saved workspace name to delete. No files are touched.",
         ),
         _ => ("Edit", ""),
     };
@@ -1909,6 +1931,9 @@ fn command_icon(cmd: commands::Cmd) -> Icon {
         ZoomReset => Icon::Refresh,
         SwapPanes => Icon::SplitH,
         SyncDir => Icon::Refresh,
+        WorkspaceSave | WorkspaceRestore => Icon::Star,
+        WorkspaceRename => Icon::Edit,
+        WorkspaceDelete => Icon::Trash,
         NextDestination => Icon::Move,
         NextTab | PrevTab | ReopenTab | NewWindow => Icon::Plus,
         ContextMenu => Icon::Menu,

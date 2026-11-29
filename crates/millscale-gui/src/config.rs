@@ -232,6 +232,8 @@ pub struct Config {
     pub prefetch_rows: u8,
     pub workers: u8,
     pub meta_workers: u8,
+    /// Aggregate decoder-worker address-space ceiling in MiB.
+    pub worker_mem_mb: u32,
     pub cache_mb: u32,
     pub diagnostics: bool,
     pub folders_first: bool,
@@ -265,6 +267,7 @@ impl Default for Config {
             prefetch_rows: 3,
             workers: 3,
             meta_workers: 4,
+            worker_mem_mb: 1536,
             cache_mb: 256,
             diagnostics: false,
             folders_first: true,
@@ -433,6 +436,10 @@ impl Config {
                     Ok(n) => cfg.meta_workers = n.clamp(1, 16),
                     Err(_) => bad(&mut warnings),
                 },
+                "worker_mem_mb" => match v.parse::<u32>() {
+                    Ok(n) => cfg.worker_mem_mb = n.clamp(128, 8192),
+                    Err(_) => bad(&mut warnings),
+                },
                 "cache_mb" => match v.parse::<u32>() {
                     Ok(n) => cfg.cache_mb = n.clamp(16, 4096),
                     Err(_) => bad(&mut warnings),
@@ -596,6 +603,7 @@ impl Config {
         s.push_str(&format!("prefetch_rows = {}\n", self.prefetch_rows));
         s.push_str(&format!("workers = {}\n", self.workers));
         s.push_str(&format!("meta_workers = {}\n", self.meta_workers));
+        s.push_str(&format!("worker_mem_mb = {}\n", self.worker_mem_mb));
         s.push_str(&format!("cache_mb = {}\n", self.cache_mb));
         s.push_str(&format!("diagnostics = {}\n", self.diagnostics));
         for b in &self.bookmarks {
@@ -1000,6 +1008,11 @@ impl Session {
     }
 
     pub fn save_to(&self, path: &Path) -> Result<(), String> {
+        atomic_write(path, self.to_text().as_bytes())
+    }
+
+    /// Serialise the session for embedding in a named workspace record.
+    pub fn to_text(&self) -> String {
         let mut s = String::new();
         s.push_str("version 3\n");
         s.push_str(&format!("layout {}\n", self.preset.key()));
@@ -1043,7 +1056,7 @@ impl Session {
                 }
             }
         }
-        atomic_write(path, s.as_bytes())
+        s
     }
 }
 
@@ -1081,6 +1094,7 @@ mod tests {
         assert_eq!(got.density, Density::Compact);
         assert_eq!(got.thumb_size, ThumbSize::Large);
         assert_eq!(got.cache_mb, 512);
+        assert_eq!(got.worker_mem_mb, Config::default().worker_mem_mb);
         assert_eq!(
             got.bookmarks,
             vec![Bookmark::new(

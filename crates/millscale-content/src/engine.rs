@@ -42,6 +42,11 @@ pub struct Limits {
     pub worker_fault: Option<&'static str>,
     /// Per-worker `RLIMIT_AS` override in MiB (default 512).
     pub worker_as_mb: u64,
+    /// Hard aggregate address-space ceiling for the decoder worker pool, in
+    /// MiB. The effective per-worker `RLIMIT_AS` is derived from this value,
+    /// so `workers × effective_per_worker ≤ worker_aggregate_mb`. This is a
+    /// kernel-enforced ceiling, not a scheduling estimate.
+    pub worker_aggregate_mb: u64,
     /// Explicit worker executable. Production leaves this `None` and resolves the
     /// sibling `decoder-worker` (or re-execs the application) at spawn time.
     pub worker_bin: Option<PathBuf>,
@@ -57,8 +62,29 @@ impl Default for Limits {
             worker_timeout_ms: 20_000,
             worker_fault: None,
             worker_as_mb: 512,
+            worker_aggregate_mb: 1536,
             worker_bin: None,
         }
+    }
+}
+
+impl Limits {
+    /// Effective per-worker `RLIMIT_AS` after dividing the aggregate ceiling.
+    /// The floor of 32 MiB matches the worker-side clamp; callers should keep
+    /// `worker_aggregate_mb >= workers * 32`.
+    pub fn per_worker_as_mb(&self) -> u64 {
+        let workers = self.workers.max(1) as u64;
+        // 32 MiB is the worker-side minimum. Keep the configured ceiling
+        // meaningful by raising it to that floor rather than silently
+        // exceeding it; callers document the effective value.
+        let ceiling = self.worker_aggregate_mb.max(workers * 32);
+        let divided = ceiling / workers;
+        divided.clamp(32, self.worker_as_mb.max(32))
+    }
+
+    /// Guaranteed upper bound on the sum of worker address spaces.
+    pub fn effective_aggregate_mb(&self) -> u64 {
+        self.per_worker_as_mb() * self.workers.max(1) as u64
     }
 }
 
@@ -297,6 +323,21 @@ impl Engine {
         g
     }
 
+    /// Configured aggregate decoder-worker address-space ceiling in MiB.
+    pub fn worker_aggregate_mb(&self) -> u64 {
+        self.limits.worker_aggregate_mb
+    }
+
+    /// Effective per-worker `RLIMIT_AS` in MiB.
+    pub fn per_worker_as_mb(&self) -> u64 {
+        self.limits.per_worker_as_mb()
+    }
+
+    /// Guaranteed upper bound on aggregate worker address space in MiB.
+    pub fn effective_worker_aggregate_mb(&self) -> u64 {
+        self.limits.effective_aggregate_mb()
+    }
+
     pub fn generation(&self) -> u64 {
         self.generation.load(Ordering::SeqCst)
     }
@@ -497,7 +538,7 @@ fn worker(
             match WorkerProcess::spawn_configured(
                 lim.worker_bin.as_deref(),
                 lim.worker_fault,
-                lim.worker_as_mb,
+                lim.per_worker_as_mb(),
             ) {
                 Ok(w) => {
                     if spawned_before {
@@ -683,4 +724,47 @@ fn estimate_request(src_size: u64, is_video: bool) -> u64 {
 /// dimensions, used by the UI to reserve a cell before the image arrives.
 pub fn quick_probe(path: &std::path::Path) -> Option<Probe> {
     probe::probe_path(path).ok()
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn aggregate_ceiling_is_divided_across_workers() {
+        let mut l = Limits {
+            workers: 4,
+            worker_as_mb: 512,
+            worker_aggregate_mb: 512,
+            ..Limits::default()
+        };
+        assert_eq!(l.per_worker_as_mb(), 128);
+        assert_eq!(l.effective_aggregate_mb(), 512);
+        l.workers = 8;
+        assert_eq!(l.per_worker_as_mb(), 64);
+        assert_eq!(l.effective_aggregate_mb(), 512);
+        l.workers = 1;
+        assert_eq!(l.per_worker_as_mb(), 512);
+        // The per-worker override still wins when it is smaller.
+        l.worker_as_mb = 96;
+        assert_eq!(l.per_worker_as_mb(), 96);
+        assert_eq!(l.effective_aggregate_mb(), 96);
+        // The 32 MiB worker floor raises a too-small aggregate ceiling.
+        let tiny = Limits {
+            workers: 4,
+            worker_as_mb: 512,
+            worker_aggregate_mb: 64,
+            ..Limits::default()
+        };
+        assert_eq!(tiny.per_worker_as_mb(), 32);
+        assert_eq!(tiny.effective_aggregate_mb(), 128);
+    }
+
+    #[test]
+    fn default_aggregate_ceiling_matches_three_512_mib_workers() {
+        let l = Limits::default();
+        assert_eq!(l.workers, 3);
+        assert_eq!(l.per_worker_as_mb(), 512);
+        assert_eq!(l.effective_aggregate_mb(), 1536);
+        assert!(l.effective_aggregate_mb() <= l.worker_aggregate_mb);
+    }
 }

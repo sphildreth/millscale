@@ -59,6 +59,10 @@ Advanced and scripted-run options (not needed for normal browsing):
 --import-bookmarks       import GTK/Nemo bookmarks once (verification harness)
 --thumb-box WxH          set the active tab thumbnail box (verification harness)
 --folders-first on|off   set the active tab folders-first (verification harness)
+--workspace-save NAME    save the current workspace once (verification harness)
+--workspace-restore NAME restore a named workspace once (verification harness)
+--workspace-rename A=B   rename a named workspace once (verification harness)
+--workspace-delete NAME  delete a named workspace once (verification harness)
 --scroll-bench SECS      scripted continuous-scroll benchmark
 --rescan-every MS        rescan the active pane periodically
 --endurance SECS         scripted navigation/scroll/settings soak
@@ -66,6 +70,7 @@ Advanced and scripted-run options (not needed for normal browsing):
 --content-workers N      decoder worker pool override for this run (default: workers setting)
 --content-queue N        content scheduler queue capacity (default 256)
 --content-mem-mb N       content scheduler memory permit estimate (default 320 MiB)
+--worker-mem-mb N        hard aggregate decoder-worker address-space cap (default 1536 MiB)
 ```
 
 ## Desktop entry (optional)

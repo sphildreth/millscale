@@ -19,9 +19,10 @@ rewrite decisions when evidence changes.
 | [0010](0010-native-archive-engine.md) | Pure-Rust archive engine inside the MS-201 write pipeline |
 | [0011](0011-adaptive-thumbnail-sizing.md) | Per-pane logical thumbnail boxes with scale-aware native-size requests (accepted) |
 | [0012](0012-network-storage-integration.md) | OS-mounted network storage first; bounded discovery later; no credential store |
+| [0013](0013-worker-aggregate-ceiling.md) | Derive per-worker RLIMIT_AS from one aggregate decoder budget |
 
-ADRs 0008 (X11 placement) and 0011 (thumbnail sizing) were implemented in
-Session 04. ADRs 0009, 0010 and 0012 remain proposed because they cover M3 write
+ADRs 0008 (X11 placement), 0011 (thumbnail sizing) and 0013 (worker ceiling) were
+implemented in Sessions 04–05. ADRs 0009, 0010 and 0012 remain proposed because they cover M3 write
 operations, archives or network connection management, which are not approved. Open decisions: precise minimum supported Rust/kernel
 versions; dependency provenance and packaging; final UI/branding review; Wayland
 backend; future standalone media release; archive dependency approval; network

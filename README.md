@@ -75,9 +75,13 @@ explicit maintainer approval.
   directory text commands, argv-safe Open in Terminal, explicit
   `ACTIVE` / `TARGET →` / `SET TARGET` pane semantics, reading-order pane traversal,
   workspace swapping and destination-directory synchronization.
-- **Persistent window placement.** Monitor identity, position, size and
-  maximized/fullscreen state are restored, with off-screen clamping and explicit
-  restore/primary/manager policies.
+- **Persistent window placement and workspaces.** Monitor identity, position, size
+  and maximized/fullscreen state are restored, with off-screen clamping and
+  explicit restore/primary/manager policies. Named workspaces save/restore/rename/
+  delete the same pane/tab/view state without touching files.
+- **Bounded workers.** A configurable aggregate address-space ceiling is divided
+  across decoder workers and enforced with per-process `RLIMIT_AS`, in addition to
+  the shared scheduler estimates.
 - **Built for containment and measurement.** Decoder workers run with kernel
   limits, deadlines, crash/hang recovery and no orphan processes. The cache
   validates ownership, headers and CRCs before allocating or deleting.
@@ -127,8 +131,8 @@ are no published packages or releases yet; build from source.
   [supported formats](docs/supported-formats.md) for codec, colour and decoder
   containment details.
 - There is no video playback, audio decode, timeline scrubber or transcoding.
-- Named workspaces, paste, external drag and drop, desktop file associations and
-  archive operations are not implemented.
+- Paste, external drag and drop, desktop file associations and archive operations
+  are not implemented.
 
 ## Screenshots
 

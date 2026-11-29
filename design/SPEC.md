@@ -318,6 +318,30 @@ current-state evidence and sequencing are in
   unavailable rather than freezing the application.
 - See [ADR 0012](adr/0012-network-storage-integration.md).
 
+### Named workspaces
+
+- A named workspace is a versioned copy of the session record stored in
+  `$XDG_CONFIG_HOME/millscale/workspaces`; it never contains file contents.
+  The store is bounded (32 records, names 1–64 characters, no control
+  characters) and parsed line-tolerantly with a newer-version whole-file reject.
+- Save/Restore/Rename/Delete commands use the central registry and a one-field
+  prompt. Restore replaces the current panes/tabs/view state and starts fresh
+  scans; a missing path becomes a pane error, not a crash. No filesystem object
+  is modified.
+- Automatic session save stays independent; saving a named workspace never
+  overwrites the automatic session.
+
+### Worker aggregate ceiling
+
+- `worker_mem_mb` is a hard aggregate address-space budget for all decoder worker
+  processes. Each worker's `RLIMIT_AS` is the budget divided by the worker count,
+  clamped to 32 MiB–`worker_as_mb`; therefore `workers × per_worker ≤ effective
+  aggregate`. The 32 MiB floor is explicit and raises a too-small configured
+  budget rather than silently exceeding it.
+- Scheduler permits remain estimates. Exceeding the kernel limit aborts only the
+  child; the engine reports a contained failure and replaces the worker. See
+  [ADR 0013](adr/0013-worker-aggregate-ceiling.md).
+
 ### Configuration and session versions
 
 - Config version 3 adds labelled bookmarks, deletion policy/confirmations, Trash

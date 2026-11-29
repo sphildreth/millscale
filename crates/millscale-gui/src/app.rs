@@ -47,6 +47,7 @@ pub struct Args {
     pub content_workers: Option<usize>,
     pub content_queue: usize,
     pub content_mem_mb: usize,
+    pub worker_mem_mb: Option<u32>,
     pub mode: Mode,
     pub sort: SortKey,
     pub no_session: bool,
@@ -72,6 +73,10 @@ pub struct Args {
     pub bookmark_remove: Option<usize>,
     pub bookmark_move: Option<(usize, usize)>,
     pub bookmark_open_tab: Option<usize>,
+    pub workspace_save: Option<String>,
+    pub workspace_restore: Option<String>,
+    pub workspace_rename: Option<(String, String)>,
+    pub workspace_delete: Option<String>,
 }
 
 impl Default for Args {
@@ -91,6 +96,7 @@ impl Default for Args {
             content_workers: None,
             content_queue: 256,
             content_mem_mb: 320,
+            worker_mem_mb: None,
             mode: Mode::Detailed,
             sort: SortKey::Name,
             no_session: false,
@@ -111,6 +117,10 @@ impl Default for Args {
             bookmark_remove: None,
             bookmark_move: None,
             bookmark_open_tab: None,
+            workspace_save: None,
+            workspace_restore: None,
+            workspace_rename: None,
+            workspace_delete: None,
         }
     }
 }
@@ -142,6 +152,9 @@ pub fn parse_args() -> Args {
                 a.content_mem_mb = val()
                     .and_then(|v| v.parse().ok())
                     .unwrap_or(a.content_mem_mb)
+            }
+            "--worker-mem-mb" => {
+                a.worker_mem_mb = val().and_then(|v| v.parse().ok());
             }
             "--mode" => {
                 a.mode = match val().as_deref() {
@@ -195,6 +208,15 @@ pub fn parse_args() -> Args {
                 })
             }
             "--bookmark-open-tab" => a.bookmark_open_tab = val().and_then(|v| v.parse().ok()),
+            "--workspace-save" => a.workspace_save = val(),
+            "--workspace-restore" => a.workspace_restore = val(),
+            "--workspace-rename" => {
+                a.workspace_rename = val().and_then(|v| {
+                    let (from, to) = v.split_once('=')?;
+                    Some((from.to_string(), to.to_string()))
+                })
+            }
+            "--workspace-delete" => a.workspace_delete = val(),
             "--endurance-dirs" => {
                 a.endurance_dirs = val()
                     .map(|v| {
@@ -246,6 +268,10 @@ usage: millscale [options]
   --bookmark-remove I      remove bookmark once (test harness)
   --bookmark-move F:T      move bookmark once (test harness)
   --bookmark-open-tab I    open bookmark in a new tab once (test harness)
+  --workspace-save NAME    save the current workspace once (test harness)
+  --workspace-restore NAME restore a named workspace once (test harness)
+  --workspace-rename A=B   rename a named workspace once (test harness)
+  --workspace-delete NAME  delete a named workspace once (test harness)
   --scroll-bench SECS      scripted continuous-scroll benchmark
   --rescan-every MS        rescan the active pane periodically (benchmark harness)
   --endurance SECS         scripted navigation/scroll/settings soak (test harness)
@@ -253,6 +279,7 @@ usage: millscale [options]
   --content-workers N      decoder worker pool override for this run
   --content-queue N        content scheduler queue capacity
   --content-mem-mb N       content scheduler memory permit estimate (MiB)
+  --worker-mem-mb N        hard aggregate decoder-worker address-space cap (MiB)
   --dump FILE              write telemetry JSON on exit
   -h, --help               this text
 
@@ -287,6 +314,10 @@ pub enum EditTarget {
     BookmarkLabel(usize),
     ThumbPreset(crate::theme::ThumbSize),
     TerminalPath,
+    WorkspaceSave,
+    WorkspaceRestore,
+    WorkspaceRename,
+    WorkspaceDelete,
 }
 
 pub struct Edit {
@@ -578,6 +609,7 @@ pub struct App {
     pub places: Vec<SidebarItem>,
     /// Availability aligned with `cfg.bookmarks`; `None` while probing.
     pub bookmark_avail: Vec<Option<bool>>,
+    pub workspaces: crate::workspaces::WorkspaceStore,
     /// Bookmark selected by a sidebar context menu, so the registry command
     /// always knows its operand instead of guessing from pointer state.
     pub bookmark_sel: Option<usize>,
@@ -628,6 +660,9 @@ impl App {
         if let Some(mb) = args.cache_mb {
             cfg.cache_mb = mb as u32;
         }
+        if let Some(mb) = args.worker_mem_mb {
+            cfg.worker_mem_mb = mb.clamp(128, 8192);
+        }
         let isolated = std::env::var_os("MILLSCALE_NO_CONFIG").is_some();
         let saved_window = if isolated {
             None
@@ -674,6 +709,7 @@ impl App {
                 workers: content_worker_count(&args, &cfg),
                 queue_max: args.content_queue.max(8),
                 mem_max: (args.content_mem_mb as u64) << 20,
+                worker_aggregate_mb: cfg.worker_mem_mb as u64,
                 ..Default::default()
             },
             cache.clone(),
@@ -756,6 +792,11 @@ impl App {
             devices: Vec::new(),
             places: Vec::new(),
             bookmark_avail: Vec::new(),
+            workspaces: if isolated {
+                crate::workspaces::WorkspaceStore::default()
+            } else {
+                crate::workspaces::WorkspaceStore::load()
+            },
             bookmark_sel: None,
             bookmark_gen: 0,
             bookmark_import_gen: 0,
@@ -1287,6 +1328,36 @@ impl App {
             Cmd::LayoutDualV => self.set_preset(LayoutPreset::DualV),
             Cmd::LayoutTriple => self.set_preset(LayoutPreset::Triple),
             Cmd::LayoutQuad => self.set_preset(LayoutPreset::Quad),
+            Cmd::WorkspaceSave => {
+                self.start_edit_with_text(EditTarget::WorkspaceSave, String::new())
+            }
+            Cmd::WorkspaceRestore => {
+                let names = self.workspaces.names().join(", ");
+                if names.is_empty() {
+                    self.set_msg("No named workspaces are saved", false);
+                } else {
+                    self.set_msg(&format!("Saved workspaces: {names}"), false);
+                    self.start_edit_with_text(EditTarget::WorkspaceRestore, String::new());
+                }
+            }
+            Cmd::WorkspaceRename => {
+                let names = self.workspaces.names().join(", ");
+                if names.is_empty() {
+                    self.set_msg("No named workspaces are saved", false);
+                } else {
+                    self.set_msg(&format!("Rename old=new. Saved: {names}"), false);
+                    self.start_edit_with_text(EditTarget::WorkspaceRename, String::new());
+                }
+            }
+            Cmd::WorkspaceDelete => {
+                let names = self.workspaces.names().join(", ");
+                if names.is_empty() {
+                    self.set_msg("No named workspaces are saved", false);
+                } else {
+                    self.set_msg(&format!("Delete which workspace? {names}"), false);
+                    self.start_edit_with_text(EditTarget::WorkspaceDelete, String::new());
+                }
+            }
             Cmd::ToggleFkeys => {
                 self.cfg.fkey_strip = !self.cfg.fkey_strip;
                 self.save_config();
@@ -1939,6 +2010,10 @@ impl App {
                 .as_ref()
                 .map(|p| p.display().to_string())
                 .unwrap_or_default(),
+            EditTarget::WorkspaceSave
+            | EditTarget::WorkspaceRestore
+            | EditTarget::WorkspaceRename
+            | EditTarget::WorkspaceDelete => String::new(),
         };
         self.edit = Some(Edit {
             target,
@@ -2050,6 +2125,68 @@ impl App {
                     } else {
                         self.set_msg("Enter an absolute path to the terminal executable", true);
                     }
+                }
+            }
+            EditTarget::WorkspaceSave => {
+                let Some(name) = crate::workspaces::normalize_name(&edit.text) else {
+                    self.set_msg("Enter a workspace name (1–64 characters)", true);
+                    self.invalidate_all();
+                    return;
+                };
+                let session = self.current_session();
+                let replaced = self.workspaces.get(&name).is_some();
+                if self.workspaces.put(&name, session) {
+                    match self.workspaces.save() {
+                        Ok(()) => self.set_msg(
+                            &if replaced {
+                                format!("Workspace “{name}” updated")
+                            } else {
+                                format!("Workspace “{name}” saved")
+                            },
+                            false,
+                        ),
+                        Err(e) => self.set_msg(&format!("could not save workspace: {e}"), true),
+                    }
+                } else {
+                    self.set_msg("No space for another workspace (limit 32)", true);
+                }
+            }
+            EditTarget::WorkspaceRestore => {
+                let name = edit.text.trim();
+                let Some(session) = self.workspaces.get(name).map(|w| w.session.clone()) else {
+                    self.set_msg(&format!("No workspace named “{name}”"), true);
+                    self.invalidate_all();
+                    return;
+                };
+                self.restore_session(session);
+                self.navigate_all();
+                self.content.bump_generation();
+                self.set_msg(&format!("Restored workspace “{name}”"), false);
+            }
+            EditTarget::WorkspaceRename => {
+                let Some((from, to)) = edit.text.split_once('=') else {
+                    self.set_msg("Enter old=new to rename a workspace", true);
+                    self.invalidate_all();
+                    return;
+                };
+                if self.workspaces.rename(from.trim(), to.trim()) {
+                    match self.workspaces.save() {
+                        Ok(()) => self.set_msg("Workspace renamed", false),
+                        Err(e) => self.set_msg(&format!("could not save workspace: {e}"), true),
+                    }
+                } else {
+                    self.set_msg("Unknown workspace or name already in use", true);
+                }
+            }
+            EditTarget::WorkspaceDelete => {
+                let name = edit.text.trim();
+                if self.workspaces.remove(name) {
+                    match self.workspaces.save() {
+                        Ok(()) => self.set_msg(&format!("Workspace “{name}” deleted"), false),
+                        Err(e) => self.set_msg(&format!("could not save workspace: {e}"), true),
+                    }
+                } else {
+                    self.set_msg(&format!("No workspace named “{name}”"), true);
                 }
             }
         }
@@ -4434,7 +4571,11 @@ impl App {
             EditTarget::Path
             | EditTarget::BookmarkLabel(_)
             | EditTarget::ThumbPreset(_)
-            | EditTarget::TerminalPath => {}
+            | EditTarget::TerminalPath
+            | EditTarget::WorkspaceSave
+            | EditTarget::WorkspaceRestore
+            | EditTarget::WorkspaceRename
+            | EditTarget::WorkspaceDelete => {}
         }
     }
 
@@ -6549,6 +6690,22 @@ impl App {
                 self.bookmark_sel = Some(i);
                 self.bookmark_open_new_tab();
             }
+            if let Some(name) = self.args.workspace_save.clone() {
+                self.start_edit_with_text(EditTarget::WorkspaceSave, name);
+                self.commit_edit();
+            }
+            if let Some(name) = self.args.workspace_restore.clone() {
+                self.start_edit_with_text(EditTarget::WorkspaceRestore, name);
+                self.commit_edit();
+            }
+            if let Some((from, to)) = self.args.workspace_rename.clone() {
+                self.start_edit_with_text(EditTarget::WorkspaceRename, format!("{from}={to}"));
+                self.commit_edit();
+            }
+            if let Some(name) = self.args.workspace_delete.clone() {
+                self.start_edit_with_text(EditTarget::WorkspaceDelete, name);
+                self.commit_edit();
+            }
             if self.args.import_bookmarks_once {
                 self.import_bookmarks();
             }
@@ -6819,13 +6976,7 @@ impl App {
         }
     }
 
-    fn save_session(&mut self) {
-        if self.args.no_session
-            || std::env::var_os("MILLSCALE_NO_CONFIG").is_some()
-            || !self.cfg.restore_session
-        {
-            return;
-        }
+    fn current_session(&self) -> Session {
         let leaves = self.visible_panes();
         let mut panes = Vec::new();
         for id in &leaves {
@@ -6859,13 +7010,23 @@ impl App {
         }
         let mut ratios = Vec::new();
         self.layout.collect_ratios(&mut ratios);
-        let s = Session {
+        Session {
             preset: self.preset,
             ratios,
             active: leaves.iter().position(|&id| id == self.active).unwrap_or(0),
             target: leaves.iter().position(|&id| id == self.target).unwrap_or(0),
             panes,
-        };
+        }
+    }
+
+    fn save_session(&mut self) {
+        if self.args.no_session
+            || std::env::var_os("MILLSCALE_NO_CONFIG").is_some()
+            || !self.cfg.restore_session
+        {
+            return;
+        }
+        let s = self.current_session();
         if let Err(e) = s.save()
             && !self.session_warned
         {
@@ -7154,6 +7315,8 @@ pub fn menu_items() -> &'static [(Cmd, &'static str)] {
         (Cmd::PasteFiles, "Paste"),
         (Cmd::SwapPanes, "Swap panes"),
         (Cmd::SyncDir, "Synchronize directory"),
+        (Cmd::WorkspaceSave, "Save workspace…"),
+        (Cmd::WorkspaceRestore, "Restore workspace…"),
         (Cmd::Properties, "Properties"),
         (Cmd::Settings, "Settings"),
         (Cmd::ToggleDiagnostics, "Diagnostics"),
@@ -7337,6 +7500,7 @@ pub enum SettingKey {
     Prefetch,
     Workers,
     MetaWorkers,
+    WorkerMemory,
     CacheMb,
     Diagnostics,
     KeyboardHelp,
@@ -7524,6 +7688,11 @@ pub fn settings_rows(cat: usize) -> &'static [SettingRow] {
             desc: "Applies after restart",
         },
         SettingRow {
+            key: SettingKey::WorkerMemory,
+            label: "Worker memory ceiling",
+            desc: "Hard aggregate RLIMIT_AS across decoders; restart required",
+        },
+        SettingRow {
             key: SettingKey::CacheMb,
             label: "Thumbnail cache",
             desc: "Disk budget in MiB; applies after restart",
@@ -7592,6 +7761,7 @@ impl App {
             SettingKey::Prefetch => format!("{} rows", self.cfg.prefetch_rows),
             SettingKey::Workers => self.cfg.workers.to_string(),
             SettingKey::MetaWorkers => self.cfg.meta_workers.to_string(),
+            SettingKey::WorkerMemory => format!("{} MiB", self.cfg.worker_mem_mb),
             SettingKey::CacheMb => format!("{} MiB", self.cfg.cache_mb),
             SettingKey::Diagnostics => on_off(self.show_metrics),
             SettingKey::KeyboardHelp => "Reference".into(),
@@ -7720,6 +7890,10 @@ impl App {
             }
             SettingKey::MetaWorkers => {
                 self.cfg.meta_workers = (self.cfg.meta_workers as i32 + step).clamp(1, 16) as u8
+            }
+            SettingKey::WorkerMemory => {
+                self.cfg.worker_mem_mb =
+                    (self.cfg.worker_mem_mb as i64 + step as i64 * 128).clamp(128, 8192) as u32;
             }
             SettingKey::CacheMb => {
                 self.cfg.cache_mb =

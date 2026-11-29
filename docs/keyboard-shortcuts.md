@@ -171,6 +171,11 @@ button reverses direction. Both settings persist per tab.
 | `Ctrl+U` | Swap active and destination panes |
 | `Ctrl+Shift+L` | Synchronize the destination pane's directory |
 
+Workspace commands have no default shortcuts. **Save workspace…**, **Restore
+workspace…**, **Rename workspace…** and **Delete workspace…** are in the command
+palette; Save and Restore are also in the application menu. Restore/Rename/Delete
+open a one-field prompt.
+
 `Tab` cycles panes only when the file listing has focus. In Settings it moves
 between categories. In a text field it is reserved and never inserts whitespace;
 the current single-field editors do not expose a Tab focus ring.
