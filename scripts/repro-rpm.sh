@@ -10,13 +10,14 @@ cd "$(dirname "$0")/.."
 root=$(pwd)
 work=${WORKDIR:-"$root/target/repro-rpm"}
 dist="$root/dist/repro"
-epoch=${SOURCE_DATE_EPOCH:-$(git log -1 --format=%ct)}
+commit=$(git rev-parse HEAD)
+epoch=${SOURCE_DATE_EPOCH:-$(git log -1 --format=%ct "$commit")}
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 tarball="millscale-$version.tar.gz"
 
 rm -rf "$work" "$dist"
 mkdir -p "$work/SOURCES" "$work/top"/{BUILD,BUILDROOT,RPMS,SRPMS,SPECS} "$dist"
-git archive --format=tar.gz --prefix="millscale-$version/" -o "$work/SOURCES/$tarball" HEAD
+git archive --format=tar.gz --prefix="millscale-$version/" -o "$work/SOURCES/$tarball" "$commit"
 
 export SOURCE_DATE_EPOCH=$epoch
 for n in 1 2; do
@@ -48,6 +49,6 @@ while read -r rel; do
   echo "$ha  $rel" >> "$dist/SHA256SUMS"
 done < "$work/list.txt"
 echo "SOURCE_DATE_EPOCH=$epoch" > "$dist/epoch.txt"
-echo "git=$(git rev-parse HEAD)" >> "$dist/epoch.txt"
+echo "git=$commit" >> "$dist/epoch.txt"
 echo "artifacts in $dist"
 exit $status

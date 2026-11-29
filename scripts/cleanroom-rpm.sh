@@ -22,10 +22,11 @@ dist="$PWD/dist/cleanroom"
 root="$work/root"
 
 user=$(id -un)
-subuid_start=$(awk -F: -v u="$user" '$1 == u { print $3 }' /etc/subuid | head -1)
-subuid_count=$(awk -F: -v u="$user" '$1 == u { print $4 }' /etc/subuid | head -1)
-subgid_start=$(awk -F: -v u="$user" '$1 == u { print $3 }' /etc/subgid | head -1)
-subgid_count=$(awk -F: -v u="$user" '$1 == u { print $4 }' /etc/subgid | head -1)
+# Format is user:start:count.
+subuid_start=$(awk -F: -v u="$user" '$1 == u { print $2 }' /etc/subuid | head -1)
+subuid_count=$(awk -F: -v u="$user" '$1 == u { print $3 }' /etc/subuid | head -1)
+subgid_start=$(awk -F: -v u="$user" '$1 == u { print $2 }' /etc/subgid | head -1)
+subgid_count=$(awk -F: -v u="$user" '$1 == u { print $3 }' /etc/subgid | head -1)
 if [ -z "${subuid_start:-}" ] || [ -z "${subgid_start:-}" ]; then
   echo "cleanroom-rpm: no subuid/subgid mapping for $user; cannot create a rootless root" >&2
   exit 2
@@ -35,11 +36,12 @@ command -v dnf >/dev/null || { echo "cleanroom-rpm: dnf is required" >&2; exit 2
 
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 tarball="millscale-$version.tar.gz"
-epoch=${SOURCE_DATE_EPOCH:-$(git log -1 --format=%ct)}
+commit=$(git rev-parse HEAD)
+epoch=${SOURCE_DATE_EPOCH:-$(git log -1 --format=%ct "$commit")}
 
 rm -rf "$work" "$dist"
 mkdir -p "$work" "$dist" "$work/sources"
-git archive --format=tar.gz --prefix="millscale-$version/" -o "$work/sources/$tarball" HEAD
+git archive --format=tar.gz --prefix="millscale-$version/" -o "$work/sources/$tarball" "$commit"
 mkdir -p "$root"
 
 ns=(
@@ -109,13 +111,13 @@ echo "cleanroom: install/uninstall verification"
     rpm -q millscale || echo package-not-installed
     find /build/RPMS -name '*.rpm' -exec cp {} /out/ \;
   '
-  cp '$work/out/'*.rpm '$dist/'
+  cp '$root/out/'*.rpm '$dist/'
 " >"$work/install.log" 2>&1
 
 ( cd "$dist" && sha256sum ./*.rpm > SHA256SUMS )
 {
   echo "clean-room: rootless user namespace over a disposable Fedora $releasever root"
-  echo "source-commit: $(git rev-parse HEAD)"
+  echo "source-commit: $commit"
   echo "SOURCE_DATE_EPOCH: $epoch"
 } > "$dist/summary.txt"
 cp "$work/build.log" "$dist/build.log"
