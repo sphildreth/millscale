@@ -48,7 +48,12 @@ for development. Optional command-line arguments:
 Advanced and scripted-run options (not needed for normal browsing):
 
 ```text
---overlay NAME           open palette|settings|sort|quick|viewer|props|help|diagnostics
+--overlay NAME           open palette|settings|quick|viewer|props|help|diagnostics|openwith|discovery
+--ui-scale N             override the logical display scale (1.0–2.5; test harness)
+--script FILE            run a deterministic UI script (verification harness)
+--script-log FILE        write JSONL step results for --script
+--xdnd-drag WINDOW       start an XDND drag of the selection (interop harness)
+--discovery-fixture FILE render a synthetic discovery report (documentation harness)
 --settings-cat N         open Settings on category N (capture harness)
 --exit-after SECS        exit automatically
 --dump FILE              write telemetry JSON on exit
@@ -77,9 +82,24 @@ Advanced and scripted-run options (not needed for normal browsing):
 
 `contrib/millscale.desktop` is a ready local launcher; install it into
 `~/.local/share/applications/` and adjust `Exec` if the binary is not on `PATH`.
-`contrib/millscale.spec` is an untested source-RPM template for a clean
-mock/chroot build; it builds with `cargo build --locked --release --bins` and
-installs the bundled application icon.
+`contrib/millscale.spec` builds a source RPM with
+`cargo build --locked --release --bins` and installs the binary, the desktop
+entry and the bundled icon.
+
+Local packaging is verified and reproducible:
+
+```bash
+bash scripts/repro-rpm.sh       # two byte-identical builds, artifacts in dist/repro
+sudo dnf install ./dist/repro/millscale-0.0.1-1.fc45.x86_64.rpm
+millscale                       # desktop entry and icon are installed too
+sudo dnf remove millscale
+```
+
+`scripts/cleanroom-rpm.sh` repeats the build and an install/uninstall test inside
+a disposable rootless Fedora root (no sudo, no host filesystem writes). Local
+artifacts are unsigned; distribution signing and publication are maintainer
+release steps and are not performed by these scripts. See
+`design/PACKAGING.md` for the exact isolation and reproducibility guarantees.
 
 ```ini
 [Desktop Entry]

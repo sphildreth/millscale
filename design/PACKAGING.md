@@ -1,0 +1,97 @@
+# Packaging, reproducibility and clean-room verification (MS-301)
+
+Status: local packaging pipeline implemented and verified 2026-11-29. Nothing has
+been published; local artifacts only.
+
+## Layout
+
+| Path | Purpose |
+|---|---|
+| `contrib/millscale.spec` | Fedora source-RPM definition. Builds with `cargo build --locked --release --bins`, installs the binary, desktop entry and 512 px icon. |
+| `contrib/millscale.desktop` | Desktop entry (`Categories=System;FileManager;FileTools;`, `StartupWMClass=Millscale`). |
+| `assets/icons/png/06-app-orange/millscale-512.png` | Installed hicolor icon. |
+| `scripts/repro-rpm.sh` | Two-run reproducible local build from a `git archive` tarball. |
+| `scripts/cleanroom-rpm.sh` | Rootless clean-room Fedora root: bootstrap, build, install, desktop validation, `--help`, uninstall. |
+
+`dist/` is generated, ignored by Git, and never published.
+
+## Reproducible build
+
+`scripts/repro-rpm.sh`:
+
+1. archives `HEAD` with `git archive` (deterministic; verified byte-identical
+   across runs);
+2. sets `SOURCE_DATE_EPOCH` to the commit timestamp unless overridden;
+3. builds twice in the **same absolute topdir** with
+   `--define "_buildhost reproducible"` and
+   `--define "use_source_date_epoch_as_buildtime 1"`;
+4. compares SHA-256 for every RPM and exits non-zero on any difference.
+
+The same absolute build path matters: Rust embeds source paths in the binary and
+debuginfo. Building at a different path is expected to differ unless
+`--remap-path-prefix` is used; reproducibility is claimed for a fixed build root,
+which is what a distribution build environment provides.
+
+Observed result (final commit for this evidence):
+
+| Package | Result |
+|---|---|
+| `millscale-0.0.1-1.fc45.x86_64.rpm` | byte-identical across both runs |
+| `millscale-debuginfo-…rpm` | byte-identical |
+| `millscale-debugsource-…rpm` | byte-identical |
+
+`dist/repro/SHA256SUMS`, `repro.txt` and `epoch.txt` are the machine-readable
+evidence; the log is `design/development/evidence/PACKAGING-2026-11-29.md`.
+
+## Clean-room build
+
+`scripts/cleanroom-rpm.sh` does not use sudo or the host root filesystem for the
+build:
+
+1. creates a disposable Fedora `--releasever 45` root under
+   `target/cleanroom/root` with `dnf --installroot` and only the build toolchain
+   (`rpm-build`, `cargo`, `rust`, `gcc`, `gcc-c++`, `make`, core utilities,
+   `desktop-file-utils`, `hicolor-icon-theme`);
+2. enters it through a user namespace with the current user mapped to root and
+   the `/etc/subuid`/`/etc/subgid` range mapped for package UIDs, then
+   `chroot`s;
+3. copies only the source tarball and the spec to `/build`; the host source tree
+   is not mounted into the root;
+4. builds with `SOURCE_DATE_EPOCH`, then installs the resulting RPM with
+   `rpm -i --nosignature`, validates the desktop entry with
+   `desktop-file-validate`, runs `millscale --help`, removes the package with
+   `rpm -e`, and asserts each installed path is gone.
+
+Cargo fetches the locked crates during this build (the root starts with an empty
+Cargo cache); a distribution build may instead vendor them. The application
+itself still makes no network calls at runtime.
+
+## Desktop integration checklist
+
+- binary at `%{_bindir}/millscale`;
+- desktop entry at `%{_datadir}/applications/millscale.desktop`, validated with
+  no errors (`desktop-file-validate` prints only advisory hints, if any);
+- icon at `%{_datadir}/icons/hicolor/512x512/apps/millscale.png`;
+- `Requires: hicolor-icon-theme`;
+- `StartupWMClass=Millscale` matches `WM_CLASS`;
+- `MimeType=inode/directory;x-scheme-handler/file;`;
+- package install/remove leaves no listed path behind;
+- no signature is produced locally; distribution signing remains a maintainer
+  release step.
+
+## Install and uninstall (local)
+
+```bash
+bash scripts/repro-rpm.sh          # dist/repro/*.rpm
+sudo dnf install ./dist/repro/millscale-*.x86_64.rpm
+millscale --version  # (help)
+sudo dnf remove millscale
+```
+
+The clean-room script performs the equivalent without touching the host root.
+
+## Maintainer release steps (not performed)
+
+Publishing, signing, tagging, uploads and repository metadata are explicitly out
+of scope without maintainer authorization. The local artifacts and hashes exist
+for that decision; they are not a release.

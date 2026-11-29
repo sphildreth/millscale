@@ -1,4 +1,7 @@
-# Source RPM template. Build in a clean mock/chroot; no network at runtime.
+# Source RPM template. Build with scripts/repro-rpm.sh (reproducible local
+# build) or scripts/cleanroom-rpm.sh (rootless clean-room root); no network at
+# runtime. SOURCE_DATE_EPOCH and use_source_date_epoch_as_buildtime are set by
+# both scripts so build and file timestamps are clamped.
 Name:           millscale
 Version:        0.0.1
 Release:        1%{?dist}
@@ -35,6 +38,7 @@ install -Dm644 assets/icons/png/06-app-orange/millscale-512.png \
 
 %changelog
 * Sun Nov 29 2026 Millscale maintainer <maintainer@example.invalid> - 0.0.1-1
-- Initial file-manager alpha package template; version aligned with Cargo.
-  Build evidence: local `rpmbuild -tb` on the reference host; clean-chroot
-  (mock) reproduction remains open for MS-301.
+- Initial file-manager alpha package; version aligned with Cargo.
+  Build evidence: two byte-identical local builds with SOURCE_DATE_EPOCH, and a
+  rootless clean-room chroot build with install/uninstall verification
+  (design/development/evidence/PACKAGING-2026-11-29.md).
