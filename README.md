@@ -77,6 +77,8 @@ explicit maintainer approval.
   directory text commands, argv-safe Open in Terminal, explicit
   `ACTIVE` / `TARGET →` / `SET TARGET` pane semantics, reading-order pane traversal,
   workspace swapping and destination-directory synchronization.
+- **Configurable mouse navigation.** X11 side buttons 8/9 navigate back/forward
+  by default; Settings → Desktop captures any side button number.
 - **Persistent window placement and workspaces.** Monitor identity, position, size
   and maximized/fullscreen state are restored, with off-screen clamping and
   explicit restore/primary/manager policies. Named workspaces save/restore/rename/

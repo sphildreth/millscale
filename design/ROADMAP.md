@@ -45,6 +45,7 @@ out of order. No new issue may be considered done until its acceptance evidence 
 | MS-111 | P1 M2 | Configurable thumbnail sizing and zoom | Editable presets incl. XXL; continuous slider, Ctrl+wheel and keyboard zoom; per-pane persistence; scale-aware native-size requests; budgets re-measured |
 | MS-112 | P1 M2 | Clipboard path command set | Full path, filename, parent path and current directory; newline-separated multi-selection; no source writes; Ctrl+Shift+C validated |
 | MS-113 | P1 M2 | Window placement persistence | Versioned window record; monitor/geometry/state restore; off-screen clamp; restore/primary/manager modes; Wayland policy recorded with MS-203 |
+| MS-114 | P1 M2 | Configurable mouse back/forward buttons | X11 side buttons 8/9 default; Settings capture; duplicate/left-right validation; wheel behaviour preserved unless deliberately remapped |
 | MS-201 | P0 M3 | Safe file operations | Plan/commit/cancel/conflict/ENOSPC/race tests; copy/move/rename; freedesktop trash engine; no source deletion on failure |
 | MS-202 | P0 M3 | Desktop integration | Clipboard, drag/drop, file associations, file change notifications, scoped watches |
 | MS-203 | P0 M3 | Linux window backend | Native Wayland and X11 compatibility, input, scaling, accessibility review |
@@ -439,7 +440,20 @@ on the old workflow's missing `libxcb`, remediated by `1d5c41e` and documented.
 | MS-108 — aggregate memory ceiling | passed | `worker_mem_mb` divides a hard `RLIMIT_AS` budget; kernel-limit and fault tests |
 | MS-101/MS-102 — codec coverage | passed for supported synthetic matrix; WMV3/VC-1 unverified, WMV1 unsupported | generated MP4/HEVC/MKV/AVI/WMV2 matrix; no legal WMV3/VC1 sample |
 | MS-104/105/107/109–113 | passed (Session 02–04 evidence) | previews, 1M/8k measurements, clipboard, bookmarks, sorting, thumbnails, window placement |
+| MS-114 — mouse back/forward | passed (Session 06) | X11 8/9 defaults, Settings capture, custom 6/7 and default 8 event-path tests; wheel behaviour retained unless remapped |
 
 Milestone closure means the engineering gates and available evidence are
 recorded. It is not a claim of real-world format coverage for WMV1/WMV3/VC-1 or
 the <200 MiB integrated process target; both residuals remain visible above.
+
+### MS-114 — Configurable mouse back/forward buttons (P1 M2)
+
+- [x] X11 button 8 = back and 9 = forward by default; the buttons invoke the
+      central `navigation.back`/`navigation.forward` commands without changing
+      wheel scrolling (4/5).
+- [x] Settings → Desktop exposes back/forward assignments; clicking a row captures
+      the next mouse button and persists it in `config`.
+- [x] Left/right clicks are rejected; duplicate assignments swap the previous
+      value, and duplicate hand-edited config is corrected with a warning.
+- [x] Pure mapping tests cover defaults, custom pairs and wheel buttons;
+      documentation covers capture, reserved clicks and deliberate 4/5 remapping.

@@ -23,6 +23,10 @@ now but transfer commands remain disabled until M3.
 - `Enter` enters a directory. On a file it opens the native Quick Look preview;
   files are never launched implicitly.
 - `Backspace` or `Alt+Up` goes to the parent; `Alt+Left`/`Alt+Right` walk history.
+- X11 side buttons 8/9 navigate back/forward by default. Mouse buttons are
+  configurable in Settings → Desktop: click **Mouse back button** or **Mouse
+  forward button**, then press the side button. Left/right clicks stay reserved;
+  button 4/5 remain wheel unless deliberately remapped.
 - `Tab`/`Shift+Tab` switch panes in browse mode.
 - Click a breadcrumb segment to jump; `Ctrl+L` edits the path (the old path is
   selected so typing replaces it; `Escape` cancels).

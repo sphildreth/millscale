@@ -21,6 +21,18 @@
 - Very large directories enumerate first and paint the visible rows; wait for the
   pane footer to report the item count.
 
+## Mouse side buttons do not navigate
+
+- Millscale enables X11 buttons 8 and 9 as back/forward by default. Check the
+  actual number with Settings → Desktop: click **Mouse back button**, press the
+  side button, and the displayed number is saved. Do the same for forward.
+- Left and right clicks are reserved and cannot be assigned. Buttons 4/5 are
+  vertical wheel; assigning them deliberately replaces wheel-up/down for history
+  navigation.
+- Buttons 1–7 are also used by the window manager/desktop in some sessions. If the
+  desktop consumes a side button first, configure the button in the desktop's
+  input settings or choose another side button.
+
 ## Text or controls are too small on a HiDPI display
 
 The X11 renderer does not yet scale the whole UI automatically. Thumbnail decode

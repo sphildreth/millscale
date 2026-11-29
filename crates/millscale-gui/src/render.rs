@@ -179,6 +179,9 @@ pub fn scene(app: &App, p: &mut Pen) {
         Overlay::Help => draw_help(app, p),
         Overlay::Diagnostics => draw_diagnostics(app, p),
     }
+    if let Some(action) = app.settings_ui.mouse_capture {
+        draw_mouse_capture(app, p, action);
+    }
     if let Some(edit) = &app.edit
         && matches!(
             edit.target,
@@ -193,6 +196,37 @@ pub fn scene(app: &App, p: &mut Pen) {
     {
         draw_edit_prompt(app, p, edit);
     }
+}
+
+fn draw_mouse_capture(app: &App, p: &mut Pen, action: MouseNav) {
+    let w = 520.min(app.x.w as i32 - 48);
+    let h = 150;
+    let r = Rect::new((app.x.w as i32 - w) / 2, (app.x.h as i32 - h) / 2, w, h);
+    p.blend(0, 0, app.x.w as i32, app.x.h as i32, 0, 120);
+    p.round(r, th::RADIUS, th::ELEVATED);
+    p.stroke_round(r, th::RADIUS, th::FOCUS, 1);
+    let title = match action {
+        MouseNav::Back => "Assign mouse back button",
+        MouseNav::Forward => "Assign mouse forward button",
+    };
+    p.text(p.m.type_.dialog, true, r.x + 20, r.y + 34, title, th::TEXT);
+    p.text_fit(
+        p.m.type_.body,
+        false,
+        r.x + 20,
+        r.y + 66,
+        "Press a side button now. Buttons 8/9 are the X11 defaults; 4/5 are wheel.",
+        r.w - 40,
+        th::TEXT_DIM,
+    );
+    p.text_right(
+        p.m.type_.tiny,
+        false,
+        r.right() - 20,
+        r.bottom() - 18,
+        "Esc cancels · left/right clicks stay reserved",
+        th::TEXT_FAINT,
+    );
 }
 
 /// Small modal input used by bookmark labels, preset dimensions and the

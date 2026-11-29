@@ -43,6 +43,8 @@ thumbnail_preset.xx-large = 320x240
 ui_scale = auto
 folders_first = true
 window_placement = restore
+mouse_back_button = 8
+mouse_forward_button = 9
 terminal = /usr/bin/kitty
 default_layout = dual-h
 image_thumbnails = true
@@ -77,8 +79,10 @@ one of the three built-in profiles. `frame_pct` is 5–90; `prefetch_rows` 0–1
 `worker_mem_mb` is a hard aggregate `RLIMIT_AS` budget for all decoder workers;
 the effective per-worker limit is the ceiling divided by `workers` (with a 32 MiB
 worker minimum). It applies after restart. `ui_scale` is `auto` or
-0.5–4.0; `window_placement` is `restore`, `primary` or `manager`. `terminal` is
-an absolute executable path. Preset dimensions are `WIDTHxHEIGHT` in logical
+0.5–4.0; `window_placement` is `restore`, `primary` or `manager`.
+`mouse_back_button` and `mouse_forward_button` are X11 button numbers 2–255;
+defaults are 8 and 9. A duplicate pair is corrected to forward=9 with a warning.
+`terminal` is an absolute executable path. Preset dimensions are `WIDTHxHEIGHT` in logical
 pixels, each 48–512. The final empty override deliberately leaves Diagnostics
 unassigned. Inline comments are not supported; lines beginning with `#` are
 ignored.
@@ -123,7 +127,8 @@ entirely.
 
 ## Settings that apply immediately
 
-Hidden files, sidebar mode, F-key strip, density, text size, the default thumbnail
+Mouse button assignments apply immediately after capture. Hidden files, sidebar
+mode, F-key strip, density, text size, the default thumbnail
 preset (applied to the active tab), display scale, image/video thumbnail toggles
 (already-decoded images of a disabled class are hidden), frame position, prefetch
 rows, diagnostics, bookmarks, folders-first for the active tab, terminal override,

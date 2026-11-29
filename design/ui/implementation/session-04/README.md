@@ -11,6 +11,8 @@ No personal media, filenames or paths are included.
 | `final-main.png` | Final release-binary smoke run: labelled bookmarks, dimmed unavailable target, XXL gallery, per-pane slider | `--no-session --mode thumbs --thumb-box 400x300` at 1600×1000 |
 | `slow-mount-isolation.png` | Delayed SFTP/FUSE mount on the left (metadata pending, UI responsive), local fixture on the right | rclone SFTP + 300 ms delay proxy, 1600×1000 |
 | `workspace-restore.png` | Named workspace restored; status bar shows “Restored workspace Two” | `--workspace-restore Two`, 1600×1000 |
+| `mouse-buttons-settings.png` | Settings → Desktop with configurable mouse back/forward button rows | `--overlay settings --settings-cat 4`, 1600×1000 |
+| `mouse-button-capture.png` | Capture card after clicking “Mouse back button”; next side button is assigned | `--overlay settings --settings-cat 4`, 1200×800 |
 
 The 4K capture intentionally shows small UI text: thumbnail requests honour the
 display scale, but whole-UI HiDPI scaling remains MS-203. The window decoration is

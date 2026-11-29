@@ -349,10 +349,12 @@ conflict with thumbnail zoom.
 | Right-click | Context menu for the selection or pane |
 | Wheel | Scroll the pane under the pointer |
 | `Ctrl`+wheel | Continuously resize that pane's thumbnails |
+| Side button 8 / 9 | Back / forward in the active pane (configurable) |
 | Click sort field / direction | Choose a sort field / reverse direction |
 | Drag folder rows to Bookmarks | Add those folders (source untouched) |
 | Drag bookmark rows | Reorder bookmarks |
 | Middle-click bookmark | Open it in a new tab |
+| Side button 8 / 9 | Back / forward in the active pane (Settings → Desktop) |
 | Drag divider | Resize adjacent panes |
 | Click tab / `+` / `×` | Switch, create or close a tab |
 | Click breadcrumb | Navigate; the current segment opens path editing |

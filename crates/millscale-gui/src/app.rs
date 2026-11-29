@@ -352,6 +352,8 @@ pub struct SettingsUi {
     pub kb_show: KeyboardFilter,
     pub kb_category: Option<commands::Category>,
     pub reset_arm: Option<Instant>,
+    /// Waiting for the next mouse-button press in Settings.
+    pub mouse_capture: Option<MouseNav>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
@@ -404,6 +406,24 @@ pub struct KeyboardConflict {
 pub struct ClipboardFiles {
     pub paths: Vec<PathBuf>,
     pub cut: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum MouseNav {
+    Back,
+    Forward,
+}
+
+/// Resolve configured X11 mouse buttons. Kept pure so the mapping is testable
+/// without a display server.
+pub fn mouse_navigation(button: u8, back: u8, forward: u8) -> Option<MouseNav> {
+    if button == back {
+        Some(MouseNav::Back)
+    } else if button == forward {
+        Some(MouseNav::Forward)
+    } else {
+        None
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -3348,9 +3368,30 @@ impl App {
                 self.pressed_keys.clear();
             }
             Event::ButtonPress(b) => {
+                if let Some(action) = self.settings_ui.mouse_capture {
+                    self.capture_mouse_button(action, b.detail);
+                    return;
+                }
                 let (x, y) = (b.event_x as i32, b.event_y as i32);
                 let ctrl = b.state.contains(KeyButMask::CONTROL);
                 let shift = b.state.contains(KeyButMask::SHIFT);
+                // Side-button history navigation. Unlike wheel buttons 4/5, the
+                // defaults 8/9 do not overlap scrolling. A deliberate remap to
+                // 4/5 takes precedence over wheel handling below.
+                if self.overlay == Overlay::None
+                    && self.edit.is_none()
+                    && let Some(action) = mouse_navigation(
+                        b.detail,
+                        self.cfg.mouse_back_button,
+                        self.cfg.mouse_forward_button,
+                    )
+                {
+                    match action {
+                        MouseNav::Back => self.run_command(Cmd::Back),
+                        MouseNav::Forward => self.run_command(Cmd::Forward),
+                    }
+                    return;
+                }
                 match b.detail {
                     4 => self.wheel(x, y, -1, ctrl),
                     5 => self.wheel(x, y, 1, ctrl),
@@ -4584,6 +4625,15 @@ impl App {
         // guard the generic Escape arm would close Settings and lose context.
         if self.settings_ui.cat == KEYBOARD_CAT && self.settings_ui.conflict.is_some() {
             self.keyboard_settings_key(sym, shift, ctrl, false);
+            return;
+        }
+        if self.overlay == Overlay::Settings
+            && self.settings_ui.mouse_capture.is_some()
+            && sym == KEY_ESCAPE
+        {
+            self.settings_ui.mouse_capture = None;
+            self.set_msg("Mouse button capture cancelled", false);
+            self.invalidate_all();
             return;
         }
         match self.overlay {
@@ -7201,6 +7251,18 @@ mod tests {
     }
 
     #[test]
+    fn mouse_buttons_map_to_history_navigation() {
+        assert_eq!(mouse_navigation(8, 8, 9), Some(MouseNav::Back));
+        assert_eq!(mouse_navigation(9, 8, 9), Some(MouseNav::Forward));
+        assert_eq!(mouse_navigation(4, 8, 9), None); // wheel stays a wheel
+        assert_eq!(mouse_navigation(5, 8, 9), None);
+        assert_eq!(mouse_navigation(6, 6, 7), Some(MouseNav::Back));
+        assert_eq!(mouse_navigation(7, 6, 7), Some(MouseNav::Forward));
+        assert_eq!(mouse_navigation(1, 8, 9), None);
+        assert_eq!(mouse_navigation(3, 8, 9), None);
+    }
+
+    #[test]
     fn physical_thumbnail_requests_follow_display_scale() {
         assert_eq!(physical_thumbnail_request(160, 120, 1.0), (160, 120));
         assert_eq!(physical_thumbnail_request(160, 120, 1.25), (200, 150));
@@ -7493,6 +7555,8 @@ pub enum SettingKey {
     FoldersFirst,
     WindowPlacement,
     Terminal,
+    MouseBack,
+    MouseForward,
     Layout,
     Images,
     Videos,
@@ -7521,7 +7585,7 @@ pub fn settings_category_desc(cat: usize) -> &'static str {
         1 => "Typography, density and the default thumbnail preset.",
         2 => "Editable logical dimensions for the five thumbnail presets.",
         3 => "Pane layout defaults, folders-first and divider management.",
-        4 => "Window placement policy and the terminal executable.",
+        4 => "Window placement, terminal and mouse-button navigation.",
         5 => "Choose a keyboard profile, search every command and assign or remove shortcuts.",
         6 => {
             "Native image and video thumbnails. No external thumbnailer or FFmpeg runtime is used."
@@ -7630,6 +7694,16 @@ pub fn settings_rows(cat: usize) -> &'static [SettingRow] {
             key: SettingKey::Terminal,
             label: "Terminal",
             desc: "Detected automatically; click to set an absolute executable",
+        },
+        SettingRow {
+            key: SettingKey::MouseBack,
+            label: "Mouse back button",
+            desc: "Click, then press a side button; Esc cancels",
+        },
+        SettingRow {
+            key: SettingKey::MouseForward,
+            label: "Mouse forward button",
+            desc: "Click, then press a side button; Esc cancels",
         },
     ];
     const PANES: &[SettingRow] = &[
@@ -7754,6 +7828,8 @@ impl App {
                 .as_ref()
                 .map(|p| p.display().to_string())
                 .unwrap_or_else(|| "Auto".into()),
+            SettingKey::MouseBack => format!("Button {}", self.cfg.mouse_back_button),
+            SettingKey::MouseForward => format!("Button {}", self.cfg.mouse_forward_button),
             SettingKey::Layout => self.cfg.layout.short().into(),
             SettingKey::Images => on_off(self.cfg.images),
             SettingKey::Videos => on_off(self.cfg.videos),
@@ -7865,6 +7941,20 @@ impl App {
                     .map(|p| p.display().to_string())
                     .unwrap_or_default();
                 self.start_edit_with_text(EditTarget::TerminalPath, current);
+                return;
+            }
+            SettingKey::MouseBack | SettingKey::MouseForward => {
+                let action = if r.key == SettingKey::MouseBack {
+                    MouseNav::Back
+                } else {
+                    MouseNav::Forward
+                };
+                self.settings_ui.mouse_capture = Some(action);
+                self.set_msg(
+                    "Press a mouse button to assign it; Esc cancels. Left/right click stay reserved",
+                    false,
+                );
+                self.invalidate_all();
                 return;
             }
             SettingKey::Layout => {
@@ -7979,6 +8069,44 @@ impl App {
             }
         }
         self.content.bump_generation();
+    }
+
+    fn capture_mouse_button(&mut self, action: MouseNav, button: u8) {
+        if button == 1 || button == 3 {
+            self.settings_ui.mouse_capture = None;
+            self.set_msg(
+                "Left and right clicks are reserved; choose a side or wheel button",
+                true,
+            );
+            self.invalidate_all();
+            return;
+        }
+        match action {
+            MouseNav::Back => {
+                let old = self.cfg.mouse_back_button;
+                self.cfg.mouse_back_button = button;
+                if self.cfg.mouse_forward_button == button {
+                    self.cfg.mouse_forward_button = old;
+                }
+            }
+            MouseNav::Forward => {
+                let old = self.cfg.mouse_forward_button;
+                self.cfg.mouse_forward_button = button;
+                if self.cfg.mouse_back_button == button {
+                    self.cfg.mouse_back_button = old;
+                }
+            }
+        }
+        self.settings_ui.mouse_capture = None;
+        self.save_config();
+        self.set_msg(
+            &format!(
+                "Mouse buttons: back {}, forward {}",
+                self.cfg.mouse_back_button, self.cfg.mouse_forward_button
+            ),
+            false,
+        );
+        self.invalidate_all();
     }
 
     pub fn settings_click(&mut self, x: i32, y: i32) {

@@ -238,6 +238,10 @@ pub struct Config {
     pub diagnostics: bool,
     pub folders_first: bool,
     pub window_placement: WindowPlacement,
+    /// X11 mouse button numbers for history navigation. 8/9 are the standard
+    /// X11 side buttons; 4/5 remain vertical wheel unless deliberately remapped.
+    pub mouse_back_button: u8,
+    pub mouse_forward_button: u8,
     pub terminal: Option<PathBuf>,
     pub bookmarks: Vec<Bookmark>,
     /// Active keyboard profile and user overrides. Built-in definitions are in
@@ -272,6 +276,8 @@ impl Default for Config {
             diagnostics: false,
             folders_first: true,
             window_placement: WindowPlacement::Restore,
+            mouse_back_button: 8,
+            mouse_forward_button: 9,
             terminal: None,
             bookmarks: Vec::new(),
             keyboard_profile: Profile::Millscale,
@@ -480,6 +486,14 @@ impl Config {
                         }
                     }
                 }
+                "mouse_back_button" => match v.parse::<u8>() {
+                    Ok(n) if (2..=255).contains(&n) => cfg.mouse_back_button = n,
+                    _ => bad(&mut warnings),
+                },
+                "mouse_forward_button" => match v.parse::<u8>() {
+                    Ok(n) if (2..=255).contains(&n) => cfg.mouse_forward_button = n,
+                    _ => bad(&mut warnings),
+                },
                 "terminal" => match unescape_path(v) {
                     Some(p) if p.is_absolute() => cfg.terminal = Some(p),
                     _ => bad(&mut warnings),
@@ -542,6 +556,14 @@ impl Config {
         cfg.bookmarks
             .retain(|b| b.path.is_absolute() && seen.insert(b.path.clone()));
         cfg.bookmarks.truncate(64);
+        if cfg.mouse_back_button == cfg.mouse_forward_button {
+            let replacement = if cfg.mouse_back_button == 9 { 8 } else { 9 };
+            warnings.push(format!(
+                "mouse_back_button and mouse_forward_button both use button {}; forward restored to {replacement}",
+                cfg.mouse_back_button
+            ));
+            cfg.mouse_forward_button = replacement;
+        }
         (cfg, warnings)
     }
 
@@ -592,6 +614,11 @@ impl Config {
         s.push_str(&format!(
             "window_placement = {}\n",
             self.window_placement.key()
+        ));
+        s.push_str(&format!("mouse_back_button = {}\n", self.mouse_back_button));
+        s.push_str(&format!(
+            "mouse_forward_button = {}\n",
+            self.mouse_forward_button
         ));
         if let Some(t) = &self.terminal {
             s.push_str(&format!("terminal = {}\n", escape_path(t)));
@@ -1273,6 +1300,42 @@ mod tests {
         let (again, warns) = Config::load_from(&p2);
         assert!(warns.is_empty(), "{warns:?}");
         assert_eq!(again.bookmarks, cfg.bookmarks);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mouse_button_mapping_round_trips_and_rejects_duplicates() {
+        let dir = std::env::temp_dir().join(format!("ms-cfg-mouse-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config");
+        let cfg = Config {
+            mouse_back_button: 6,
+            mouse_forward_button: 7,
+            ..Config::default()
+        };
+        cfg.save_to(&path).unwrap();
+        let (got, warns) = Config::load_from(&path);
+        assert!(warns.is_empty(), "{warns:?}");
+        assert_eq!((got.mouse_back_button, got.mouse_forward_button), (6, 7));
+
+        std::fs::write(
+            &path,
+            "version = 3\nmouse_back_button = 8\nmouse_forward_button = 8\n",
+        )
+        .unwrap();
+        let (got, warns) = Config::load_from(&path);
+        assert_eq!(got.mouse_back_button, 8);
+        assert_eq!(got.mouse_forward_button, 9);
+        assert!(warns.iter().any(|w| w.contains("mouse_forward_button")));
+
+        std::fs::write(
+            &path,
+            "version = 3\nmouse_back_button = 9\nmouse_forward_button = 9\n",
+        )
+        .unwrap();
+        let (got, _) = Config::load_from(&path);
+        assert_eq!((got.mouse_back_button, got.mouse_forward_button), (9, 8));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
