@@ -8,6 +8,7 @@ or caches are visible.
 | File | State |
 |---|---|
 | `open-with-chooser.png` | `Open with…` with a synthetic `photo.png` selected: detected MIME `image/png`, recommended applications first, search field, `Default`/`Recommended` badges and the keyboard footer |
+| `xdnd-drop-confirm.png` | An external XDND source dropped two synthetic files into the active pane; Millscale negotiated `XdndActionCopy`, received the `text/uri-list`, and asks for explicit confirmation before copying |
 
 Capture method:
 

@@ -1060,7 +1060,7 @@ mod tests {
         let pwned = root.join("pwned");
         let target = root.join("x $(touch pwned) `touch pwned`.txt");
         fs::write(&target, b"x").unwrap();
-        launch(&a, &[target.clone()], "text/plain").expect("spawn fake application");
+        launch(&a, std::slice::from_ref(&target), "text/plain").expect("spawn fake application");
 
         let mut recorded = String::new();
         for _ in 0..200 {

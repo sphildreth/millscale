@@ -103,6 +103,20 @@ remembered per tab.
   literal argument or percent-encoded `file://` URI.
 - Launching, loading desktop entries and changing the default all happen on
   background threads; the interface stays responsive on slow home directories.
+
+## Drag and drop
+
+- Drag selected files out of a Millscale pane onto another application. Millscale
+  offers `text/uri-list` with percent-encoded `file://` URIs and negotiates
+  `XdndActionCopy`, so the other application receives names and paths, never file
+  contents, and Millscale never deletes the originals.
+- Drop files from another application onto a pane. The file manager negotiates
+  the drop, requests the source's `text/uri-list`, and shows a confirmation with
+  the item count and destination before copying. External *move* requests are
+  treated as copies: dropping into Millscale never removes the source files.
+- Internal drags between panes continue to copy or move (Shift) as before.
+- Dragging multiple files sends one URI per file; spaces, percent signs and
+  non-ASCII names are encoded reversibly.
 - There is no playback, audio decode, timeline scrubber or transcoding.
 
 ## Tabs and panes

@@ -1,0 +1,47 @@
+# Objective evidence
+
+Machine-readable logs retained from verification runs. Paths under `/tmp` are
+disposable synthetic fixtures created by the test itself; no personal data is
+included.
+
+| File | What it proves |
+|---|---|
+| `xdnd-source-uris.txt` | `text/uri-list` received by an independent XDND target after Millscale dragged a selection out. Shows percent-encoded space and non-ASCII names and correct `file://` URIs. |
+| `xdnd-source-client.log` | The independent client's protocol trace: `XdndEnter` observed, `offers_uri_list=true`, and clean completion. |
+| `xdnd-target-script.jsonl` | Scripted UI run where an independent XDND source dropped two files into Millscale: `assert-overlay confirm` passed, `Enter` confirmed, both destination files exist afterwards. |
+
+## Reproducing the XDND checks
+
+Build the independent client (development only; not part of the shipped
+application):
+
+```bash
+cargo build --example xdnd-test-client
+```
+
+Source (Millscale → other application):
+
+```bash
+d=$(mktemp -d); mkdir -p "$d/pics"
+printf a > "$d/pics/photo one.png"; printf b > "$d/pics/üñï.txt"
+./target/debug/examples/xdnd-test-client --target --record "$d/record.txt" \
+  --duration 20 &          # prints WINDOW 0x...
+pending=$!
+sleep 1
+smoke=$(mktemp -d); mkdir -p "$smoke/.local/share" "$smoke/.config"
+HOME=$smoke XDG_DATA_HOME=$smoke/.local/share XDG_CONFIG_HOME=$smoke/.config \
+  MILLSCALE_NO_CONFIG=1 MILLSCALE_NO_SESSION_RESTORE=1 \
+  ./target/debug/millscale --left "$d/pics" --right "$d/pics" \
+  --cache-dir "$smoke/cache" --no-session --select-all \
+  --xdnd-drag 0x... --exit-after 8
+wait $pending
+cat "$d/record.txt"
+```
+
+Target (other application → Millscale): start Millscale with a script that waits
+for the confirmation, accepts it, and asserts the copied files; then run the
+client's source mode with a URI list and Millscale's window id.
+
+The `--script`/`--script-log` UI harness drives the same `key`, `click` and
+command handlers as real X11 input and writes one JSON line per step with an
+`ok` field. It is a development harness and is not used in normal browsing.

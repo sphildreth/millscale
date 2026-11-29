@@ -1,0 +1,8 @@
+{"t_ms":105,"step":"Wait(10000)","ok":true,"detail":"waiting"}
+{"t_ms":10116,"step":"AssertOverlay(\"confirm\")","ok":true,"detail":"overlay=confirm expected=confirm"}
+{"t_ms":10116,"step":"Key { sym: 65293, shift: false, ctrl: false, alt: false }","ok":true,"detail":""}
+{"t_ms":10116,"step":"Wait(3000)","ok":true,"detail":"waiting"}
+{"t_ms":13120,"step":"AssertExists(\"/tmp/tmp.j2F5qvbp9l/dest/a.txt\")","ok":true,"detail":"exists=/tmp/tmp.j2F5qvbp9l/dest/a.txt"}
+{"t_ms":13120,"step":"AssertExists(\"/tmp/tmp.j2F5qvbp9l/dest/photo one.png\")","ok":true,"detail":"exists=/tmp/tmp.j2F5qvbp9l/dest/photo one.png"}
+{"t_ms":13120,"step":"Note(\"target-side-drop-verified\")","ok":true,"detail":"target-side-drop-verified"}
+{"t_ms":13120,"step":"Quit","ok":true,"detail":"quit"}

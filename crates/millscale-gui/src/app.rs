@@ -5,6 +5,7 @@
 //! thread never enumerates, stats, decodes or reads a previewed file.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::io::Write as _;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -78,6 +79,33 @@ pub struct Args {
     pub workspace_rename: Option<(String, String)>,
     pub workspace_delete: Option<String>,
     pub open_trash_once: bool,
+    /// Scripted input sequence for UI event-path verification (test harness).
+    pub script: Vec<ScriptStep>,
+    pub script_log: Option<PathBuf>,
+    /// Start an XDND drag of the selection to this X11 window (test harness).
+    pub xdnd_drag: Option<u32>,
+}
+
+/// One step of the deterministic UI harness. It drives the same `key`, `click`
+/// and command entry points as real X11 input; only the event source differs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ScriptStep {
+    Wait(u64),
+    Key {
+        sym: u32,
+        shift: bool,
+        ctrl: bool,
+        alt: bool,
+    },
+    Type(String),
+    Click(i32, i32),
+    AssertOverlay(String),
+    AssertMessage(String),
+    AssertOpenWithMin(usize),
+    AssertDefault(String),
+    AssertExists(PathBuf),
+    Note(String),
+    Quit,
 }
 
 impl Default for Args {
@@ -123,6 +151,9 @@ impl Default for Args {
             workspace_rename: None,
             workspace_delete: None,
             open_trash_once: false,
+            script: Vec::new(),
+            script_log: None,
+            xdnd_drag: None,
         }
     }
 }
@@ -220,6 +251,30 @@ pub fn parse_args() -> Args {
             }
             "--workspace-delete" => a.workspace_delete = val(),
             "--open-trash" => a.open_trash_once = true,
+            "--script" => {
+                if let Some(path) = val() {
+                    match std::fs::read_to_string(&path) {
+                        Ok(text) => match parse_script(&text) {
+                            Ok(steps) => a.script = steps,
+                            Err(e) => {
+                                eprintln!("millscale: {path}: {e}");
+                                std::process::exit(2);
+                            }
+                        },
+                        Err(e) => {
+                            eprintln!("millscale: cannot read script {path}: {e}");
+                            std::process::exit(2);
+                        }
+                    }
+                }
+            }
+            "--script-log" => a.script_log = val().map(PathBuf::from),
+            "--xdnd-drag" => {
+                a.xdnd_drag = val().and_then(|v| {
+                    let v = v.trim();
+                    u32::from_str_radix(v.trim_start_matches("0x"), 16).ok()
+                })
+            }
             "--endurance-dirs" => {
                 a.endurance_dirs = val()
                     .map(|v| {
@@ -239,6 +294,149 @@ pub fn parse_args() -> Args {
         }
     }
     a
+}
+
+/// Keysym and modifiers for a scripted key name. Supports `ctrl+`, `shift+`
+/// and `alt+` prefixes, named keys and single printable characters.
+fn script_key(name: &str) -> Option<ScriptStep> {
+    let mut rest = name.trim();
+    let (mut shift, mut ctrl, mut alt) = (false, false, false);
+    loop {
+        let lower = rest.to_ascii_lowercase();
+        if lower.starts_with("ctrl+") {
+            ctrl = true;
+            rest = &rest[5..];
+        } else if lower.starts_with("shift+") {
+            shift = true;
+            rest = &rest[6..];
+        } else if lower.starts_with("alt+") {
+            alt = true;
+            rest = &rest[4..];
+        } else {
+            break;
+        }
+    }
+    let lower = rest.to_ascii_lowercase();
+    let sym = match lower.as_str() {
+        "return" | "enter" => KEY_RETURN,
+        "escape" | "esc" => KEY_ESCAPE,
+        "tab" => KEY_TAB,
+        "space" => KEY_SPACE,
+        "up" => KEY_UP,
+        "down" => KEY_DOWN,
+        "left" => KEY_LEFT,
+        "right" => KEY_RIGHT,
+        "home" => KEY_HOME,
+        "end" => KEY_END,
+        "prior" | "pageup" => KEY_PRIOR,
+        "next" | "pagedown" => KEY_NEXT,
+        "delete" | "del" => KEY_DELETE,
+        "backspace" => KEY_BACKSPACE,
+        "plus" => {
+            shift = true;
+            '+' as u32
+        }
+        "minus" => '-' as u32,
+        f if f.starts_with('f') && f.len() <= 3 => {
+            let n: u32 = f[1..].parse().ok()?;
+            if !(1..=12).contains(&n) {
+                return None;
+            }
+            0xffbe + (n - 1)
+        }
+        _ => {
+            let mut chars = rest.chars();
+            let c = chars.next()?;
+            if chars.next().is_some() {
+                return None;
+            }
+            if c.is_ascii_uppercase() {
+                shift = true;
+            }
+            c.to_ascii_lowercase() as u32
+        }
+    };
+    Some(ScriptStep::Key {
+        sym,
+        shift,
+        ctrl,
+        alt,
+    })
+}
+
+/// Parse the deterministic UI script format. One step per line; `#` comments.
+fn parse_script(text: &str) -> Result<Vec<ScriptStep>, String> {
+    let mut out = Vec::new();
+    for (n, raw) in text.lines().enumerate() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let (cmd, rest) = match line.split_once(char::is_whitespace) {
+            Some((a, b)) => (a, b.trim()),
+            None => (line, ""),
+        };
+        let at = n + 1;
+        let step = match cmd {
+            "wait" => ScriptStep::Wait(
+                rest.parse()
+                    .map_err(|_| format!("line {at}: wait needs milliseconds"))?,
+            ),
+            "key" => script_key(rest).ok_or_else(|| format!("line {at}: unknown key '{rest}'"))?,
+            "type" => ScriptStep::Type(rest.to_string()),
+            "click" => {
+                let mut it = rest.split_whitespace();
+                let x = it
+                    .next()
+                    .and_then(|v| v.parse().ok())
+                    .ok_or_else(|| format!("line {at}: click needs X Y"))?;
+                let y = it
+                    .next()
+                    .and_then(|v| v.parse().ok())
+                    .ok_or_else(|| format!("line {at}: click needs X Y"))?;
+                if it.next().is_some() {
+                    return Err(format!("line {at}: click takes exactly X Y"));
+                }
+                ScriptStep::Click(x, y)
+            }
+            "assert-overlay" => ScriptStep::AssertOverlay(rest.to_string()),
+            "assert-msg" => ScriptStep::AssertMessage(rest.to_string()),
+            "assert-open-with-min" => ScriptStep::AssertOpenWithMin(
+                rest.parse()
+                    .map_err(|_| format!("line {at}: expected a count"))?,
+            ),
+            "assert-default" => ScriptStep::AssertDefault(rest.to_string()),
+            "assert-exists" => ScriptStep::AssertExists(PathBuf::from(rest)),
+            "note" => ScriptStep::Note(rest.to_string()),
+            "quit" => ScriptStep::Quit,
+            _ => return Err(format!("line {at}: unknown command '{cmd}'")),
+        };
+        out.push(step);
+    }
+    if out.is_empty() {
+        return Err("script is empty".into());
+    }
+    Ok(out)
+}
+
+fn overlay_name(o: Overlay) -> &'static str {
+    match o {
+        Overlay::None => "none",
+        Overlay::Palette => "palette",
+        Overlay::Settings => "settings",
+        Overlay::Quick => "quick",
+        Overlay::Props => "props",
+        Overlay::Menu => "menu",
+        Overlay::Help => "help",
+        Overlay::Diagnostics => "diagnostics",
+        Overlay::Confirm => "confirm",
+        Overlay::Conflict => "conflict",
+        Overlay::Operation => "operation",
+        Overlay::Trash => "trash",
+        Overlay::ArchiveList => "archive-list",
+        Overlay::ActionPick => "action-pick",
+        Overlay::OpenWith => "open-with",
+    }
 }
 
 fn print_help() {
@@ -655,6 +853,27 @@ pub enum Drag {
     },
 }
 
+/// One in-flight XDND drag from Millscale to another application.
+pub struct ExternalDrag {
+    pub target: u32,
+    pub paths: Vec<PathBuf>,
+    pub action: u32,
+    pub accepted: bool,
+    pub last: (i16, i16),
+    pub dropped: bool,
+    pub deadline: Option<Instant>,
+}
+
+/// One in-flight XDND drop from an external application into Millscale.
+pub struct XdndIncoming {
+    pub source: u32,
+    pub action: u32,
+    pub offers_uris: bool,
+    pub dest: Option<PathBuf>,
+    pub dropped: bool,
+    pub timestamp: u32,
+}
+
 #[derive(Clone)]
 pub struct SidebarItem {
     pub label: String,
@@ -756,6 +975,8 @@ pub struct App {
     pressed_keys: HashSet<u8>,
     pub mouse: (i32, i32),
     pub drag: Option<Drag>,
+    pub xdnd_out: Option<ExternalDrag>,
+    pub xdnd_in: Option<XdndIncoming>,
     pub msg: Option<(String, Instant, bool)>,
     pub last_click: Option<(Instant, i32, i32, PaneId, usize)>,
 
@@ -804,6 +1025,12 @@ pub struct App {
     endurance_scroll_tick: Instant,
     endurance_scroll_up: bool,
     pub args: Args,
+    script_index: usize,
+    script_wait_until: Instant,
+    script_start: Instant,
+    script_log_file: Option<std::fs::File>,
+    script_failed: bool,
+    script_done: bool,
     pending_overlay: Option<String>,
     copied_once: bool,
     scripted_done: bool,
@@ -963,6 +1190,8 @@ impl App {
             pressed_keys: HashSet::new(),
             mouse: (0, 0),
             drag: None,
+            xdnd_out: None,
+            xdnd_in: None,
             msg: None,
             last_click: None,
             dirty: Vec::new(),
@@ -1012,6 +1241,12 @@ impl App {
             endurance_scroll_tick: Instant::now(),
             endurance_scroll_up: false,
             args,
+            script_index: 0,
+            script_wait_until: Instant::now(),
+            script_start: Instant::now(),
+            script_log_file: None,
+            script_failed: false,
+            script_done: false,
             pending_overlay: None,
             copied_once: false,
             scripted_done: false,
@@ -1077,6 +1312,17 @@ impl App {
             }
             app.invalidate_all();
             app.pending_overlay = None;
+        }
+        if let Some(path) = app.args.script_log.clone() {
+            match std::fs::OpenOptions::new()
+                .create(true)
+                .write(true)
+                .truncate(true)
+                .open(&path)
+            {
+                Ok(f) => app.script_log_file = Some(f),
+                Err(e) => eprintln!("millscale: cannot open script log {}: {e}", path.display()),
+            }
         }
         Ok(app)
     }
@@ -4582,9 +4828,14 @@ impl App {
                     && c.data.as_data32()[0] == self.x.atoms.wm_delete
                 {
                     self.running = false;
+                } else {
+                    self.handle_xdnd_message(&c);
                 }
             }
             Event::SelectionNotify(ev) => {
+                if ev.selection == self.x.xdnd.selection && self.xdnd_selection_notify(&ev) {
+                    return;
+                }
                 if !self.foreign_paste_pending {
                     return;
                 }
@@ -4618,6 +4869,31 @@ impl App {
                 );
             }
             Event::SelectionRequest(ev) => {
+                if ev.selection == self.x.xdnd.selection {
+                    // Only our current drop target may read the URI list.
+                    // Other clients (desktop clipboard monitors) are answered
+                    // with a refusal but must not consume the drag.
+                    let target = self
+                        .xdnd_out
+                        .as_ref()
+                        .filter(|s| s.target == ev.requestor)
+                        .map(|s| (s.paths.clone(), s.action));
+                    match target {
+                        Some((paths, action)) => {
+                            let uris: Vec<String> = paths
+                                .iter()
+                                .filter(|p| p.is_absolute())
+                                .map(|p| crate::x11::path_to_uri(p))
+                                .collect();
+                            if self.x.respond_xdnd_selection(&ev, &uris, action) {
+                                self.xdnd_out = None;
+                            }
+                        }
+                        None => self.x.refuse_selection(&ev),
+                    }
+                    self.invalidate_all();
+                    return;
+                }
                 let text = self.clipboard.clone();
                 let files = self.clipboard_files.as_ref();
                 self.x.respond_selection(
@@ -4694,6 +4970,7 @@ impl App {
                     b.event_x as i32,
                     b.event_y as i32,
                     b.state.contains(KeyButMask::SHIFT),
+                    b.time,
                 );
             }
             Event::MotionNotify(m) => self.motion(m.event_x as i32, m.event_y as i32),
@@ -4716,6 +4993,15 @@ impl App {
             if !*moved && ((x - start.0).abs() > 6 || (y - start.1).abs() > 6) {
                 *moved = true;
                 self.invalidate_all();
+            }
+            let paths = match &self.drag {
+                Some(Drag::Rows {
+                    moved: true, paths, ..
+                }) => Some(paths.clone()),
+                _ => None,
+            };
+            if let Some(paths) = paths {
+                self.external_drag_step(&paths);
             }
             return;
         }
@@ -5370,6 +5656,9 @@ impl App {
             moved: false,
             paths,
         });
+        // Keep motion and the release coming after the pointer leaves the
+        // window; external XDND targets live outside it.
+        self.x.grab_drag();
     }
 
     fn bookmark_drop_index(&self, x: i32, y: i32) -> Option<usize> {
@@ -5408,7 +5697,445 @@ impl App {
         Some(index.min(self.cfg.bookmarks.len()))
     }
 
-    fn end_drag(&mut self, x: i32, y: i32, shift: bool) {
+    fn script_log(&mut self, step: &str, ok: bool, detail: &str) {
+        if let Some(f) = &mut self.script_log_file {
+            let esc = |s: &str| {
+                s.replace('\\', "\\\\")
+                    .replace('"', "\\\"")
+                    .replace('\n', " ")
+            };
+            let t = self.script_start.elapsed().as_millis();
+            let _ = writeln!(
+                f,
+                "{{\"t_ms\":{t},\"step\":\"{}\",\"ok\":{ok},\"detail\":\"{}\"}}",
+                esc(step),
+                esc(detail)
+            );
+            let _ = f.flush();
+        }
+    }
+
+    fn script_assert(&mut self, ok: bool, step: &str, detail: &str) {
+        self.script_log(step, ok, detail);
+        if !ok {
+            self.script_failed = true;
+        }
+    }
+
+    /// Drive the scripted UI sequence. Steps call the same handlers as X11
+    /// input, so an event-path test exercises production logic.
+    fn run_script(&mut self) {
+        if self.script_index >= self.args.script.len() || Instant::now() < self.script_wait_until {
+            return;
+        }
+        let mut budget = 32;
+        while budget > 0 && self.script_index < self.args.script.len() {
+            let step = self.args.script[self.script_index].clone();
+            self.script_index += 1;
+            let label = format!("{step:?}");
+            match step {
+                ScriptStep::Wait(ms) => {
+                    self.script_wait_until = Instant::now() + Duration::from_millis(ms);
+                    self.script_log(&label, true, "waiting");
+                    break;
+                }
+                ScriptStep::Key {
+                    sym,
+                    shift,
+                    ctrl,
+                    alt,
+                } => {
+                    self.key(sym, shift, ctrl, alt, false, false);
+                    self.script_log(&label, true, "");
+                }
+                ScriptStep::Type(text) => {
+                    for ch in text.chars() {
+                        if !ch.is_ascii() {
+                            continue;
+                        }
+                        let (sym, shift) = if ch.is_ascii_uppercase() {
+                            (ch.to_ascii_lowercase() as u32, true)
+                        } else {
+                            (ch as u32, false)
+                        };
+                        self.key(sym, shift, false, false, false, false);
+                    }
+                    self.script_log(&label, true, "typed");
+                }
+                ScriptStep::Click(x, y) => {
+                    self.click(x, y, false, false);
+                    self.script_log(&label, true, "");
+                }
+                ScriptStep::AssertOverlay(name) => {
+                    let actual = overlay_name(self.overlay);
+                    self.script_assert(
+                        actual == name,
+                        &label,
+                        &format!("overlay={actual} expected={name}"),
+                    );
+                }
+                ScriptStep::AssertMessage(needle) => {
+                    let actual = self.msg.as_ref().map(|m| m.0.clone()).unwrap_or_default();
+                    self.script_assert(
+                        actual.contains(&needle),
+                        &label,
+                        &format!("message={actual:?} needle={needle:?}"),
+                    );
+                }
+                ScriptStep::AssertOpenWithMin(n) => {
+                    let actual = self
+                        .open_with
+                        .as_ref()
+                        .map(|s| s.matches.len())
+                        .unwrap_or(0);
+                    self.script_assert(actual >= n, &label, &format!("matches={actual}"));
+                }
+                ScriptStep::AssertDefault(id) => {
+                    let actual = self
+                        .open_with
+                        .as_ref()
+                        .and_then(|s| s.default_id.clone())
+                        .unwrap_or_default();
+                    self.script_assert(actual == id, &label, &format!("default={actual}"));
+                }
+                ScriptStep::AssertExists(path) => {
+                    let ok = path.exists();
+                    self.script_assert(ok, &label, &format!("exists={}", path.display()));
+                }
+                ScriptStep::Note(text) => self.script_log(&label, true, &text),
+                ScriptStep::Quit => {
+                    self.script_log(&label, true, "quit");
+                    self.running = false;
+                    return;
+                }
+            }
+            budget -= 1;
+        }
+        if self.script_index >= self.args.script.len() && !self.script_done {
+            self.script_done = true;
+            self.script_log(
+                "script-end",
+                !self.script_failed,
+                if self.script_failed {
+                    "one or more assertions failed"
+                } else {
+                    "complete"
+                },
+            );
+            if self.script_failed {
+                eprintln!("millscale: scripted UI checks failed");
+            }
+            self.running = false;
+        }
+    }
+
+    /// XDND source harness: begin and immediately drop a drag of the selection
+    /// to a known window. Production drags discover the target from the pointer.
+    fn start_xdnd_to(&mut self, target: u32) {
+        let paths = self.selected_paths();
+        if paths.is_empty() {
+            self.set_msg("XDND harness: nothing selected", true);
+            return;
+        }
+        let types = [self.x.clipboard_atoms.uri_list, self.x.clipboard_atoms.utf8];
+        self.x.own_xdnd_selection();
+        self.x.xdnd_enter(target, &types);
+        self.x.xdnd_position(
+            target,
+            100,
+            100,
+            self.x.xdnd.action_copy,
+            x11rb::CURRENT_TIME,
+        );
+        self.xdnd_out = Some(ExternalDrag {
+            target,
+            paths,
+            action: self.x.xdnd.action_copy,
+            accepted: false,
+            last: (100, 100),
+            dropped: false,
+            deadline: None,
+        });
+        self.xdnd_end_drag(x11rb::CURRENT_TIME);
+        self.set_msg("XDND harness: drop sent", false);
+    }
+
+    /// Feed the pointer to the XDND source state machine. Only called after a
+    /// row drag passes the movement threshold, so a plain click never probes
+    /// other clients.
+    fn external_drag_step(&mut self, paths: &[PathBuf]) {
+        let Some((rx, ry)) = self.x.pointer_root() else {
+            return;
+        };
+        let target = self.x.find_xdnd_target();
+        let current = self.xdnd_out.as_ref().map(|d| d.target);
+        let offers = [self.x.clipboard_atoms.uri_list, self.x.clipboard_atoms.utf8];
+        match (current, target) {
+            (Some(old), Some(new)) if old == new => {
+                let moved = self
+                    .xdnd_out
+                    .as_ref()
+                    .map(|d| d.last != (rx, ry))
+                    .unwrap_or(false);
+                if moved {
+                    if let Some(d) = &mut self.xdnd_out {
+                        d.last = (rx, ry);
+                    }
+                    self.x
+                        .xdnd_position(new, rx, ry, self.x.xdnd.action_copy, x11rb::CURRENT_TIME);
+                }
+            }
+            (Some(old), Some(new)) => {
+                self.x.xdnd_leave(old);
+                self.x.own_xdnd_selection();
+                self.x.xdnd_enter(new, &offers);
+                self.x
+                    .xdnd_position(new, rx, ry, self.x.xdnd.action_copy, x11rb::CURRENT_TIME);
+                self.xdnd_out = Some(ExternalDrag {
+                    target: new,
+                    paths: paths.to_vec(),
+                    action: self.x.xdnd.action_copy,
+                    accepted: false,
+                    last: (rx, ry),
+                    dropped: false,
+                    deadline: None,
+                });
+                self.invalidate_all();
+            }
+            (Some(old), None) => {
+                self.x.xdnd_leave(old);
+                self.xdnd_out = None;
+                self.invalidate_all();
+            }
+            (None, Some(new)) => {
+                self.x.own_xdnd_selection();
+                self.x.xdnd_enter(new, &offers);
+                self.x
+                    .xdnd_position(new, rx, ry, self.x.xdnd.action_copy, x11rb::CURRENT_TIME);
+                self.xdnd_out = Some(ExternalDrag {
+                    target: new,
+                    paths: paths.to_vec(),
+                    action: self.x.xdnd.action_copy,
+                    accepted: false,
+                    last: (rx, ry),
+                    dropped: false,
+                    deadline: None,
+                });
+                self.invalidate_all();
+            }
+            (None, None) => {}
+        }
+    }
+
+    /// Send XdndDrop for the in-flight external drag. Returns false when there
+    /// is nothing to drop (so the caller can continue with the internal drop).
+    fn xdnd_end_drag(&mut self, time: u32) -> bool {
+        let Some(mut state) = self.xdnd_out.take() else {
+            return false;
+        };
+        if state.paths.is_empty() {
+            self.x.ungrab_drag();
+            return false;
+        }
+        // The target asks the XdndSelection owner for the URI list after Drop;
+        // claim it before the message is sent.
+        self.x.own_xdnd_selection();
+        self.x.xdnd_drop(state.target, time);
+        state.dropped = true;
+        state.deadline = Some(Instant::now() + Duration::from_secs(3));
+        self.xdnd_out = Some(state);
+        self.drag = None;
+        self.x.ungrab_drag();
+        self.invalidate_all();
+        true
+    }
+
+    /// Expire a drop whose target never requested the selection.
+    fn xdnd_tick(&mut self) {
+        let expired = self
+            .xdnd_out
+            .as_ref()
+            .and_then(|d| d.deadline)
+            .map(|d| Instant::now() >= d)
+            .unwrap_or(false);
+        if expired {
+            self.xdnd_out = None;
+            self.set_msg("The drop target did not accept the file list", true);
+            self.invalidate_all();
+        }
+    }
+
+    fn pane_drop_dir_at(&self, lx: i32, ly: i32) -> Option<PathBuf> {
+        let (rects, _) = self.pane_rects();
+        for (id, r) in rects {
+            if !r.contains(lx, ly) {
+                continue;
+            }
+            let lr = self.list_rect(id);
+            if lr.contains(lx, ly) {
+                return self.pane(id).map(|p| p.tab().cwd.clone());
+            }
+        }
+        None
+    }
+
+    /// Handle the XDND client-message handshake in both roles: drop target for
+    /// external drags and source for drags that started in this window.
+    fn handle_xdnd_message(&mut self, c: &x11rb::protocol::xproto::ClientMessageEvent) {
+        let d = c.data.as_data32();
+        if c.type_ == self.x.xdnd.enter {
+            let source = d[0];
+            let more = d[1] & 1 != 0;
+            let offers = self
+                .x
+                .xdnd_offers_uri_list(source, more, [d[2], d[3], d[4]]);
+            self.xdnd_in = Some(XdndIncoming {
+                source,
+                action: self.x.xdnd.action_copy,
+                offers_uris: offers,
+                dest: None,
+                dropped: false,
+                timestamp: 0,
+            });
+            self.invalidate_all();
+            return;
+        }
+        if c.type_ == self.x.xdnd.position {
+            let source = d[0];
+            if self.xdnd_in.as_ref().map(|i| i.source) != Some(source) {
+                return;
+            }
+            let rx = (d[2] >> 16) as u16 as i16;
+            let ry = (d[2] & 0xffff) as u16 as i16;
+            let dest = self
+                .x
+                .root_to_local(rx, ry)
+                .and_then(|(lx, ly)| self.pane_drop_dir_at(lx, ly));
+            let offers = self
+                .xdnd_in
+                .as_ref()
+                .map(|i| i.offers_uris)
+                .unwrap_or(false);
+            let accepted = offers && dest.is_some();
+            if let Some(i) = &mut self.xdnd_in {
+                i.dest = dest;
+                i.action = d[4];
+            }
+            // Millscale always negotiates Copy: an external Move must not
+            // delete the source behind the user's back.
+            self.x
+                .xdnd_status(source, accepted, self.x.xdnd.action_copy);
+            self.invalidate_all();
+            return;
+        }
+        if c.type_ == self.x.xdnd.drop {
+            let source = d[0];
+            let time = d[2];
+            let Some(incoming) = &self.xdnd_in else {
+                self.x.xdnd_finished(source, false, self.x.xdnd.action_copy);
+                return;
+            };
+            if incoming.source != source {
+                self.x.xdnd_finished(source, false, self.x.xdnd.action_copy);
+                return;
+            }
+            let accepted = incoming.offers_uris && incoming.dest.is_some();
+            let dest = incoming.dest.clone();
+            let source_action = incoming.action;
+            if accepted {
+                if let Some(i) = &mut self.xdnd_in {
+                    i.dropped = true;
+                    i.timestamp = time;
+                }
+                self.x.request_xdnd_uris(time);
+                if let Some(dest) = dest {
+                    let note = if source_action == self.x.xdnd.action_move {
+                        " (source requested move; copying instead)"
+                    } else {
+                        ""
+                    };
+                    self.set_msg(
+                        &format!("Receiving dropped files into {}…{note}", dest.display()),
+                        false,
+                    );
+                }
+            } else {
+                self.x.xdnd_finished(source, false, self.x.xdnd.action_copy);
+                self.xdnd_in = None;
+            }
+            self.invalidate_all();
+            return;
+        }
+        if c.type_ == self.x.xdnd.leave {
+            self.xdnd_in = None;
+            self.invalidate_all();
+            return;
+        }
+        if c.type_ == self.x.xdnd.finished {
+            self.xdnd_out = None;
+            self.invalidate_all();
+            return;
+        }
+        if c.type_ == self.x.xdnd.status
+            && let Some(state) = &mut self.xdnd_out
+        {
+            state.accepted = d[1] & 1 != 0;
+        }
+    }
+
+    /// A dropped URI list arrived. Parse it, finish the protocol, then route a
+    /// non-destructive copy through the normal confirmation/conflict path.
+    fn xdnd_selection_notify(
+        &mut self,
+        ev: &x11rb::protocol::xproto::SelectionNotifyEvent,
+    ) -> bool {
+        let Some(incoming) = self.xdnd_in.take() else {
+            return false;
+        };
+        if !incoming.dropped {
+            self.xdnd_in = Some(incoming);
+            return false;
+        }
+        let failed = |app: &mut Self, source: u32| {
+            app.x.xdnd_finished(source, false, app.x.xdnd.action_copy);
+        };
+        if ev.property == x11rb::NONE {
+            failed(self, incoming.source);
+            self.set_msg("The drag source did not provide a file list", true);
+            return true;
+        }
+        let text = self.x.read_xdnd_property().unwrap_or_default();
+        let paths: Vec<PathBuf> = text
+            .lines()
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+            .filter_map(crate::x11::uri_to_path)
+            .collect();
+        let Some(dest) = incoming.dest.clone() else {
+            failed(self, incoming.source);
+            return true;
+        };
+        if paths.is_empty() {
+            failed(self, incoming.source);
+            self.set_msg("The drag source sent no usable file paths", true);
+            return true;
+        }
+        self.x
+            .xdnd_finished(incoming.source, true, self.x.xdnd.action_copy);
+        let count = paths.len();
+        self.request_confirm(
+            crate::ops::Plan::copy(paths, dest.clone()),
+            "Drop files here",
+            &format!("Copy {count} dropped item(s) into {}.", dest.display()),
+            "Copy",
+        );
+        true
+    }
+
+    fn end_drag(&mut self, x: i32, y: i32, shift: bool, time: u32) {
+        if self.xdnd_out.is_some() && self.xdnd_end_drag(time) {
+            return;
+        }
+        self.x.ungrab_drag();
         let Some(drag) = self.drag.take() else {
             return;
         };
@@ -8610,6 +9337,9 @@ impl App {
         if self.open_with.is_some() {
             self.poll_open_with();
         }
+        if self.xdnd_out.is_some() {
+            self.xdnd_tick();
+        }
         if self.window_dirty && self.window_last_save.elapsed() >= Duration::from_secs(1) {
             self.save_window_record();
         }
@@ -8685,6 +9415,9 @@ impl App {
             if let Some(i) = self.args.bookmark_open_tab {
                 self.bookmark_sel = Some(i);
                 self.bookmark_open_new_tab();
+            }
+            if let Some(target) = self.args.xdnd_drag {
+                self.start_xdnd_to(target);
             }
             if let Some(name) = self.args.workspace_save.clone() {
                 self.start_edit_with_text(EditTarget::WorkspaceSave, name);
@@ -8776,6 +9509,7 @@ impl App {
     }
 
     pub fn autopilot(&mut self) {
+        self.run_script();
         if let Some(t0) = self.scroll_start {
             if let Some(d) = self.args.scroll_bench
                 && t0.elapsed().as_secs_f64() >= d

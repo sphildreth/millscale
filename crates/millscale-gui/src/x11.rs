@@ -30,7 +30,24 @@ pub struct WmAtoms {
     pub fullscreen: Atom,
 }
 
+/// XDND (version 5) atoms. The protocol is a client-message handshake on top of
+/// the X selection mechanism; no external library is involved.
 #[derive(Clone, Copy, Debug)]
+pub struct XdndAtoms {
+    pub aware: Atom,
+    pub enter: Atom,
+    pub position: Atom,
+    pub status: Atom,
+    pub leave: Atom,
+    pub drop: Atom,
+    pub finished: Atom,
+    pub selection: Atom,
+    pub type_list: Atom,
+    pub action_copy: Atom,
+    pub action_move: Atom,
+    pub data_prop: Atom,
+}
+
 pub struct ClipboardAtoms {
     pub clipboard: Atom,
     pub targets: Atom,
@@ -79,6 +96,7 @@ pub struct X11 {
     pub h: u16,
     pub atoms: WmAtoms,
     pub clipboard_atoms: ClipboardAtoms,
+    pub xdnd: XdndAtoms,
     pub keys: KeyMap,
     /// Monitors reported by RandR at startup; empty when the extension is
     /// unavailable (the caller then uses a synthetic screen-sized monitor).
@@ -184,6 +202,23 @@ impl X11 {
         let paste_prop = atom("_MILLSCALE_PASTE")?;
         let gnome_copied = atom("x-special/gnome-copied-files")?;
         let kde_cut = atom("application/x-kde-cutselection")?;
+        let xdnd = XdndAtoms {
+            aware: atom("XdndAware")?,
+            enter: atom("XdndEnter")?,
+            position: atom("XdndPosition")?,
+            status: atom("XdndStatus")?,
+            leave: atom("XdndLeave")?,
+            drop: atom("XdndDrop")?,
+            finished: atom("XdndFinished")?,
+            selection: atom("XdndSelection")?,
+            type_list: atom("XdndTypeList")?,
+            action_copy: atom("XdndActionCopy")?,
+            action_move: atom("XdndActionMove")?,
+            data_prop: atom("_MILLSCALE_XDND_DATA")?,
+        };
+
+        // Announce XDND version 5 so external drag sources can drop files here.
+        conn.change_property32(PropMode::REPLACE, win, xdnd.aware, AtomEnum::ATOM, &[5u32])?;
 
         conn.change_property8(PropMode::REPLACE, win, net_wm_name, utf8, title.as_bytes())?;
         conn.change_property32(
@@ -287,6 +322,7 @@ impl X11 {
                 max_horz,
                 fullscreen,
             },
+            xdnd,
             clipboard_atoms: ClipboardAtoms {
                 clipboard,
                 targets: clipboard_targets,
@@ -536,6 +572,285 @@ impl X11 {
             .conn
             .send_event(false, ev.requestor, EventMask::NO_EVENT, notify);
         self.flush();
+    }
+
+    /// Grab the pointer for a row drag so motion and the release are still
+    /// delivered after the pointer leaves this window (required for XDND).
+    pub fn grab_drag(&self) {
+        let _ = self.conn.grab_pointer(
+            false,
+            self.win,
+            EventMask::BUTTON_RELEASE | EventMask::POINTER_MOTION,
+            GrabMode::ASYNC,
+            GrabMode::ASYNC,
+            x11rb::NONE,
+            x11rb::NONE,
+            x11rb::CURRENT_TIME,
+        );
+        self.flush();
+    }
+
+    pub fn ungrab_drag(&self) {
+        let _ = self.conn.ungrab_pointer(x11rb::CURRENT_TIME);
+        self.flush();
+    }
+
+    /// Does the entering source offer `text/uri-list`? `more` is the XdndEnter
+    /// "type list" flag: when set, the types live in a property on the source.
+    pub fn xdnd_offers_uri_list(&self, source: Window, more: bool, types: [u32; 3]) -> bool {
+        if more {
+            if let Some(v) = self.atom_property_on(source, self.xdnd.type_list) {
+                return v.contains(&self.clipboard_atoms.uri_list);
+            }
+            return false;
+        }
+        types.contains(&self.clipboard_atoms.uri_list)
+    }
+
+    /// Root pointer position, or `None` when the query fails. Used to decide
+    /// whether a drag has left this window and which client is under it.
+    pub fn pointer_root(&self) -> Option<(i16, i16)> {
+        let r = self.conn.query_pointer(self.root).ok()?.reply().ok()?;
+        Some((r.root_x, r.root_y))
+    }
+
+    fn atom_property_on(&self, w: Window, atom: Atom) -> Option<Vec<u32>> {
+        let reply = self
+            .conn
+            .get_property(false, w, atom, AtomEnum::ANY, 0, 8)
+            .ok()?
+            .reply()
+            .ok()?;
+        Some(reply.value32().map(|it| it.collect()).unwrap_or_default())
+    }
+
+    /// Find the XDND-aware client under the pointer, if any.
+    ///
+    /// The window manager may reparent clients, so the root's immediate child is
+    /// often a frame. Descend to the deepest window at the pointer, then walk up
+    /// to the nearest `XdndAware` ancestor. This window itself is never a target.
+    pub fn find_xdnd_target(&self) -> Option<Window> {
+        let root_query = self.conn.query_pointer(self.root).ok()?.reply().ok()?;
+        if root_query.child == 0 {
+            return None;
+        }
+        let mut w = root_query.child;
+        for _ in 0..32 {
+            let q = self.conn.query_pointer(w).ok()?.reply().ok()?;
+            if q.child == 0 {
+                break;
+            }
+            w = q.child;
+        }
+        for _ in 0..32 {
+            if w == 0 || w == self.root {
+                return None;
+            }
+            if w == self.win {
+                return None;
+            }
+            if self
+                .atom_property_on(w, self.xdnd.aware)
+                .map(|v| !v.is_empty())
+                .unwrap_or(false)
+            {
+                // A client may redirect drags to a proxy window.
+                if let Some(proxy) = self.atom_property_on(w, self.xdnd_proxy_atom())
+                    && let Some(&p) = proxy.first()
+                    && p != 0
+                {
+                    return Some(p);
+                }
+                return Some(w);
+            }
+            let tree = self.conn.query_tree(w).ok()?.reply().ok()?;
+            w = tree.parent;
+        }
+        None
+    }
+
+    fn xdnd_proxy_atom(&self) -> Atom {
+        // Interned lazily; the property is optional and usually absent.
+        self.conn
+            .intern_atom(false, b"XdndProxy")
+            .ok()
+            .and_then(|c| c.reply().ok())
+            .map(|r| r.atom)
+            .unwrap_or(x11rb::NONE)
+    }
+
+    pub fn send_client_message(&self, target: Window, message: Atom, data: [u32; 5]) {
+        let event = x11rb::protocol::xproto::ClientMessageEvent {
+            response_type: x11rb::protocol::xproto::CLIENT_MESSAGE_EVENT,
+            format: 32,
+            sequence: 0,
+            window: target,
+            type_: message,
+            data: data.into(),
+        };
+        let _ = self
+            .conn
+            .send_event(false, target, EventMask::NO_EVENT, event);
+        self.flush();
+    }
+
+    pub fn xdnd_enter(&self, target: Window, types: &[Atom]) {
+        let mut data = [self.win, 5u32 << 24, 0, 0, 0];
+        for (i, t) in types.iter().take(3).enumerate() {
+            data[2 + i] = *t;
+        }
+        self.send_client_message(target, self.xdnd.enter, data);
+    }
+
+    pub fn xdnd_position(&self, target: Window, root_x: i16, root_y: i16, action: Atom, time: u32) {
+        let pos = ((root_x as u32) << 16) | (root_y as u32 & 0xffff);
+        self.send_client_message(target, self.xdnd.position, [self.win, 0, pos, time, action]);
+    }
+
+    pub fn xdnd_leave(&self, target: Window) {
+        self.send_client_message(target, self.xdnd.leave, [self.win, 0, 0, 0, 0]);
+    }
+
+    pub fn xdnd_drop(&self, target: Window, time: u32) {
+        self.send_client_message(target, self.xdnd.drop, [self.win, 0, time, 0, 0]);
+    }
+
+    /// Target-side status. `accept` is the protocol accept bit; the negotiated
+    /// action is echoed so the source knows whether the drop is a copy.
+    pub fn xdnd_status(&self, source: Window, accept: bool, action: Atom) {
+        self.send_client_message(
+            source,
+            self.xdnd.status,
+            [self.win, u32::from(accept), 0, 0, action],
+        );
+    }
+
+    pub fn xdnd_finished(&self, source: Window, success: bool, action: Atom) {
+        self.send_client_message(
+            source,
+            self.xdnd.finished,
+            [self.win, u32::from(success), 0, 0, action],
+        );
+    }
+
+    /// Own `XdndSelection` so the drop target's conversion request reaches us.
+    pub fn own_xdnd_selection(&self) {
+        let _ = self
+            .conn
+            .set_selection_owner(self.win, self.xdnd.selection, x11rb::CURRENT_TIME);
+        self.flush();
+    }
+
+    /// Answer the drop target's `XdndSelection` request. Returns `true` when a
+    /// `text/uri-list` was served (the drop is complete); a `TARGETS` probe is
+    /// answered with the supported type list and returns `false`.
+    pub fn respond_xdnd_selection(
+        &self,
+        ev: &SelectionRequestEvent,
+        uris: &[String],
+        action: Atom,
+    ) -> bool {
+        let none: Atom = AtomEnum::NONE.into();
+        let property = if ev.property == none {
+            self.xdnd.data_prop
+        } else {
+            ev.property
+        };
+        let served_uris = ev.target != self.clipboard_atoms.targets;
+        let ok = if served_uris {
+            let body = format!("{}\r\n", uris.join("\r\n"));
+            self.conn
+                .change_property8(
+                    PropMode::REPLACE,
+                    ev.requestor,
+                    property,
+                    self.clipboard_atoms.uri_list,
+                    body.as_bytes(),
+                )
+                .is_ok()
+        } else {
+            let atoms = [self.clipboard_atoms.uri_list, self.clipboard_atoms.utf8];
+            self.conn
+                .change_property32(
+                    PropMode::REPLACE,
+                    ev.requestor,
+                    property,
+                    AtomEnum::ATOM,
+                    &atoms,
+                )
+                .is_ok()
+        };
+        self.send_selection_notify(ev, property, ok);
+        if ok && served_uris {
+            self.xdnd_finished(ev.requestor, true, action);
+        }
+        self.flush();
+        ok && served_uris
+    }
+
+    /// Politely refuse an `XdndSelection` request from a client that is not our
+    /// drop target (some desktops poll TARGETS when ownership changes).
+    pub fn refuse_selection(&self, ev: &SelectionRequestEvent) {
+        self.send_selection_notify(ev, x11rb::NONE, false);
+        self.flush();
+    }
+
+    fn send_selection_notify(&self, ev: &SelectionRequestEvent, property: Atom, ok: bool) {
+        use x11rb::protocol::xproto::SelectionNotifyEvent;
+        let none: Atom = AtomEnum::NONE.into();
+        let notify = SelectionNotifyEvent {
+            response_type: x11rb::protocol::xproto::SELECTION_NOTIFY_EVENT,
+            sequence: 0,
+            time: ev.time,
+            requestor: ev.requestor,
+            selection: ev.selection,
+            target: ev.target,
+            property: if ok { property } else { none },
+        };
+        let _ = self
+            .conn
+            .send_event(false, ev.requestor, EventMask::NO_EVENT, notify);
+    }
+
+    /// Request the dropped URI list from the drag source. The result arrives as
+    /// a `SelectionNotify` for `_MILLSCALE_XDND_DATA`.
+    pub fn request_xdnd_uris(&self, time: u32) {
+        let _ = self.conn.convert_selection(
+            self.win,
+            self.xdnd.selection,
+            self.clipboard_atoms.uri_list,
+            self.xdnd.data_prop,
+            time,
+        );
+        self.flush();
+    }
+
+    pub fn read_xdnd_property(&self) -> Option<String> {
+        let reply = self
+            .conn
+            .get_property(
+                false,
+                self.win,
+                self.xdnd.data_prop,
+                AtomEnum::ANY,
+                0,
+                1 << 20,
+            )
+            .ok()?
+            .reply()
+            .ok()?;
+        Some(String::from_utf8_lossy(&reply.value).to_string())
+    }
+
+    /// Translate a root coordinate into this window's coordinate space.
+    pub fn root_to_local(&self, root_x: i16, root_y: i16) -> Option<(i32, i32)> {
+        let tr = self
+            .conn
+            .translate_coordinates(self.root, self.win, root_x, root_y)
+            .ok()?
+            .reply()
+            .ok()?;
+        Some((tr.dst_x as i32, tr.dst_y as i32))
     }
 
     pub fn set_title(&self, title: &str) {
