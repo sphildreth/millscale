@@ -1,6 +1,6 @@
 # ADR 0009 — Trash per freedesktop.org, deletion policy separate from the engine
 
-- Status: accepted for core implementation (Session 07); restore-to and delete-key configuration remain
+- Status: accepted for core implementation (Session 07); restore-to and delete-key configuration remain. §8's injectable mount table was not implemented by the initial engine; it was implemented on 2026-11-29 as remediation for the mounted-Trash sweep incident recorded under [design/security](../security/INCIDENT-2026-11-29-mounted-trash-empty.md) (commit follows this ADR in history).
 - Date: 2026-11-28
 - Related: ADR 0004 (safety), MS-201, MS-206, MS-207, R22, R23
 - Supersedes: none

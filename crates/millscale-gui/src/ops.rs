@@ -977,7 +977,7 @@ fn extract(
     };
     let temp = temp_path(&target);
     fs::create_dir(&temp)?;
-    let result = (|| -> Result<u64, OpError> {
+    let result = (|| -> Result<(u64, usize), OpError> {
         let ext = archive
             .file_name()
             .map(|s| s.to_string_lossy().to_ascii_lowercase())
@@ -1003,8 +1003,8 @@ fn extract(
             )))
         }
     })();
-    let bytes = match result {
-        Ok(n) => n,
+    let (bytes, skipped) = match result {
+        Ok((n, skipped)) => (n, skipped),
         Err(e) => {
             let _ = fs::remove_dir_all(&temp);
             return Err(e);
@@ -1017,7 +1017,7 @@ fn extract(
     });
     Ok(Summary {
         completed: 1,
-        skipped: 0,
+        skipped,
         bytes,
     })
 }
@@ -1027,11 +1027,12 @@ fn extract_zip(
     dest: &Path,
     cancel: &AtomicBool,
     tx: &Sender<Msg>,
-) -> Result<u64, OpError> {
+) -> Result<(u64, usize), OpError> {
     let file = File::open(archive)?;
     let mut z = ZipArchive::new(file).map_err(|e| OpError::Failed(e.to_string()))?;
     let entries = z.len();
     let mut total = 0u64;
+    let mut skipped = 0usize;
     for i in 0..entries {
         check_cancel(cancel)?;
         let mut entry = z.by_index(i).map_err(|e| OpError::Failed(e.to_string()))?;
@@ -1044,6 +1045,17 @@ fn extract_zip(
         let out = dest.join(&rel);
         if entry.is_dir() {
             fs::create_dir_all(&out)?;
+            continue;
+        }
+        if entry.is_symlink() {
+            // Links stored in archives are not reproduced; the entry is
+            // skipped and reported, never written as a link or followed.
+            skipped += 1;
+            let _ = tx.send(Msg::Progress {
+                done: i as u32,
+                total: entries as u32,
+                current: format!("skipped symlink {}", rel.display()),
+            });
             continue;
         }
         if entry.size() > ARCHIVE_MAX_ENTRY || total + entry.size() > ARCHIVE_MAX_TOTAL {
@@ -1067,7 +1079,7 @@ fn extract_zip(
             return Err(OpError::Failed("archive exceeds extraction limits".into()));
         }
     }
-    Ok(total)
+    Ok((total, skipped))
 }
 
 fn extract_tar<R: Read>(
@@ -1075,9 +1087,10 @@ fn extract_tar<R: Read>(
     dest: &Path,
     cancel: &AtomicBool,
     tx: &Sender<Msg>,
-) -> Result<u64, OpError> {
+) -> Result<(u64, usize), OpError> {
     let mut archive = tar::Archive::new(reader);
     let mut total = 0u64;
+    let mut skipped = 0usize;
     let mut count = 0u64;
     for entry in archive
         .entries()
@@ -1100,7 +1113,24 @@ fn extract_tar<R: Read>(
             continue;
         }
         if !kind.is_file() {
-            // Symlinks, hardlinks, devices and FIFOs are refused by default.
+            // Symlinks, hardlinks, devices and FIFOs are refused by default;
+            // the entry is counted as skipped rather than silently dropped.
+            skipped += 1;
+            let _ = tx.send(Msg::Progress {
+                done: count as u32,
+                total: 0,
+                current: format!(
+                    "skipped {} entry {}",
+                    if kind.is_symlink() {
+                        "symlink"
+                    } else if kind.is_hard_link() {
+                        "hardlink"
+                    } else {
+                        "non-file"
+                    },
+                    rel.display()
+                ),
+            });
             continue;
         }
         let size = entry.header().size().unwrap_or(0);
@@ -1118,7 +1148,7 @@ fn extract_tar<R: Read>(
             current: rel.display().to_string(),
         });
     }
-    Ok(total)
+    Ok((total, skipped))
 }
 
 fn trash(
@@ -1193,10 +1223,24 @@ fn trash_roots() -> Vec<PathBuf> {
     if let Ok(home) = trash_root() {
         roots.push(home);
     }
+    // Without a real uid the mount branch is refused instead of probing
+    // root-owned `.Trash-0`/`.Trash/0` directories (operations audit F-A2).
+    let Some(uid) = current_uid() else {
+        return roots;
+    };
     let Ok(mounts) = fs::read_to_string("/proc/self/mounts") else {
         return roots;
     };
-    let uid = current_uid().unwrap_or_else(|| "0".into());
+    roots.extend(mount_trash_roots(&mounts, &uid));
+    roots
+}
+
+/// Discover per-mount Trash roots from a mounts table. Pure function:
+/// tests run against synthetic tables so no test can ever sweep the live
+/// host's mounts or the maintainer's Trash (ADR-0009 §8, incident
+/// 2026-11-29). Used only by the read-only Trash listing.
+fn mount_trash_roots(mounts: &str, uid: &str) -> Vec<PathBuf> {
+    let mut roots = Vec::new();
     let mut seen = std::collections::HashSet::new();
     for line in mounts.lines() {
         let mut it = line.split_whitespace();
@@ -1217,7 +1261,7 @@ fn trash_roots() -> Vec<PathBuf> {
         }
         for candidate in [
             top.join(format!(".Trash-{uid}")),
-            top.join(".Trash").join(&uid),
+            top.join(".Trash").join(uid),
         ] {
             if candidate.join("files").is_dir() && candidate.join("info").is_dir() {
                 roots.push(candidate);
@@ -1271,7 +1315,9 @@ fn trash_root_for(source: &Path) -> Result<PathBuf, OpError> {
     let top = best
         .map(|(_, p)| p)
         .ok_or_else(|| OpError::Failed("no mount point for source".into()))?;
-    let uid = current_uid().unwrap_or_else(|| "0".into());
+    let uid = current_uid().ok_or_else(|| {
+        OpError::Failed("cannot determine uid; refusing to use a mounted trash".into())
+    })?;
     let root = top.join(format!(".Trash-{uid}"));
     fs::create_dir_all(root.join("files"))?;
     fs::create_dir_all(root.join("info"))?;
@@ -1384,8 +1430,7 @@ pub fn start_trash_list(tx: Sender<Msg>) -> Handle {
                         let Some(original) = read_trash_original(&info_path) else {
                             continue;
                         };
-                        let date = fs::read_to_string(&info_path)
-                            .ok()
+                        let date = read_info_limited(&info_path)
                             .and_then(|t| {
                                 t.lines()
                                     .find(|l| l.starts_with("DeletionDate="))
@@ -1650,8 +1695,70 @@ pub fn start_trash_restore_to(
 }
 
 /// Permanently empty the home trash. Only the application-owned `files` and
-/// `info` children of the home trash root are removed; unrelated files under a
-/// foreign directory are never swept.
+/// `info` children of the home trash root are removed, with records paired to
+/// their items; a symlinked or non-directory child is refused.
+/// Empty the given Trash root. The caller decides the scope (Empty Trash is
+/// home-only); this function removes `files/` items with their `.trashinfo`
+/// records paired per item, then any remaining orphan records, and touches
+/// nothing else under the root (e.g. `directorysizes`). It refuses a symlinked
+/// or non-directory `files`/`info` child so a misconfigured symlink can never
+/// direct a recursive delete at an unrelated tree.
+fn empty_trash_contents(root: &Path, cancel: &AtomicBool) -> Result<usize, String> {
+    for child in ["files", "info"] {
+        match fs::symlink_metadata(root.join(child)) {
+            Ok(md) if md.is_dir() => {}
+            Ok(_) => {
+                return Err(format!(
+                    "home Trash {child} is not a directory; refusing to empty"
+                ));
+            }
+            Err(e) => {
+                return Err(format!(
+                    "home Trash {child} is unavailable ({e}); refusing to empty"
+                ));
+            }
+        }
+    }
+    let mut n = 0usize;
+    let files = fs::read_dir(root.join("files")).map_err(|e| e.to_string())?;
+    for entry in files {
+        let Ok(entry) = entry else {
+            continue;
+        };
+        if cancel.load(Ordering::Relaxed) {
+            return Err("cancelled".into());
+        }
+        let p = entry.path();
+        remove_path(&p).map_err(|e| match e {
+            OpError::Failed(s) => s,
+            OpError::Cancelled => "cancelled".into(),
+        })?;
+        // Remove the record only after the item is gone, paired by name, so an
+        // interruption can never orphan items (only records).
+        let record = root
+            .join("info")
+            .join(format!("{}.trashinfo", entry.file_name().to_string_lossy()));
+        let _ = fs::remove_file(&record);
+        n += 1;
+    }
+    // Second pass: records whose item is already gone (pre-existing orphans and
+    // anything interrupted before pairing completed).
+    let info = fs::read_dir(root.join("info")).map_err(|e| e.to_string())?;
+    for entry in info {
+        if cancel.load(Ordering::Relaxed) {
+            return Err("cancelled".into());
+        }
+        let Ok(entry) = entry else {
+            continue;
+        };
+        remove_path(&entry.path()).map_err(|e| match e {
+            OpError::Failed(s) => s,
+            OpError::Cancelled => "cancelled".into(),
+        })?;
+    }
+    Ok(n)
+}
+
 pub fn start_empty_trash(tx: Sender<Msg>) -> Handle {
     let cancel = Arc::new(AtomicBool::new(false));
     let c = cancel.clone();
@@ -1659,34 +1766,16 @@ pub fn start_empty_trash(tx: Sender<Msg>) -> Handle {
         .name("ms-trash-empty".into())
         .spawn(move || {
             let result = (|| -> Result<usize, String> {
-                let mut n = 0usize;
                 // Empty Trash is intentionally home-only. Mounted trash roots are
                 // browsable and can be emptied item-by-item; a single button must
-                // not silently sweep unrelated mounted filesystems.
+                // not silently sweep unrelated mounted filesystems (incident
+                // 2026-11-29: the pre-fix implementation swept every reachable
+                // mount and destroyed data on /mnt/incoming).
                 let root = trash_root().map_err(|e| match e {
                     OpError::Failed(s) => s,
                     OpError::Cancelled => "cancelled".into(),
                 })?;
-                for root in [root] {
-                    for child in ["files", "info"] {
-                        let dir = root.join(child);
-                        let Ok(rd) = fs::read_dir(&dir) else {
-                            continue;
-                        };
-                        for entry in rd.flatten() {
-                            if c.load(Ordering::Relaxed) {
-                                return Err("cancelled".into());
-                            }
-                            let p = entry.path();
-                            remove_path(&p).map_err(|e| match e {
-                                OpError::Failed(s) => s,
-                                OpError::Cancelled => "cancelled".into(),
-                            })?;
-                            n += 1;
-                        }
-                    }
-                }
-                Ok(n)
+                empty_trash_contents(&root, &c)
             })();
             match result {
                 Ok(n) => {
@@ -1835,12 +1924,28 @@ fn copy_path_fallback(from: &Path, to: &Path) -> Result<(), String> {
 }
 
 fn read_trash_original(info: &Path) -> Option<PathBuf> {
-    let text = fs::read_to_string(info).ok()?;
+    let text = read_info_limited(info)?;
     let line = text
         .lines()
         .find(|l| l.starts_with("Path="))
         .map(|l| &l[5..])?;
     percent_decode_path(line)
+}
+
+/// Read at most the first 4 KiB of a `.trashinfo` record. Records are tiny by
+/// specification; a larger (or hostile) file on a reachable mounted root is
+/// truncated rather than read unbounded (operations audit F-A7).
+fn read_info_limited(info: &Path) -> Option<String> {
+    let mut file = File::open(info).ok()?;
+    let mut buf = vec![0u8; 4096];
+    let mut end = 0usize;
+    while end < buf.len()
+        && let Ok(n) = file.read(&mut buf[end..])
+        && n > 0
+    {
+        end += n;
+    }
+    String::from_utf8(buf[..end].to_vec()).ok()
 }
 
 fn percent_decode_path(s: &str) -> Option<PathBuf> {
@@ -2119,6 +2224,150 @@ mod tests {
         }
         assert_eq!(result, Some(false));
         assert!(src2.join("sub/new.txt").exists());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn mount_table_discovery_uses_uid_candidates_and_skips_network() {
+        let root = temp("mounts");
+        let a = root.join("a");
+        let b = root.join("b");
+        let c = root.join("c");
+        fs::create_dir_all(a.join(".Trash-1000/files")).unwrap();
+        fs::create_dir_all(a.join(".Trash-1000/info")).unwrap();
+        fs::create_dir_all(b.join(".Trash-1000/files")).unwrap();
+        fs::create_dir_all(b.join(".Trash-1000/info")).unwrap();
+        fs::create_dir_all(c.join(".Trash/1000/files")).unwrap();
+        fs::create_dir_all(c.join(".Trash/1000/info")).unwrap();
+        let mounts = format!(
+            "/dev/x {} ext4 rw\nnone {} nfs4 rw\n/dev/y {} ext4 rw\n/dev/z {} ext4 rw\n",
+            a.display(),
+            b.display(),
+            a.display(),
+            c.display()
+        );
+        let roots = mount_trash_roots(&mounts, "1000");
+        assert_eq!(roots, vec![a.join(".Trash-1000"), c.join(".Trash/1000")]);
+        // A different uid must not see the fixtures either.
+        assert!(mount_trash_roots(&mounts, "0").is_empty());
+        // Only files+info together qualify.
+        let partial = format!("/dev/w {} ext4 rw\n", root.join("d").display());
+        fs::create_dir_all(root.join("d/.Trash-1000/files")).unwrap();
+        assert!(mount_trash_roots(&partial, "1000").is_empty());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn empty_home_trash_pairs_records_and_never_touched_other_children() {
+        let root = temp("empty-pair");
+        fs::create_dir_all(root.join("files")).unwrap();
+        fs::create_dir_all(root.join("info")).unwrap();
+        fs::write(root.join("files/a.txt"), b"x").unwrap();
+        fs::write(root.join("info/a.txt.trashinfo"), b"[Trash Info]\n").unwrap();
+        fs::write(root.join("files/b.txt"), b"y").unwrap();
+        // Orphan record whose item is already gone.
+        fs::write(root.join("info/c.txt.trashinfo"), b"[Trash Info]\n").unwrap();
+        // An unrelated child of the root must survive untouched.
+        fs::write(root.join("directorysizes"), b"4096 1 abc\n").unwrap();
+        let cancel = AtomicBool::new(false);
+        let n = empty_trash_contents(&root, &cancel).unwrap();
+        assert_eq!(n, 2);
+        assert!(!root.join("files/a.txt").exists());
+        assert!(!root.join("files/b.txt").exists());
+        assert!(!root.join("info/a.txt.trashinfo").exists());
+        assert!(!root.join("info/c.txt.trashinfo").exists());
+        assert_eq!(
+            fs::read(root.join("directorysizes")).unwrap(),
+            b"4096 1 abc\n"
+        );
+        assert!(root.join("files").is_dir());
+        assert!(root.join("info").is_dir());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn empty_home_trash_refuses_symlinked_and_non_directory_children() {
+        let root = temp("empty-guard");
+        let real = root.join("real");
+        fs::create_dir_all(&real).unwrap();
+        fs::write(real.join("keep.txt"), b"keep").unwrap();
+        fs::create_dir_all(root.join("info")).unwrap();
+        symlink(&real, root.join("files")).unwrap();
+        let cancel = AtomicBool::new(false);
+        let err = empty_trash_contents(&root, &cancel).unwrap_err();
+        assert!(err.contains("not a directory"));
+        assert!(
+            real.join("keep.txt").exists(),
+            "symlink target must survive"
+        );
+
+        // A `files` entry that is a plain file is refused as well.
+        let root2 = temp("empty-guard2");
+        fs::create_dir_all(root2.join("files")).unwrap();
+        fs::write(root2.join("info"), b"junk").unwrap();
+        let cancel2 = AtomicBool::new(false);
+        assert!(empty_trash_contents(&root2, &cancel2).is_err());
+        assert_eq!(fs::read(root2.join("info")).unwrap(), b"junk");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn tar_extraction_counts_skipped_non_regular_entries() {
+        let root = temp("tar-link");
+        let src = root.join("file.txt");
+        fs::write(&src, b"data").unwrap();
+        let archive = root.join("with-link.tar");
+        {
+            let f = File::create(&archive).unwrap();
+            let mut b = tar::Builder::new(f);
+            let mut h = tar::Header::new_gnu();
+            h.set_size(4);
+            h.set_cksum();
+            b.append_data(&mut h, "file.txt", b"data".as_ref()).unwrap();
+            let mut h = tar::Header::new_gnu();
+            h.set_size(0);
+            h.set_entry_type(tar::EntryType::Symlink);
+            h.set_path("link").unwrap();
+            h.set_cksum();
+            b.append_data(&mut h, "link", std::io::empty()).unwrap();
+            b.finish().unwrap();
+        }
+        let (s, _) = run_plan(
+            Plan::extract(archive, root.clone(), "out".into()),
+            Policy::Replace,
+        );
+        assert_eq!(s.completed, 1);
+        assert_eq!(s.skipped, 1);
+        assert_eq!(fs::read(root.join("out/file.txt")).unwrap(), b"data");
+        assert!(fs::symlink_metadata(root.join("out/link")).is_err());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn zip_extraction_skips_symlink_mode_entries_and_reports_them() {
+        let root = temp("zip-link");
+        let archive = root.join("with-link.zip");
+        {
+            let file = File::create(&archive).unwrap();
+            let mut z = ZipWriter::new(file);
+            let opts =
+                SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+            z.start_file("file.txt", opts).unwrap();
+            z.write_all(b"data").unwrap();
+            // A symbolic-link entry carries the S_IFLNK file type in the
+            // external attributes; the writer preserves it for links.
+            z.add_symlink("link", "file.txt", opts.unix_permissions(0o777))
+                .unwrap();
+            z.finish().unwrap();
+        }
+        let (s, _) = run_plan(
+            Plan::extract(archive, root.clone(), "out".into()),
+            Policy::Replace,
+        );
+        assert_eq!(s.completed, 1);
+        assert_eq!(s.skipped, 1);
+        assert_eq!(fs::read(root.join("out/file.txt")).unwrap(), b"data");
+        assert!(fs::symlink_metadata(root.join("out/link")).is_err());
         let _ = fs::remove_dir_all(&root);
     }
 

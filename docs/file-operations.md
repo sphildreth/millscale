@@ -62,7 +62,11 @@ cancelled move does not delete a source that has not been committed.
 - Trash records include the original path and deletion timestamp. Millscale
   refuses to treat a foreign directory as its Trash. **Empty Trash clears the
   home Trash only**; mounted Trash entries are browsable and must be deleted
-  individually.
+  individually. Emptying removes each item together with its `.trashinfo`
+  record (the record only after the item is gone), then removes leftover
+  orphan records. If the home Trash `files` or `info` entry is missing, is
+  not a directory, or is a symbolic link, Empty Trash refuses with an error
+  rather than follow the link into an arbitrary tree.
 
 ## Undo
 
@@ -87,9 +91,10 @@ Redo is not implemented.
 | Extract archive… | Selected ZIP/TAR/tar.gz/tar.zst → new folder |
 
 Extraction refuses absolute paths, `..`, NUL and escaping entries; symlinks,
-hardlinks, devices and FIFOs are skipped/refused. Entry count, per-entry size and
-total output bytes are bounded. Extraction occurs in a temporary directory and is
-renamed into place; cancellation or failure removes the temporary tree. Archive
+hardlinks, devices and FIFOs are skipped and reported in the completion status
+alongside the extracted counts. Entry count, per-entry size and total output
+bytes are bounded. Extraction occurs in a temporary directory and is renamed
+into place; cancellation or failure removes the temporary tree. Archive
 creation skips symlinks in this build and reports completion; browsing archive
 contents without extraction is not yet implemented.
 
