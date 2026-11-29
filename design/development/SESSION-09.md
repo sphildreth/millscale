@@ -14,14 +14,35 @@ is the durable continuation record.
 | `99555d2` | **MS-202 external drag-and-drop.** XDND v5 source and target in the X11 backend: window-tree target discovery with `XdndAware`/`XdndProxy`, pointer grab, Enter/Position/Status/Drop/Finished, `XdndSelection`, percent-encoded `text/uri-list`, TARGETS negotiation, refusal of unrelated requestors, 3 s drop timeout; target-side pane hit testing, copy-only negotiation, confirmation then normal copy/conflict path. Adds `examples/xdnd-test-client.rs` and the deterministic `--script`/`--script-log` UI harness. |
 | `f6d1d86` | **MS-209 network discovery.** One user-initiated bounded pass: mounted endpoints, local-link SMB announcements (`avahi-browse`), anonymous `smbclient -L` for announced/configured hosts only, `showmount -e` only for known NFS servers. 2 s per child, 9 s total, 64 KiB output cap, 4 hosts, 128 results, cancellable and killed on Escape; no credentials, no persistence, no address-range scanning. |
 
+| `8ee6caa` | **MS-203 HiDPI scaling.** One logical coordinate space across
+  Pen rendering, fonts/icons, geometry, dialogs, input conversion, hit testing,
+  window surfaces and thumbnails; 100–250% clamp, Xft.dpi auto and `--ui-scale`;
+  narrow-pane clamp panics and detail-column overlap fixed with responsive
+  fitting and clipped right-aligned text. |
+
 ## Verification observed this session
 
 ```text
-cargo fmt --all -- --check                      clean
-cargo clippy --workspace --all-targets -- -D warnings   clean
-cargo test --workspace                          all suites pass
-  root bin: 116 tests; io fidelity: 13; media: 18; isolation: 11
-  documented XDND/Open With/discovery screenshots captured
+bash scripts/check.sh
+  == format ==  clean
+  == clippy (warnings denied) ==  clean
+  == locked tests ==  all suites pass
+      root bin: 117 tests; io fidelity: 13; media: 18; isolation: 11
+  == locked release build ==  ok
+  check.sh: all gates passed
+cargo deny check   advisories ok, bans ok, licenses ok, sources ok
+```
+
+```text
+Independent XDND client (examples/xdnd-test-client.rs)
+  source run: target received 2 URIs incl. %20 and UTF-8 percent encoding
+  target run: STATUS accepted=true; SERVED; FINISHED success=true;
+              script assert-overlay confirm ok;
+              Enter -> both files copied, source mtimes preserved
+Scaling runs: 100/125/150/200/250% screenshots; 250% physical click selected
+              photo-2.png; 200% thumbnail gallery fits without clipping
+Open With: real fake-application spawn recorded one literal argv element
+Network discovery: parser/runner/policy tests; synthetic-fixture screenshot
 ```
 
 Reproduction commands for the XDND evidence are in
