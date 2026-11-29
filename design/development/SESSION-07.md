@@ -2,6 +2,9 @@
 
 Date: 2026-11-29. Reference host: Fedora 45, X11, rustc/cargo 1.100.1.
 M3 write operations were explicitly approved by the maintainer for this session.
+Implementation commit: `70a4b76`. CI run:
+
+https://github.com/sphildreth/millscale/actions/runs/46280538202 — success.
 
 ## Implemented
 
