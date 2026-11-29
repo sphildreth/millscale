@@ -1,0 +1,28 @@
+# Session 09 captures
+
+All captures are real X11 window grabs from the Session 09 build on the
+reference host (Fedora 45, X11, 1600x1000 window). Fixtures are disposable
+synthetic files under a private `mktemp -d` home; no personal files, filenames
+or caches are visible.
+
+| File | State |
+|---|---|
+| `open-with-chooser.png` | `Open with…` with a synthetic `photo.png` selected: detected MIME `image/png`, recommended applications first, search field, `Default`/`Recommended` badges and the keyboard footer |
+
+Capture method:
+
+```bash
+smoke=$(mktemp -d)
+mkdir -p "$smoke/pics" "$smoke/.local/share" "$smoke/.config"
+printf x > "$smoke/pics/photo.png"
+HOME=$smoke XDG_DATA_HOME=$smoke/.local/share XDG_CONFIG_HOME=$smoke/.config \
+  XDG_DATA_DIRS=/usr/share MILLSCALE_NO_SESSION_RESTORE=1 \
+  target/debug/millscale --left "$smoke/pics" --right "$smoke/pics" \
+  --cache-dir "$smoke/cache" --no-session --overlay openwith --exit-after 40
+WID=$(xprop -root _NET_CLIENT_LIST | ...)   # matched via WM_CLASS=millsic,Millscale
+import -window "$WID" design/ui/implementation/session-09/open-with-chooser.png
+```
+
+The chooser state (loading, MIME detection, recommended ordering, search
+filtering, default marking) is additionally covered by the `openwith::tests`
+unit suite; this capture is the visual/interaction evidence.

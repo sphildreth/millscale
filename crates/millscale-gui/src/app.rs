@@ -8,7 +8,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::mpsc::Receiver;
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 
 use crate::gfx::{Canvas, Fonts};
@@ -257,7 +257,7 @@ usage: millscale [options]
   --no-cache               run without the persistent thumbnail cache
   --clear-cache            clear a Millscale-owned cache directory at startup
   --exit-after SECS        exit automatically (scripted runs)
-  --overlay NAME           open palette|settings|quick|viewer|props|help|diagnostics
+  --overlay NAME           open palette|settings|quick|viewer|props|help|diagnostics|openwith
   --settings-cat N         open Settings on category N (capture harness)
   --copy-path              copy the selected path once after listing (test harness)
   --copy-kind KIND         full|filename|parent|directory (test harness)
@@ -312,7 +312,11 @@ pub enum Overlay {
     Trash,
     ArchiveList,
     ActionPick,
+    OpenWith,
 }
+
+/// Visible rows in the Open With chooser before it scrolls.
+pub const OPEN_WITH_ROWS: usize = 8;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum EditTarget {
@@ -336,6 +340,7 @@ pub enum EditTarget {
     WorkspaceRename,
     AddNetwork,
     WorkspaceDelete,
+    OpenWithSearch,
 }
 
 pub struct Edit {
@@ -507,6 +512,41 @@ pub struct TrashState {
 pub struct ActionPickState {
     pub sel: usize,
     pub scroll: usize,
+}
+
+/// Result of one background Open With step. Loading, launching and default
+/// changes all run off the UI thread; the UI only applies the message.
+pub enum OpenWithMsg {
+    Loaded {
+        apps: Vec<crate::openwith::DesktopApp>,
+        mime: String,
+        default_id: Option<String>,
+        error: Option<String>,
+    },
+    Launched {
+        name: String,
+        result: Result<u32, String>,
+    },
+    DefaultSet {
+        app_id: String,
+        result: Result<(), String>,
+    },
+}
+
+/// Searchable XDG application chooser (MS-202). `matches` indexes `apps`; the
+/// list is recomputed only when the filter or the loaded set changes.
+pub struct OpenWithState {
+    pub paths: Vec<PathBuf>,
+    pub mime: String,
+    pub apps: Vec<crate::openwith::DesktopApp>,
+    pub matches: Vec<usize>,
+    pub default_id: Option<String>,
+    pub sel: usize,
+    pub scroll: usize,
+    pub loading: bool,
+    pub error: Option<String>,
+    pub tx: Sender<OpenWithMsg>,
+    pub rx: Receiver<OpenWithMsg>,
 }
 
 /// Inspector state for the archive-listing overlay: a read-only view of one
@@ -698,6 +738,7 @@ pub struct App {
     pub archive_list: Option<ArchiveListState>,
     pub archive_list_handle: Option<crate::ops::Handle>,
     pub action_pick: Option<ActionPickState>,
+    pub open_with: Option<OpenWithState>,
     foreign_paste_pending: bool,
     pub op_tx: std::sync::mpsc::Sender<crate::ops::Msg>,
     pub op_rx: std::sync::mpsc::Receiver<crate::ops::Msg>,
@@ -907,6 +948,7 @@ impl App {
             archive_list: None,
             archive_list_handle: None,
             action_pick: None,
+            open_with: None,
             foreign_paste_pending: false,
             op_tx,
             op_rx,
@@ -1408,6 +1450,16 @@ impl App {
                     None
                 }
             }
+            Cmd::OpenWith => {
+                if self.active_tab().map(|t| t.len()).unwrap_or(0) == 0 {
+                    return Some("Nothing is selected");
+                }
+                if self.open_with_selection().is_empty() {
+                    Some("Open with is available for files only")
+                } else {
+                    None
+                }
+            }
             Cmd::QuickLook | Cmd::Viewer | Cmd::Properties => {
                 let t = self.active_tab()?;
                 if t.len() == 0 {
@@ -1572,6 +1624,7 @@ impl App {
                 self.invalidate_all();
             }
             Cmd::OpenExternal => self.open_external(),
+            Cmd::OpenWith => self.open_open_with(),
             Cmd::Dismiss => self.dismiss(),
             Cmd::SortName => self.set_sort_field(SortKey::Name),
             Cmd::SortSize => self.set_sort_field(SortKey::Size),
@@ -2235,7 +2288,7 @@ impl App {
                 .active_tab()
                 .map(|t| t.filter.clone())
                 .unwrap_or_default(),
-            EditTarget::Palette => String::new(),
+            EditTarget::Palette | EditTarget::OpenWithSearch => String::new(),
             EditTarget::HelpSearch => self.help_query.clone(),
             EditTarget::AddNetwork => String::new(),
             EditTarget::KeyboardSearch => self.settings_ui.kb_search.clone(),
@@ -2368,6 +2421,9 @@ impl App {
             }
             EditTarget::Palette => {
                 self.run_palette_selection();
+            }
+            EditTarget::OpenWithSearch => {
+                self.open_with_launch();
             }
             EditTarget::HelpSearch => {
                 self.help_query = edit.text;
@@ -3775,6 +3831,215 @@ impl App {
         self.invalidate_all();
     }
 
+    /// Files-only selection for Open With, classified without an extra stat.
+    fn open_with_selection(&self) -> Vec<PathBuf> {
+        let Some(t) = self.active_tab() else {
+            return Vec::new();
+        };
+        if t.len() == 0 {
+            return Vec::new();
+        }
+        let mut entries: Vec<u32> = t.selected.iter().copied().collect();
+        if entries.is_empty() {
+            entries.push(t.entry(t.sel.min(t.len() - 1)));
+        }
+        entries.retain(|&e| (e as usize) < t.table.ents.len());
+        entries.retain(|&e| t.table.ents[e as usize].dtype != millscale_io::DT_DIR);
+        entries.sort_unstable();
+        entries.into_iter().map(|e| t.path_of_entry(e)).collect()
+    }
+
+    /// Open the searchable XDG application chooser (MS-202). Desktop entries,
+    /// the MIME glob database and the current default are all read on a
+    /// background thread; the overlay shows a loading state until they arrive.
+    fn open_open_with(&mut self) {
+        let paths = self.open_with_selection();
+        if paths.is_empty() {
+            self.set_msg("Open with is available for files only", true);
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        self.open_with = Some(OpenWithState {
+            paths: paths.clone(),
+            mime: String::new(),
+            apps: Vec::new(),
+            matches: Vec::new(),
+            default_id: None,
+            sel: 0,
+            scroll: 0,
+            loading: true,
+            error: None,
+            tx: tx.clone(),
+            rx,
+        });
+        self.overlay = Overlay::OpenWith;
+        self.edit = Some(Edit {
+            target: EditTarget::OpenWithSearch,
+            text: String::new(),
+            cursor: 0,
+            saved: String::new(),
+            select_all: false,
+        });
+        self.invalidate_all();
+        let first = paths[0].clone();
+        let spawned = std::thread::Builder::new()
+            .name("ms-openwith-load".into())
+            .spawn(move || {
+                let dirs = crate::openwith::XdgDirs::from_env();
+                let globs = crate::openwith::load_globs(&dirs);
+                let mime = crate::openwith::mime_for_path(&first, &globs);
+                let apps = crate::openwith::load_applications(&dirs);
+                let default_id = crate::openwith::default_for_mime(&dirs, &mime);
+                let _ = tx.send(OpenWithMsg::Loaded {
+                    apps,
+                    mime,
+                    default_id,
+                    error: None,
+                });
+            });
+        if let Err(e) = spawned {
+            self.set_msg(&format!("cannot load applications: {e}"), true);
+            self.overlay = Overlay::None;
+            self.open_with = None;
+            self.edit = None;
+        }
+    }
+
+    fn refresh_open_with(&mut self) {
+        let filter = self
+            .edit
+            .as_ref()
+            .filter(|e| e.target == EditTarget::OpenWithSearch)
+            .map(|e| e.text.clone())
+            .unwrap_or_default();
+        let Some(st) = &mut self.open_with else {
+            return;
+        };
+        st.matches =
+            crate::openwith::candidates(&st.apps, &st.mime, st.default_id.as_deref(), &filter);
+        if st.sel >= st.matches.len() {
+            st.sel = st.matches.len().saturating_sub(1);
+        }
+        st.scroll = st.scroll.min(st.sel);
+    }
+
+    /// Apply results from the Open With worker. Runs from `tick`; never blocks.
+    fn poll_open_with(&mut self) {
+        while let Some(msg) = self.open_with.as_ref().and_then(|s| s.rx.try_recv().ok()) {
+            match msg {
+                OpenWithMsg::Loaded {
+                    apps,
+                    mime,
+                    default_id,
+                    error,
+                } => {
+                    if let Some(st) = &mut self.open_with {
+                        st.apps = apps;
+                        st.mime = mime;
+                        st.default_id = default_id;
+                        st.error = error;
+                        st.loading = false;
+                    }
+                    self.refresh_open_with();
+                }
+                OpenWithMsg::Launched { name, result } => match result {
+                    Ok(pid) => {
+                        self.overlay = Overlay::None;
+                        self.open_with = None;
+                        self.edit = None;
+                        self.set_msg(&format!("Opened with {name} (pid {pid})"), false);
+                    }
+                    Err(e) => self.set_msg(&format!("cannot open with {name}: {e}"), true),
+                },
+                OpenWithMsg::DefaultSet { app_id, result } => match result {
+                    Ok(()) => {
+                        if let Some(st) = &mut self.open_with {
+                            st.default_id = Some(app_id.clone());
+                        }
+                        self.refresh_open_with();
+                        self.set_msg(&format!("Default application set to {app_id}"), false);
+                    }
+                    Err(e) => {
+                        self.set_msg(&format!("cannot change default application: {e}"), true)
+                    }
+                },
+            }
+        }
+        self.invalidate_all();
+    }
+
+    fn open_with_move(&mut self, delta: isize) {
+        let Some(st) = &mut self.open_with else {
+            return;
+        };
+        let n = st.matches.len();
+        if n == 0 {
+            return;
+        }
+        st.sel = (st.sel as isize + delta).clamp(0, n as isize - 1) as usize;
+        if st.sel < st.scroll {
+            st.scroll = st.sel;
+        } else if st.sel >= st.scroll + OPEN_WITH_ROWS {
+            st.scroll = st.sel + 1 - OPEN_WITH_ROWS;
+        }
+        self.invalidate_all();
+    }
+
+    /// Launch the highlighted application on a detached worker.
+    fn open_with_launch(&mut self) {
+        let Some(st) = &self.open_with else { return };
+        let Some(&i) = st.matches.get(st.sel) else {
+            self.set_msg("No application is available for this file type", false);
+            return;
+        };
+        let app = st.apps[i].clone();
+        let paths = st.paths.clone();
+        let mime = st.mime.clone();
+        let tx = st.tx.clone();
+        let name = app.name.clone();
+        let _ = std::thread::Builder::new()
+            .name("ms-openwith-launch".into())
+            .spawn(move || {
+                let result =
+                    crate::openwith::launch(&app, &paths, &mime).map_err(|e| e.to_string());
+                let _ = tx.send(OpenWithMsg::Launched { name, result });
+            });
+        self.set_msg("Launching application…", false);
+    }
+
+    /// Explicitly make the highlighted application the default for this MIME
+    /// type; writes only the user's `mimeapps.list`, on a worker thread.
+    fn open_with_make_default(&mut self) {
+        let Some(st) = &self.open_with else { return };
+        let Some(&i) = st.matches.get(st.sel) else {
+            return;
+        };
+        let app_id = st.apps[i].id.clone();
+        let mime = st.mime.clone();
+        let tx = st.tx.clone();
+        let _ = std::thread::Builder::new()
+            .name("ms-openwith-default".into())
+            .spawn(move || {
+                let dirs = crate::openwith::XdgDirs::from_env();
+                let result =
+                    crate::openwith::set_default(&dirs, &mime, &app_id).map_err(|e| e.to_string());
+                let _ = tx.send(OpenWithMsg::DefaultSet { app_id, result });
+            });
+    }
+
+    pub fn open_with_rect(&self) -> Rect {
+        self.dialog_rect(0.64, 0.74)
+    }
+
+    pub fn open_with_rows(&self, r: Rect) -> Vec<Rect> {
+        let top = r.y + 128;
+        let row_h = 44;
+        let max_rows = (((r.bottom() - 48 - top) / row_h).max(1) as usize).min(OPEN_WITH_ROWS);
+        (0..max_rows)
+            .map(|i| Rect::new(r.x + 12, top + i as i32 * row_h, r.w - 24, row_h - 2))
+            .collect()
+    }
+
     fn open_external(&mut self) {
         let Some(tab) = self.active_tab() else { return };
         if tab.len() == 0 {
@@ -4752,6 +5017,15 @@ impl App {
                 }
                 Hover::None
             }
+            Overlay::OpenWith => {
+                let r = self.open_with_rect();
+                for (i, rr) in self.open_with_rows(r).iter().enumerate() {
+                    if rr.contains(x, y) {
+                        return Hover::PaletteRow(i);
+                    }
+                }
+                Hover::None
+            }
             _ => Hover::None,
         }
     }
@@ -4781,6 +5055,9 @@ impl App {
                         a.scroll = a.scroll.saturating_add_signed(dir as isize).min(max);
                         self.invalidate_all();
                     }
+                }
+                Overlay::OpenWith => {
+                    self.open_with_move(dir as isize * 2);
                 }
                 Overlay::ActionPick => {
                     let n = self.action_pick_list().len();
@@ -5577,6 +5854,11 @@ impl App {
                     self.invalidate_all();
                     return;
                 }
+                Some(0x64) if edit.target == EditTarget::OpenWithSearch => {
+                    self.edit = Some(edit);
+                    self.open_with_make_default();
+                    return;
+                }
                 Some(0x63) => {
                     self.clipboard = Some(edit.text.clone());
                     self.clipboard_files = None;
@@ -5636,6 +5918,9 @@ impl App {
                 } else if target == EditTarget::Palette || target == EditTarget::HelpSearch {
                     self.overlay = Overlay::None;
                     self.help_query.clear();
+                } else if target == EditTarget::OpenWithSearch {
+                    self.overlay = Overlay::None;
+                    self.open_with = None;
                 } else if target == EditTarget::KeyboardSearch {
                     self.settings_ui.kb_search.clear();
                 }
@@ -5708,6 +5993,16 @@ impl App {
                 self.invalidate_all();
                 return;
             }
+            KEY_UP if edit.target == EditTarget::OpenWithSearch => {
+                self.edit = Some(edit);
+                self.open_with_move(-1);
+                return;
+            }
+            KEY_DOWN if edit.target == EditTarget::OpenWithSearch => {
+                self.edit = Some(edit);
+                self.open_with_move(1);
+                return;
+            }
             KEY_UP if edit.target == EditTarget::Palette => {
                 if self.palette.sel > 0 {
                     self.palette.sel -= 1;
@@ -5757,6 +6052,13 @@ impl App {
                 }
             }
             EditTarget::Palette => self.refresh_palette(),
+            EditTarget::OpenWithSearch => {
+                if let Some(st) = &mut self.open_with {
+                    st.sel = 0;
+                    st.scroll = 0;
+                }
+                self.refresh_open_with();
+            }
             EditTarget::HelpSearch => {
                 self.help_query = text;
                 // A new query starts at the first section, never at a stale
@@ -5921,6 +6223,17 @@ impl App {
                 }
                 KEY_RETURN => self.restore_trash_selected(),
                 KEY_DELETE => self.confirm_delete_trash(),
+                _ => {}
+            },
+            Overlay::OpenWith => match sym {
+                KEY_ESCAPE => {
+                    self.open_with = None;
+                    self.edit = None;
+                    self.overlay = Overlay::None;
+                }
+                KEY_UP => self.open_with_move(-1),
+                KEY_DOWN => self.open_with_move(1),
+                KEY_RETURN => self.open_with_launch(),
                 _ => {}
             },
             Overlay::ActionPick => match sym {
@@ -6706,6 +7019,25 @@ impl App {
                     self.invalidate_all();
                 }
             }
+            Overlay::OpenWith => {
+                let r = self.open_with_rect();
+                for (i, rr) in self.open_with_rows(r).iter().enumerate() {
+                    if rr.contains(x, y) {
+                        let scroll = self.open_with.as_ref().map(|s| s.scroll).unwrap_or(0);
+                        if let Some(st) = &mut self.open_with {
+                            st.sel = scroll + i;
+                        }
+                        self.open_with_launch();
+                        return;
+                    }
+                }
+                if !r.contains(x, y) {
+                    self.open_with = None;
+                    self.edit = None;
+                    self.overlay = Overlay::None;
+                    self.invalidate_all();
+                }
+            }
             Overlay::Menu => {
                 let r = self.menu_rect();
                 let entries = self.menu_entries();
@@ -6741,6 +7073,7 @@ impl App {
             Overlay::Trash => self.trash_rect(),
             Overlay::ArchiveList => self.archive_list_rect(),
             Overlay::ActionPick => self.action_pick_rect(),
+            Overlay::OpenWith => self.open_with_rect(),
             Overlay::Menu => return false,
             Overlay::None => return false,
         };
@@ -7121,6 +7454,7 @@ impl App {
             MenuKind::Context => vec![
                 (Cmd::QuickLook, "Quick Look".into()),
                 (Cmd::Viewer, "Open in viewer".into()),
+                (Cmd::OpenWith, "Open with…".into()),
                 (Cmd::Properties, "Properties".into()),
                 (Cmd::CopyFiles, "Copy".into()),
                 (Cmd::CutFiles, "Cut".into()),
@@ -8273,6 +8607,9 @@ impl App {
 
     pub fn tick(&mut self) {
         self.tick_fs_watches();
+        if self.open_with.is_some() {
+            self.poll_open_with();
+        }
         if self.window_dirty && self.window_last_save.elapsed() >= Duration::from_secs(1) {
             self.save_window_record();
         }
@@ -8284,6 +8621,7 @@ impl App {
                 "quick" => self.open_quick(false),
                 "viewer" => self.open_quick(true),
                 "props" => self.open_props(),
+                "openwith" => self.open_open_with(),
                 _ => {}
             }
             self.pending_overlay = None;

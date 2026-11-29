@@ -184,6 +184,7 @@ pub fn scene(app: &App, p: &mut Pen) {
         Overlay::Trash => draw_trash(app, p),
         Overlay::ArchiveList => draw_archive_list(app, p),
         Overlay::ActionPick => draw_action_pick(app, p),
+        Overlay::OpenWith => draw_open_with(app, p),
     }
     if let Some(action) = app.settings_ui.mouse_capture {
         draw_mouse_capture(app, p, action);
@@ -1955,7 +1956,7 @@ fn command_icon(cmd: commands::Cmd) -> Icon {
         BookmarkMoveUp => Icon::Up,
         BookmarkMoveDown => Icon::ChevronDown,
         BookmarkOpenTab => Icon::FolderOpen,
-        OpenExternal => Icon::Move,
+        OpenExternal | OpenWith => Icon::Move,
         SortName | SortSize | SortType | SortDate | ToggleSortDirection | ToggleFoldersFirst => {
             Icon::Sort
         }
@@ -4741,4 +4742,226 @@ fn draw_action_pick(app: &App, p: &mut Pen) {
             fg,
         );
     }
+}
+
+fn draw_open_with(app: &App, p: &mut Pen) {
+    scrim(p, app.x.w as i32, app.x.h as i32);
+    let r = app.open_with_rect();
+    dialog_head(app, p, r, Icon::Move, "Open with");
+    let Some(st) = &app.open_with else {
+        return;
+    };
+    let target = st
+        .paths
+        .first()
+        .and_then(|p| p.file_name())
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let extra = st.paths.len().saturating_sub(1);
+    let subject = if extra == 0 {
+        target
+    } else {
+        format!("{target} and {extra} more")
+    };
+    let mime = if st.mime.is_empty() {
+        "detecting file type…".to_string()
+    } else {
+        st.mime.clone()
+    };
+    p.text_fit(
+        p.m.type_.tiny,
+        false,
+        r.x + 16,
+        r.y + 56,
+        &format!("{subject}  ·  {mime}"),
+        r.w - 32,
+        th::TEXT_DIM,
+    );
+
+    // Search field.
+    let q = Rect::new(r.x + 16, r.y + 70, r.w - 32, 40);
+    p.round(q, th::RADIUS, th::WINDOW);
+    p.stroke_round(q, th::RADIUS, th::ORANGE, 1);
+    p.icon(
+        Icon::Search,
+        q.x + 12,
+        q.y + (q.h - 18) / 2,
+        18,
+        th::TEXT_DIM,
+    );
+    let base = p.base(q, p.m.type_.body);
+    let text = app
+        .edit
+        .as_ref()
+        .filter(|e| e.target == EditTarget::OpenWithSearch)
+        .map(|e| e.text.as_str())
+        .unwrap_or_default();
+    if text.is_empty() {
+        p.text(
+            p.m.type_.body,
+            false,
+            q.x + 40,
+            base,
+            "Search applications…",
+            th::TEXT_FAINT,
+        );
+    } else {
+        p.text(p.m.type_.body, false, q.x + 40, base, text, th::TEXT);
+    }
+    if let Some(e) = app
+        .edit
+        .as_ref()
+        .filter(|e| e.target == EditTarget::OpenWithSearch)
+    {
+        let caret = q.x
+            + 40
+            + p.width(
+                p.m.type_.body,
+                false,
+                &e.text[..char_index(&e.text, e.cursor)],
+            )
+            + 1;
+        p.fill(caret, q.y + 8, 1, q.h - 16, th::FOCUS);
+    }
+
+    if st.loading {
+        p.text_center(
+            p.m.type_.body,
+            false,
+            r.x + r.w / 2,
+            r.y + 190,
+            "Loading installed applications…",
+            th::TEXT_DIM,
+        );
+    } else if let Some(e) = &st.error {
+        p.text_fit(
+            p.m.type_.small,
+            false,
+            r.x + 16,
+            r.y + 168,
+            e,
+            r.w - 32,
+            th::WARN,
+        );
+    } else if st.matches.is_empty() {
+        p.text_center(
+            p.m.type_.body,
+            false,
+            r.x + r.w / 2,
+            r.y + 190,
+            if text.is_empty() {
+                "No applications are installed"
+            } else {
+                "No application matches the search"
+            },
+            th::TEXT_DIM,
+        );
+    }
+
+    let rows = app.open_with_rows(r);
+    let start = st.scroll;
+    for (vis, rr) in rows.iter().enumerate() {
+        let idx = start + vis;
+        let Some(&app_idx) = st.matches.get(idx) else {
+            break;
+        };
+        let a = &st.apps[app_idx];
+        let sel = idx == st.sel;
+        let hot = app.hover == Hover::PaletteRow(vis);
+        if sel {
+            p.round(*rr, th::RADIUS, th::ORANGE_SOFT);
+            p.rect(Rect::new(rr.x, rr.y + 4, 3, rr.h - 8), th::ORANGE);
+        } else if hot {
+            p.round(*rr, th::RADIUS, th::HOVER);
+        }
+        p.round(
+            Rect::new(rr.x + 12, rr.y + 7, 30, 30),
+            th::RADIUS_SMALL,
+            if sel { th::ORANGE_SOFT } else { th::PANE },
+        );
+        p.icon(
+            Icon::File,
+            rr.x + 18,
+            rr.y + 13,
+            18,
+            if sel { th::ORANGE_TEXT } else { th::TEXT_DIM },
+        );
+        p.text_fit(
+            p.m.type_.body,
+            true,
+            rr.x + 52,
+            rr.y + 18,
+            &a.name,
+            rr.w - 240,
+            if sel { th::TEXT } else { th::TEXT_DIM },
+        );
+        let generic = a.generic_name.clone().unwrap_or_default();
+        p.text_fit(
+            p.m.type_.tiny,
+            false,
+            rr.x + 52,
+            rr.y + 34,
+            &format!("{} · {}", generic, a.id),
+            rr.w - 240,
+            th::TEXT_FAINT,
+        );
+        let mut badge_x = rr.right() - 12;
+        if Some(a.id.as_str()) == st.default_id.as_deref() {
+            let label = "Default";
+            let w = p.width(p.m.type_.tiny, true, label) + 14;
+            badge_x -= w;
+            p.round(
+                Rect::new(badge_x, rr.y + 12, w, 20),
+                th::RADIUS_SMALL,
+                th::ORANGE_SOFT,
+            );
+            p.text(
+                p.m.type_.tiny,
+                true,
+                badge_x + 7,
+                rr.y + 26,
+                label,
+                th::ORANGE_TEXT,
+            );
+            badge_x -= 6;
+        }
+        if a.supports(&st.mime) {
+            let label = "Recommended";
+            let w = p.width(p.m.type_.tiny, true, label) + 14;
+            badge_x -= w;
+            p.round(
+                Rect::new(badge_x, rr.y + 12, w, 20),
+                th::RADIUS_SMALL,
+                th::PANE,
+            );
+            p.text(
+                p.m.type_.tiny,
+                true,
+                badge_x + 7,
+                rr.y + 26,
+                label,
+                th::TEXT_DIM,
+            );
+        }
+    }
+
+    let hint = if app.edit.is_none() || !matches!(app.overlay, Overlay::OpenWith) {
+        String::new()
+    } else if st.loading {
+        "Esc closes".to_string()
+    } else {
+        format!(
+            "{} application(s) · Enter opens once · Ctrl+D makes default · Esc cancels",
+            st.matches.len()
+        )
+    };
+    p.text_fit(
+        p.m.type_.tiny,
+        false,
+        r.x + 16,
+        r.bottom() - 18,
+        &hint,
+        r.w - 32,
+        th::TEXT_FAINT,
+    );
 }

@@ -14,6 +14,7 @@ mod gfx;
 mod icons;
 mod keymap;
 mod model;
+mod openwith;
 mod ops;
 mod render;
 mod telemetry;

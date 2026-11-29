@@ -82,6 +82,27 @@ remembered per tab.
 - `Open externally` is an explicit button in Quick Look and an `Open externally`
   command in the command palette. It uses the desktop default application and is
   never used to generate previews.
+
+## Open With
+
+- Select one or more files and choose `Open with…` from the context menu or the
+  command palette (`Ctrl+K`). The chooser lists installed applications from the
+  standard XDG desktop-entry directories.
+- The file's MIME type is detected from the shared-mime-info glob database. The
+  current default is listed first and marked **Default**; applications that
+  declare the type are marked **Recommended** and follow, then the rest
+  alphabetically.
+- Type to search by application name, generic name, desktop-file ID or command.
+  `↑`/`↓` move, `Enter` opens the selection **once** with the highlighted
+  application, and `Escape` closes the chooser.
+- `Ctrl+D` explicitly makes the highlighted application the default for that MIME
+  type. Only `$XDG_CONFIG_HOME/mimeapps.list` is rewritten (atomically, preserving
+  unrelated lines); system files are never modified.
+- Command expansion follows the desktop-entry rules and never involves a shell.
+  A file name containing spaces, quotes, `$(…)` or backticks is passed as one
+  literal argument or percent-encoded `file://` URI.
+- Launching, loading desktop entries and changing the default all happen on
+  background threads; the interface stays responsive on slow home directories.
 - There is no playback, audio decode, timeline scrubber or transcoding.
 
 ## Tabs and panes
