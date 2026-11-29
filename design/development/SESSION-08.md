@@ -1,7 +1,11 @@
 # Session 08 — mandatory outstanding work, incident remediation and M3/M4 slices
 
 Date: 2026-11-29 (same day as Session 07). Reference host: Fedora 45, X11,
-rustc/cargo 1.100.1. This session was driven by an explicit instruction to
+rustc/cargo 1.100.1. CI run on the final commit `c1dbd8f`:
+
+https://github.com/sphildreth/millscale/actions/runs/46289526206 — success.
+
+This session was driven by an explicit instruction to
 complete every outstanding implementation requirement, starting with a
 mandatory investigation of the destructive-testing incident reported at the end
 of Session 07.
