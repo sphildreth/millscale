@@ -189,6 +189,22 @@ pub enum Msg {
         entries: Vec<TrashEntry>,
         error: Option<String>,
     },
+    ArchiveListing {
+        archive: PathBuf,
+        entries: Vec<ArchiveEntry>,
+        truncated: bool,
+        error: Option<String>,
+    },
+}
+
+/// One bounded content line from an archive listing. Entries carry no handles
+/// and no extraction state; the inspector is a view, not an engine.
+#[derive(Clone, Debug)]
+pub struct ArchiveEntry {
+    pub name: String,
+    pub is_dir: bool,
+    pub size: u64,
+    pub date: String,
 }
 
 #[derive(Clone)]
@@ -1803,6 +1819,130 @@ pub fn start_empty_trash(tx: Sender<Msg>) -> Handle {
     Handle { cancel }
 }
 
+const ARCHIVE_LIST_MAX: usize = 10_000;
+
+/// List an archive's entries in a bounded worker, without extracting anything.
+/// ZIP listing reads the central directory; TAR-family listing streams headers
+/// and skips entry bodies. The listing is capped at [`ARCHIVE_LIST_MAX`]
+/// entries and reports truncation; memory stays bounded regardless of the
+/// archive's size.
+pub fn start_archive_list(archive: PathBuf, tx: Sender<Msg>) -> Handle {
+    let cancel = Arc::new(AtomicBool::new(false));
+    let c = cancel.clone();
+    std::thread::Builder::new()
+        .name("ms-archive-list".into())
+        .spawn(move || {
+            let result = list_archive(&archive, &c);
+            let (entries, truncated, error) = match result {
+                Ok((entries, truncated)) => (entries, truncated, None),
+                Err(e) => (Vec::new(), false, Some(e)),
+            };
+            let _ = tx.send(Msg::ArchiveListing {
+                archive,
+                entries,
+                truncated,
+                error,
+            });
+        })
+        .expect("spawn archive-list worker");
+    Handle { cancel }
+}
+
+fn list_archive(archive: &Path, cancel: &AtomicBool) -> Result<(Vec<ArchiveEntry>, bool), String> {
+    let name = archive
+        .file_name()
+        .map(|s| s.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    if !name.ends_with(".zip")
+        && !name.ends_with(".tar")
+        && !name.ends_with(".tar.gz")
+        && !name.ends_with(".tgz")
+        && !name.ends_with(".tar.zst")
+        && !name.ends_with(".tzst")
+    {
+        return Err(format!("unsupported archive type: {}", archive.display()));
+    }
+    if name.ends_with(".zip") {
+        return list_zip(archive, cancel);
+    }
+    let f = File::open(archive).map_err(|e| format!("open: {e}"))?;
+    if name.ends_with(".tar.gz") || name.ends_with(".tgz") {
+        list_tar(GzDecoder::new(f), cancel)
+    } else if name.ends_with(".tar.zst") || name.ends_with(".tzst") {
+        let dec =
+            ruzstd::decoding::StreamingDecoder::new(f).map_err(|e| format!("tar.zst: {e}"))?;
+        list_tar(dec, cancel)
+    } else {
+        list_tar(f, cancel)
+    }
+}
+fn list_zip(archive: &Path, cancel: &AtomicBool) -> Result<(Vec<ArchiveEntry>, bool), String> {
+    let file = File::open(archive).map_err(|e| e.to_string())?;
+    let mut z = ZipArchive::new(file).map_err(|e| format!("zip: {e}"))?;
+    let entries = z.len();
+    let mut out = Vec::new();
+    for i in 0..entries {
+        if cancel.load(Ordering::Relaxed) {
+            return Ok((out, true));
+        }
+        if out.len() >= ARCHIVE_LIST_MAX {
+            return Ok((out, true));
+        }
+        let entry = z.by_index(i).map_err(|e| format!("zip: {e}"))?;
+        let rel = entry
+            .enclosed_name()
+            .ok_or("archive entry escapes destination")?;
+        let date = entry
+            .last_modified()
+            .map(|d| format_date_ymd(d.year() as u64, d.month() as u64, d.day() as u64))
+            .unwrap_or_default();
+        out.push(ArchiveEntry {
+            name: rel.display().to_string(),
+            is_dir: entry.is_dir(),
+            size: entry.size(),
+            date,
+        });
+    }
+    Ok((out, false))
+}
+
+fn list_tar<R: Read>(reader: R, cancel: &AtomicBool) -> Result<(Vec<ArchiveEntry>, bool), String> {
+    use std::io::Sink;
+    let mut archive = tar::Archive::new(reader);
+    let mut entries = archive.entries().map_err(|e| format!("tar: {e}"))?;
+    let mut out = Vec::new();
+    let mut sink: Sink = std::io::sink();
+    for entry in entries.by_ref() {
+        if cancel.load(Ordering::Relaxed) {
+            return Ok((out, true));
+        }
+        if out.len() >= ARCHIVE_LIST_MAX {
+            return Ok((out, true));
+        }
+        let mut entry = entry.map_err(|e| format!("tar: {e}"))?;
+        let rel = entry.path().map_err(|e| format!("tar: {e}"))?;
+        let Some(rel) = safe_archive_path(&rel) else {
+            return Err("archive entry escapes destination".into());
+        };
+        let kind = entry.header().entry_type();
+        let mtime = entry.header().mtime().unwrap_or(0);
+        let (y, m, d) = civil_from_days((mtime as i64).div_euclid(86_400));
+        out.push(ArchiveEntry {
+            name: rel.display().to_string(),
+            is_dir: kind.is_dir(),
+            size: entry.header().size().unwrap_or(0),
+            date: format_date_ymd(y as u64, m as u64, d as u64),
+        });
+        // Skip the entry body so reading never buffers content in memory.
+        std::io::copy(&mut entry, &mut sink).map_err(|e| format!("tar: {e}"))?;
+    }
+    Ok((out, false))
+}
+
+fn format_date_ymd(y: u64, m: u64, d: u64) -> String {
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
 /// Start an undo worker. Actions are executed in reverse order.
 pub fn start_undo(actions: Vec<Undo>, tx: Sender<Msg>) -> Handle {
     let cancel = Arc::new(AtomicBool::new(false));
@@ -1991,6 +2131,7 @@ mod tests {
                 Msg::Cancelled { .. } => panic!("cancelled"),
                 Msg::Progress { .. } => {}
                 Msg::TrashEntries { .. } => panic!("unexpected trash listing"),
+                Msg::ArchiveListing { .. } => panic!("unexpected archive listing"),
             }
         }
     }
@@ -2368,6 +2509,89 @@ mod tests {
         assert_eq!(s.skipped, 1);
         assert_eq!(fs::read(root.join("out/file.txt")).unwrap(), b"data");
         assert!(fs::symlink_metadata(root.join("out/link")).is_err());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn archive_listing_lists_zip_and_tar_without_extracting() {
+        let root = temp("archive-list");
+        let src = root.join("src");
+        fs::create_dir_all(src.join("sub")).unwrap();
+        fs::write(src.join("a.txt"), b"hello").unwrap();
+        fs::write(src.join("sub/b.txt"), b"world").unwrap();
+
+        let zip_path = root.join("bundle.zip");
+        {
+            let file = File::create(&zip_path).unwrap();
+            let mut z = ZipWriter::new(file);
+            let opts =
+                SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+            z.add_directory("src/", opts).unwrap();
+            z.start_file("src/a.txt", opts).unwrap();
+            z.write_all(b"hello").unwrap();
+            z.start_file("src/sub/b.txt", opts).unwrap();
+            z.write_all(b"world").unwrap();
+            z.finish().unwrap();
+        }
+        let (entries, truncated) = list_archive(&zip_path, &AtomicBool::new(false)).unwrap();
+        assert!(!truncated);
+        assert_eq!(entries.len(), 3);
+        assert!(
+            entries
+                .iter()
+                .any(|e| e.is_dir && (e.name == "src" || e.name == "src/"))
+        );
+        let a = entries.iter().find(|e| e.name == "src/a.txt").unwrap();
+        assert_eq!(a.size, 5);
+        assert!(!a.is_dir);
+        assert!(root.join("bundle.zip").exists());
+        assert!(!root.join("src").join("extracted").exists());
+
+        let tar_path = root.join("bundle.tar");
+        {
+            let f = File::create(&tar_path).unwrap();
+            let mut b = tar::Builder::new(f);
+            b.append_dir_all("src", &src).unwrap();
+            b.finish().unwrap();
+        }
+        let (entries, truncated) = list_archive(&tar_path, &AtomicBool::new(false)).unwrap();
+        assert!(!truncated);
+        assert!(entries.iter().any(|e| e.is_dir));
+        assert!(entries.iter().any(|e| e.name == "src/a.txt" && !e.is_dir));
+        assert_eq!(entries.iter().filter(|e| e.name == "src/a.txt").count(), 1);
+
+        // Refusal for unsupported types keeps the inspector a viewer only.
+        let other = root.join("bundle.txt");
+        fs::write(&other, b"x").unwrap();
+        assert!(list_archive(&other, &AtomicBool::new(false)).is_err());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn archive_listing_stops_at_the_entry_bound_and_reports_truncation() {
+        let root = temp("archive-list-trunc");
+        let tar_path = root.join("many.tar");
+        {
+            let f = File::create(&tar_path).unwrap();
+            let mut b = tar::Builder::new(f);
+            for i in 0..ARCHIVE_LIST_MAX + 50 {
+                let mut h = tar::Header::new_gnu();
+                h.set_size(1);
+                h.set_cksum();
+                b.append_data(&mut h, format!("f{i}"), b"x".as_ref())
+                    .unwrap();
+            }
+            b.finish().unwrap();
+        }
+        let (entries, truncated) = list_archive(&tar_path, &AtomicBool::new(false)).unwrap();
+        assert!(truncated);
+        assert_eq!(entries.len(), ARCHIVE_LIST_MAX);
+
+        // Cancellation also stops the listing and reports truncation.
+        let cancel = AtomicBool::new(true);
+        let (entries, truncated) = list_archive(&tar_path, &cancel).unwrap();
+        assert!(truncated);
+        assert!(entries.is_empty());
         let _ = fs::remove_dir_all(&root);
     }
 

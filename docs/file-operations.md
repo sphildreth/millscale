@@ -89,14 +89,18 @@ Redo is not implemented.
 | Compress to tar.gz… | Selected files/directories → `.tar.gz` |
 | Compress to tar.zst… | Selected files/directories → `.tar.zst` |
 | Extract archive… | Selected ZIP/TAR/tar.gz/tar.zst → new folder |
+| Inspect archive… | Lists the selected ZIP/TAR/tar.gz/tar.zst without extracting |
 
 Extraction refuses absolute paths, `..`, NUL and escaping entries; symlinks,
 hardlinks, devices and FIFOs are skipped and reported in the completion status
 alongside the extracted counts. Entry count, per-entry size and total output
 bytes are bounded. Extraction occurs in a temporary directory and is renamed
 into place; cancellation or failure removes the temporary tree. Archive
-creation skips symlinks in this build and reports completion; browsing archive
-contents without extraction is not yet implemented.
+creation skips symlinks in this build and reports completion. **Inspect
+archive…** lists entries (name, size, kind, modified date) from the central
+directory (ZIP) or headers (TAR) without extracting anything; listing is
+bounded to 10 000 entries and reports truncation, and the UI thread never
+reads archive data.
 
 ## Network storage
 

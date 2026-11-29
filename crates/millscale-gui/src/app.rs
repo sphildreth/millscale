@@ -310,6 +310,7 @@ pub enum Overlay {
     Conflict,
     Operation,
     Trash,
+    ArchiveList,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -500,6 +501,18 @@ pub struct TrashState {
     pub error: Option<String>,
 }
 
+/// Inspector state for the archive-listing overlay: a read-only view of one
+/// archive's entries, filled by the bounded `ms-archive-list` worker.
+pub struct ArchiveListState {
+    pub archive: PathBuf,
+    pub entries: Vec<crate::ops::ArchiveEntry>,
+    pub truncated: bool,
+    pub loading: bool,
+    pub sel: usize,
+    pub scroll: usize,
+    pub error: Option<String>,
+}
+
 pub struct OpProgress {
     pub done: u32,
     pub total: u32,
@@ -542,6 +555,7 @@ pub enum Hover {
     Diagnostics,
     DialogButton(u8),
     TrashRow(usize),
+    ArchiveRow(usize),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -662,6 +676,8 @@ pub struct App {
     pub progress: Option<OpProgress>,
     pub trash: Option<TrashState>,
     pub trash_loading: bool,
+    pub archive_list: Option<ArchiveListState>,
+    pub archive_list_handle: Option<crate::ops::Handle>,
     foreign_paste_pending: bool,
     pub op_tx: std::sync::mpsc::Sender<crate::ops::Msg>,
     pub op_rx: std::sync::mpsc::Receiver<crate::ops::Msg>,
@@ -861,6 +877,8 @@ impl App {
             progress: None,
             trash: None,
             trash_loading: false,
+            archive_list: None,
+            archive_list_handle: None,
             foreign_paste_pending: false,
             op_tx,
             op_rx,
@@ -1254,23 +1272,14 @@ impl App {
                     None
                 }
             }
-            Cmd::ExtractArchive => {
+            Cmd::ExtractArchive | Cmd::ListArchive => {
                 let t = self.active_tab()?;
                 if t.len() == 0 {
                     return Some("This folder is empty");
                 }
-                let item = t.sel.min(t.len() - 1);
-                let name = t.name(item).to_ascii_lowercase();
-                if name.ends_with(".zip")
-                    || name.ends_with(".tar")
-                    || name.ends_with(".tar.gz")
-                    || name.ends_with(".tgz")
-                    || name.ends_with(".tar.zst")
-                    || name.ends_with(".tzst")
-                {
-                    None
-                } else {
-                    Some("Select a ZIP or TAR archive")
+                match self.selected_archive_name() {
+                    Some(_) => None,
+                    None => Some("Select a ZIP or TAR archive"),
                 }
             }
             Cmd::Trash | Cmd::PermanentDelete => {
@@ -1440,6 +1449,7 @@ impl App {
             Cmd::CompressTarGz => self.prompt_compress(ArchiveFormat::TarGz),
             Cmd::CompressTarZst => self.prompt_compress(ArchiveFormat::TarZst),
             Cmd::ExtractArchive => self.prompt_extract(),
+            Cmd::ListArchive => self.prompt_archive_list(),
             Cmd::Undo => self.undo_last(),
             Cmd::Edit => self.open_external(),
             Cmd::CopyPath => self.copy_paths_text(CopyKind::Full),
@@ -3263,6 +3273,50 @@ impl App {
         self.start_edit(EditTarget::ExtractName);
     }
 
+    /// File name of the selected archive, if the active selection names a
+    /// supported archive.
+    fn selected_archive_name(&self) -> Option<String> {
+        let t = self.active_tab()?;
+        if t.len() == 0 {
+            return None;
+        }
+        let name = t.name(t.sel.min(t.len() - 1)).to_ascii_lowercase();
+        if name.ends_with(".zip")
+            || name.ends_with(".tar")
+            || name.ends_with(".tar.gz")
+            || name.ends_with(".tgz")
+            || name.ends_with(".tar.zst")
+            || name.ends_with(".tzst")
+        {
+            Some(name)
+        } else {
+            None
+        }
+    }
+
+    /// Open the read-only archive inspector for the selected archive. Listing
+    /// happens on the bounded `ms-archive-list` worker; the UI thread never
+    /// reads archive headers or content.
+    fn prompt_archive_list(&mut self) {
+        let t = self.active_tab();
+        let Some(archive) = t.map(|t| t.path(t.sel.min(t.len().saturating_sub(1)))) else {
+            return;
+        };
+        self.archive_list = Some(ArchiveListState {
+            archive: archive.clone(),
+            entries: Vec::new(),
+            truncated: false,
+            loading: true,
+            sel: 0,
+            scroll: 0,
+            error: None,
+        });
+        self.overlay = Overlay::ArchiveList;
+        let handle = crate::ops::start_archive_list(archive, self.op_tx.clone());
+        self.archive_list_handle = Some(handle);
+        self.invalidate_all();
+    }
+
     fn prompt_transfer(&mut self, move_: bool) {
         let sources = self.operation_paths();
         if sources.is_empty() {
@@ -3444,6 +3498,25 @@ impl App {
                     self.invalidate_all();
                 }
             }
+            crate::ops::Msg::ArchiveListing {
+                archive,
+                entries,
+                truncated,
+                error,
+            } => {
+                self.archive_list_handle = None;
+                self.archive_list = Some(ArchiveListState {
+                    archive,
+                    entries,
+                    truncated,
+                    loading: false,
+                    sel: 0,
+                    scroll: 0,
+                    error,
+                });
+                self.overlay = Overlay::ArchiveList;
+                self.invalidate_all();
+            }
             crate::ops::Msg::NeedPolicy {
                 conflicts,
                 responder,
@@ -3466,6 +3539,7 @@ impl App {
                 } else {
                     self.overlay = Overlay::None;
                 }
+                self.archive_list_handle = None;
                 self.set_msg(
                     &format!(
                         "Completed {} item(s), {} skipped, {} bytes",
@@ -4461,6 +4535,21 @@ impl App {
                 }
                 Hover::None
             }
+            Overlay::ArchiveList => {
+                let r = self.archive_list_rect();
+                if r.contains(x, y) {
+                    for (i, rr) in self.archive_list_rows(r).iter().enumerate() {
+                        if rr.contains(x, y) {
+                            let Some(a) = &self.archive_list else { break };
+                            let idx = a.scroll + i;
+                            if idx < a.entries.len() {
+                                return Hover::ArchiveRow(i);
+                            }
+                        }
+                    }
+                }
+                Hover::None
+            }
             _ => Hover::None,
         }
     }
@@ -4483,6 +4572,13 @@ impl App {
                 Overlay::Help => {
                     self.help_scroll = self.help_scroll.saturating_add_signed(dir as isize);
                     self.invalidate_all();
+                }
+                Overlay::ArchiveList => {
+                    if let Some(a) = &mut self.archive_list {
+                        let max = a.entries.len().saturating_sub(10);
+                        a.scroll = a.scroll.saturating_add_signed(dir as isize).min(max);
+                        self.invalidate_all();
+                    }
                 }
                 _ => {}
             }
@@ -5603,6 +5699,34 @@ impl App {
                 KEY_DELETE => self.confirm_delete_trash(),
                 _ => {}
             },
+            Overlay::ArchiveList => match sym {
+                KEY_ESCAPE => {
+                    if let Some(h) = self.archive_list_handle.take() {
+                        h.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+                    }
+                    self.archive_list = None;
+                    self.overlay = Overlay::None;
+                }
+                KEY_UP => {
+                    if let Some(a) = &mut self.archive_list {
+                        a.sel = a.sel.saturating_sub(1);
+                        if a.sel < a.scroll {
+                            a.scroll = a.sel;
+                        }
+                    }
+                }
+                KEY_DOWN => {
+                    if let Some(a) = &mut self.archive_list {
+                        if a.sel + 1 < a.entries.len() {
+                            a.sel += 1;
+                        }
+                        if a.sel >= a.scroll + 10 {
+                            a.scroll = a.sel + 1 - 10;
+                        }
+                    }
+                }
+                _ => {}
+            },
             Overlay::Menu => match sym {
                 KEY_ESCAPE | KEY_F10 => self.overlay = Overlay::None,
                 KEY_UP => self.menu.sel = self.menu.sel.saturating_sub(1),
@@ -6295,6 +6419,26 @@ impl App {
                     self.invalidate_all();
                 }
             }
+            Overlay::ArchiveList => {
+                let r = self.archive_list_rect();
+                for (i, rr) in self.archive_list_rows(r).iter().enumerate() {
+                    if rr.contains(x, y) {
+                        if let Some(a) = &mut self.archive_list {
+                            let idx = a.scroll + i;
+                            if idx < a.entries.len() {
+                                a.sel = idx;
+                            }
+                        }
+                        self.invalidate_all();
+                        return;
+                    }
+                }
+                if !r.contains(x, y) {
+                    self.archive_list = None;
+                    self.overlay = Overlay::None;
+                    self.invalidate_all();
+                }
+            }
             Overlay::Menu => {
                 let r = self.menu_rect();
                 let entries = self.menu_entries();
@@ -6328,6 +6472,7 @@ impl App {
             Overlay::Conflict => self.conflict_rect(),
             Overlay::Operation => self.operation_rect(),
             Overlay::Trash => self.trash_rect(),
+            Overlay::ArchiveList => self.archive_list_rect(),
             Overlay::Menu => return false,
             Overlay::None => return false,
         };
@@ -6657,6 +6802,17 @@ impl App {
             .collect()
     }
 
+    pub fn archive_list_rect(&self) -> Rect {
+        self.dialog_rect(0.74, 0.74)
+    }
+
+    pub fn archive_list_rows(&self, r: Rect) -> Vec<Rect> {
+        let top = r.y + 64;
+        (0..10)
+            .map(|i| Rect::new(r.x + 16, top + i * 30, r.w - 32, 28))
+            .collect()
+    }
+
     pub fn trash_buttons(&self, r: Rect) -> [Rect; 5] {
         let w = (r.w - 80) / 5;
         [
@@ -6718,6 +6874,9 @@ impl App {
                 (Cmd::Move, "Move to pane".into()),
                 (Cmd::Trash, "Move to Trash".into()),
                 (Cmd::PermanentDelete, "Delete permanently…".into()),
+                (Cmd::CompressZip, "Compress to ZIP…".into()),
+                (Cmd::ExtractArchive, "Extract archive…".into()),
+                (Cmd::ListArchive, "Inspect archive…".into()),
             ],
             MenuKind::Sort => {
                 let Some(t) = self.active_tab() else {
@@ -8496,6 +8655,7 @@ pub fn menu_items() -> &'static [(Cmd, &'static str)] {
         (Cmd::WorkspaceRestore, "Restore workspace…"),
         (Cmd::CompressZip, "Compress to ZIP…"),
         (Cmd::ExtractArchive, "Extract archive…"),
+        (Cmd::ListArchive, "Inspect archive…"),
         (Cmd::Properties, "Properties"),
         (Cmd::Settings, "Settings"),
         (Cmd::ToggleDiagnostics, "Diagnostics"),

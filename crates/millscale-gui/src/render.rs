@@ -182,6 +182,7 @@ pub fn scene(app: &App, p: &mut Pen) {
         Overlay::Conflict => draw_conflict(app, p),
         Overlay::Operation => draw_operation(app, p),
         Overlay::Trash => draw_trash(app, p),
+        Overlay::ArchiveList => draw_archive_list(app, p),
     }
     if let Some(action) = app.settings_ui.mouse_capture {
         draw_mouse_capture(app, p, action);
@@ -1922,7 +1923,9 @@ fn command_icon(cmd: commands::Cmd) -> Icon {
         Move => Icon::Move,
         NewFolder => Icon::Plus,
         Trash | OpenTrash | RestoreTrashTo | EmptyTrash => Icon::Trash,
-        CompressZip | CompressTarGz | CompressTarZst | ExtractArchive => Icon::Archive,
+        CompressZip | CompressTarGz | CompressTarZst | ExtractArchive | ListArchive => {
+            Icon::Archive
+        }
         Terminal => Icon::Terminal,
         Menu => Icon::Menu,
         Open => Icon::FolderOpen,
@@ -4533,4 +4536,143 @@ fn ellipsize_around(
         before.push(*c);
     }
     (shown, before)
+}
+
+fn draw_archive_list(app: &App, p: &mut Pen) {
+    scrim(p, app.x.w as i32, app.x.h as i32);
+    let r = app.archive_list_rect();
+    let title = app
+        .archive_list
+        .as_ref()
+        .map(|a| a.archive.display().to_string())
+        .unwrap_or_else(|| "Archive".into());
+    dialog_head(app, p, r, Icon::Archive, "Archive contents");
+    p.text_fit(
+        p.m.type_.tiny,
+        false,
+        r.x + 46,
+        r.y + 46,
+        &title,
+        r.w - 96,
+        th::TEXT_FAINT,
+    );
+    p.text(
+        p.m.type_.tiny,
+        false,
+        r.x + 16,
+        r.y + 74,
+        "Name",
+        th::TEXT_FAINT,
+    );
+    p.text_right(
+        p.m.type_.tiny,
+        false,
+        r.right() - 200,
+        r.y + 74,
+        "Modified",
+        th::TEXT_FAINT,
+    );
+    p.text_right(
+        p.m.type_.tiny,
+        false,
+        r.right() - 16,
+        r.y + 74,
+        "Size",
+        th::TEXT_FAINT,
+    );
+    if let Some(state) = &app.archive_list {
+        if state.loading {
+            p.text_center(
+                p.m.type_.body,
+                false,
+                r.x + r.w / 2,
+                r.y + 160,
+                "Reading archive…",
+                th::TEXT_DIM,
+            );
+        } else if let Some(err) = &state.error {
+            p.text_fit(
+                p.m.type_.small,
+                false,
+                r.x + 16,
+                r.y + 130,
+                err,
+                r.w - 32,
+                th::ERR,
+            );
+        } else if state.entries.is_empty() {
+            p.text_center(
+                p.m.type_.body,
+                false,
+                r.x + r.w / 2,
+                r.y + 160,
+                "Archive has no entries",
+                th::TEXT_DIM,
+            );
+        }
+        for (i, rr) in app.archive_list_rows(r).iter().enumerate() {
+            let idx = state.scroll + i;
+            let Some(e) = state.entries.get(idx) else {
+                break;
+            };
+            let selected = idx == state.sel;
+            if selected {
+                p.round(*rr, th::RADIUS_SMALL, th::SEL_ROW);
+            } else if app.hover == Hover::ArchiveRow(i) {
+                p.round(*rr, th::RADIUS_SMALL, th::HOVER);
+            }
+            let fg = if selected { th::SEL_TEXT } else { th::TEXT };
+            let name: String = if e.is_dir {
+                format!("{}/", e.name)
+            } else {
+                e.name.clone()
+            };
+            let weight = p.m.type_.small;
+            p.text_fit(
+                weight,
+                selected,
+                rr.x + 8,
+                p.base(*rr, weight),
+                &name,
+                rr.w - 220,
+                fg,
+            );
+            p.text(
+                p.m.type_.tiny,
+                false,
+                rr.x + rr.w - 186,
+                p.base(*rr, p.m.type_.tiny),
+                &e.date,
+                if selected {
+                    th::SEL_TEXT
+                } else {
+                    th::TEXT_FAINT
+                },
+            );
+            if !e.is_dir {
+                p.text_right(
+                    p.m.type_.tiny,
+                    false,
+                    rr.right() - 8,
+                    p.base(*rr, p.m.type_.tiny),
+                    &fmt_size(e.size),
+                    if selected {
+                        th::SEL_TEXT
+                    } else {
+                        th::TEXT_FAINT
+                    },
+                );
+            }
+        }
+        if state.truncated {
+            p.text(
+                p.m.type_.tiny,
+                false,
+                r.x + 16,
+                r.bottom() - 28,
+                "Listing truncated at the 10 000-entry bound.",
+                th::TEXT_FAINT,
+            );
+        }
+    }
 }

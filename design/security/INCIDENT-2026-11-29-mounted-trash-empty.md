@@ -200,7 +200,7 @@ supervised process against the storage owner's own copies.
 | Restrict Empty Trash to home root, document scope (`94fa32d`) | shipped 2026-11-29 |
 | Incident record preserved (this file) | shipped |
 | Operations audit across all source-modifying operations (`OPERATIONS-AUDIT-2026-11-29.md`) | shipped |
-| ADR-0009 §8 injectable mount table + root resolver, with regression tests proving mounted roots cannot be swept | this session |
-| Refuse uid fallback to `"0"` when `/proc/self/status` is unreadable | this session |
-| Refuse sweep when home `files/` or `info/` is a symlink or not a directory; pair item and record removal | this session |
+| ADR-0009 §8 injectable mount table + root resolver, with regression tests proving mounted roots cannot be swept | shipped — `4feac9e` |
+| Refuse uid fallback to `"0"` when `/proc/self/status` is unreadable | shipped — `4feac9e` |
+| Refuse sweep when home `files/` or `info/` is a symlink or not a directory; pair item and record removal | shipped — `4feac9e` |
 | Testing procedure: destructive-operation fixtures must use injected roots, never real `/proc/self/mounts` resolution | this session (rule recorded in the ops audit) |
