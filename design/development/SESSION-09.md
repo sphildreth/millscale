@@ -28,6 +28,8 @@ is the durable continuation record.
 | `c83a220`, `158c417` | **MS-301 packaging.** Reproducible two-run build script,
   rootless clean-room Fedora root script, desktop-entry category fix, install/
   uninstall verification, evidence and user/engineering docs. |
+| `cb85eab` | Wayland scaled-presentation fix: physical source stride; integer 2x verified. |
+| `0a1c2f3` | Wayland clipboard: wl_data_device source (URI list/text) and asynchronous paste into the confirmation path; verified with wl-copy/wl-paste. |
 | `dbc7df3` | Final packaging evidence: source `158c417`, three byte-identical
   RPMs; clean-room install/remove log. |
 
