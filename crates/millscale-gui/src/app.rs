@@ -311,6 +311,7 @@ pub enum Overlay {
     Operation,
     Trash,
     ArchiveList,
+    ActionPick,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -501,6 +502,12 @@ pub struct TrashState {
     pub error: Option<String>,
 }
 
+/// Picker state for configured custom actions (MS-210).
+pub struct ActionPickState {
+    pub sel: usize,
+    pub scroll: usize,
+}
+
 /// Inspector state for the archive-listing overlay: a read-only view of one
 /// archive's entries, filled by the bounded `ms-archive-list` worker.
 pub struct ArchiveListState {
@@ -685,6 +692,7 @@ pub struct App {
     pub trash_loading: bool,
     pub archive_list: Option<ArchiveListState>,
     pub archive_list_handle: Option<crate::ops::Handle>,
+    pub action_pick: Option<ActionPickState>,
     foreign_paste_pending: bool,
     pub op_tx: std::sync::mpsc::Sender<crate::ops::Msg>,
     pub op_rx: std::sync::mpsc::Receiver<crate::ops::Msg>,
@@ -891,6 +899,7 @@ impl App {
             trash_loading: false,
             archive_list: None,
             archive_list_handle: None,
+            action_pick: None,
             foreign_paste_pending: false,
             op_tx,
             op_rx,
@@ -1294,6 +1303,13 @@ impl App {
                     None => Some("Select a ZIP or TAR archive"),
                 }
             }
+            Cmd::RunCustomAction => {
+                if self.cfg.actions.is_empty() {
+                    Some("No custom actions are configured")
+                } else {
+                    None
+                }
+            }
             Cmd::Trash | Cmd::PermanentDelete => {
                 let t = self.active_tab()?;
                 if t.len() == 0 {
@@ -1462,6 +1478,7 @@ impl App {
             Cmd::CompressTarZst => self.prompt_compress(ArchiveFormat::TarZst),
             Cmd::ExtractArchive => self.prompt_extract(),
             Cmd::ListArchive => self.prompt_archive_list(),
+            Cmd::RunCustomAction => self.open_action_pick(),
             Cmd::Undo => self.undo_last(),
             Cmd::Edit => self.open_external(),
             Cmd::CopyPath => self.copy_paths_text(CopyKind::Full),
@@ -3329,6 +3346,60 @@ impl App {
         self.invalidate_all();
     }
 
+    /// Open the explicit custom-action picker. Actions are user-configured
+    /// argv templates; the picker only chooses which one to run.
+    fn open_action_pick(&mut self) {
+        if self.cfg.actions.is_empty() {
+            self.set_msg("No custom actions are configured", true);
+            return;
+        }
+        self.action_pick = Some(ActionPickState { sel: 0, scroll: 0 });
+        self.overlay = Overlay::ActionPick;
+        self.invalidate_all();
+    }
+
+    pub fn action_pick_list(&self) -> Vec<String> {
+        self.cfg.actions.iter().map(|a| a.name.clone()).collect()
+    }
+
+    /// Expand and launch the chosen action on its own detached worker. The
+    /// expansion is literal argv substitution; no shell is evaluated.
+    fn choose_action(&mut self, idx: usize) {
+        let Some(a) = self.cfg.actions.get(idx).cloned() else {
+            return;
+        };
+        let dir = self
+            .active_tab()
+            .map(|t| t.cwd.clone())
+            .unwrap_or_else(|| PathBuf::from("/"));
+        let selected = self.selected_paths();
+        let argv = match crate::actions::expand_argv(&a.argv, &selected, &dir) {
+            Ok(argv) => argv,
+            Err(e) => {
+                self.set_msg(&format!("action '{}': {e}", a.name), true);
+                return;
+            }
+        };
+        self.overlay = Overlay::None;
+        self.action_pick = None;
+        self.invalidate_all();
+        let tx = self.work.msg_tx();
+        crate::actions::spawn_and_report(argv, dir, tx);
+        self.set_msg(&format!("Running action: {}", a.name), false);
+    }
+
+    pub fn action_pick_rect(&self) -> Rect {
+        self.dialog_rect(0.6, 0.6)
+    }
+
+    pub fn action_pick_rows(&self, r: Rect) -> Vec<Rect> {
+        let n = self.action_pick_list().len();
+        let top = r.y + 64;
+        (0..n.min(10))
+            .map(|i| Rect::new(r.x + 16, top + (i as i32) * 30, r.w - 32, 28))
+            .collect()
+    }
+
     fn prompt_transfer(&mut self, move_: bool) {
         let sources = self.operation_paths();
         if sources.is_empty() {
@@ -4562,6 +4633,17 @@ impl App {
                 }
                 Hover::None
             }
+            Overlay::ActionPick => {
+                let r = self.action_pick_rect();
+                if r.contains(x, y) {
+                    for (i, rr) in self.action_pick_rows(r).iter().enumerate() {
+                        if rr.contains(x, y) {
+                            return Hover::ArchiveRow(i);
+                        }
+                    }
+                }
+                Hover::None
+            }
             _ => Hover::None,
         }
     }
@@ -4589,6 +4671,24 @@ impl App {
                     if let Some(a) = &mut self.archive_list {
                         let max = a.entries.len().saturating_sub(10);
                         a.scroll = a.scroll.saturating_add_signed(dir as isize).min(max);
+                        self.invalidate_all();
+                    }
+                }
+                Overlay::ActionPick => {
+                    let n = self.action_pick_list().len();
+                    if n > 0
+                        && let Some(a) = &mut self.action_pick
+                    {
+                        a.sel = a
+                            .sel
+                            .saturating_add_signed(dir as isize)
+                            .min(n.saturating_sub(1));
+                        if a.sel >= a.scroll + 10 {
+                            a.scroll = a.sel + 1 - 10;
+                        }
+                        if a.sel < a.scroll {
+                            a.scroll = a.sel;
+                        }
                         self.invalidate_all();
                     }
                 }
@@ -5711,6 +5811,33 @@ impl App {
                 KEY_DELETE => self.confirm_delete_trash(),
                 _ => {}
             },
+            Overlay::ActionPick => match sym {
+                KEY_ESCAPE => {
+                    self.action_pick = None;
+                    self.overlay = Overlay::None;
+                }
+                KEY_UP => {
+                    if let Some(a) = &mut self.action_pick {
+                        a.sel = a.sel.saturating_sub(1);
+                        a.scroll = a.scroll.min(a.sel);
+                    }
+                }
+                KEY_DOWN => {
+                    let n = self.action_pick_list().len();
+                    if let Some(a) = &mut self.action_pick {
+                        a.sel = (a.sel + 1).min(n.saturating_sub(1));
+                        if a.sel >= a.scroll + 10 {
+                            a.scroll = a.sel + 1 - 10;
+                        }
+                    }
+                }
+                KEY_RETURN => {
+                    if let Some(a) = self.action_pick.take() {
+                        self.choose_action(a.sel);
+                    }
+                }
+                _ => {}
+            },
             Overlay::ArchiveList => match sym {
                 KEY_ESCAPE => {
                     if let Some(h) = self.archive_list_handle.take() {
@@ -6451,6 +6578,22 @@ impl App {
                     self.invalidate_all();
                 }
             }
+            Overlay::ActionPick => {
+                let r = self.action_pick_rect();
+                for (i, rr) in self.action_pick_rows(r).iter().enumerate() {
+                    if rr.contains(x, y) {
+                        if let Some(scroll) = self.action_pick.as_ref().map(|a| a.scroll) {
+                            self.choose_action(scroll + i);
+                        }
+                        return;
+                    }
+                }
+                if !r.contains(x, y) {
+                    self.action_pick = None;
+                    self.overlay = Overlay::None;
+                    self.invalidate_all();
+                }
+            }
             Overlay::Menu => {
                 let r = self.menu_rect();
                 let entries = self.menu_entries();
@@ -6485,6 +6628,7 @@ impl App {
             Overlay::Operation => self.operation_rect(),
             Overlay::Trash => self.trash_rect(),
             Overlay::ArchiveList => self.archive_list_rect(),
+            Overlay::ActionPick => self.action_pick_rect(),
             Overlay::Menu => return false,
             Overlay::None => return false,
         };
@@ -6889,6 +7033,7 @@ impl App {
                 (Cmd::CompressZip, "Compress to ZIP…".into()),
                 (Cmd::ExtractArchive, "Extract archive…".into()),
                 (Cmd::ListArchive, "Inspect archive…".into()),
+                (Cmd::RunCustomAction, "Run custom action…".into()),
             ],
             MenuKind::Sort => {
                 let Some(t) = self.active_tab() else {
@@ -7678,6 +7823,26 @@ impl App {
                     self.fs_dirty.entry(p).or_insert_with(Instant::now);
                 }
             }
+            Msg::Action { result } => match result {
+                crate::actions::ActionOutcome::Exited {
+                    code: Some(0),
+                    summary,
+                } => {
+                    self.set_msg(&format!("custom action: {summary}"), false);
+                }
+                crate::actions::ActionOutcome::Exited {
+                    code: None,
+                    summary,
+                } => {
+                    self.set_msg(&format!("custom action: {summary}"), true);
+                }
+                crate::actions::ActionOutcome::Exited { summary, .. } => {
+                    self.set_msg(&format!("custom action: {summary}"), true);
+                }
+                crate::actions::ActionOutcome::Err(e) => {
+                    self.set_msg(&format!("custom action failed: {e}"), true);
+                }
+            },
         }
     }
 
@@ -8731,6 +8896,7 @@ pub fn menu_items() -> &'static [(Cmd, &'static str)] {
         (Cmd::CompressZip, "Compress to ZIP…"),
         (Cmd::ExtractArchive, "Extract archive…"),
         (Cmd::ListArchive, "Inspect archive…"),
+        (Cmd::RunCustomAction, "Run custom action…"),
         (Cmd::Properties, "Properties"),
         (Cmd::Settings, "Settings"),
         (Cmd::ToggleDiagnostics, "Diagnostics"),

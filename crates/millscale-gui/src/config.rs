@@ -246,6 +246,8 @@ pub struct Config {
     pub mouse_back_button: u8,
     pub mouse_forward_button: u8,
     pub terminal: Option<PathBuf>,
+    /// Explicit user-defined actions (MS-210).argv templates, never a shell.
+    pub actions: Vec<crate::actions::CustomAction>,
     pub bookmarks: Vec<Bookmark>,
     /// Active keyboard profile and user overrides. Built-in definitions are in
     /// `commands.rs`; only the active profile and explicit overrides persist.
@@ -285,6 +287,7 @@ impl Default for Config {
             mouse_back_button: 8,
             mouse_forward_button: 9,
             terminal: None,
+            actions: Vec::new(),
             bookmarks: Vec::new(),
             keyboard_profile: Profile::Millscale,
             keyboard_base: Builtin::Millscale,
@@ -507,6 +510,28 @@ impl Config {
                     Some(p) if p.is_absolute() => cfg.terminal = Some(p),
                     _ => bad(&mut warnings),
                 },
+                "action" => {
+                    if cfg.actions.len() >= crate::actions::ACTIONS_MAX {
+                        warnings.push(format!(
+                            "line {}: more than {} actions; ignored",
+                            n + 1,
+                            crate::actions::ACTIONS_MAX
+                        ));
+                        continue;
+                    }
+                    match crate::actions::parse_escaped_argv(v) {
+                        Some(a) => match crate::actions::check_action(&a.name, &a.argv) {
+                            Ok(()) => cfg.actions.push(a),
+                            Err(e) => {
+                                warnings.push(format!("line {}: action rejected: {e}", n + 1))
+                            }
+                        },
+                        None => warnings.push(format!(
+                            "line {}: action is malformed; expected name and argv elements",
+                            n + 1
+                        )),
+                    }
+                }
                 k if k.starts_with("thumbnail_preset.") => {
                     let name = &k["thumbnail_preset.".len()..];
                     let Some(preset) = ThumbSize::from_key(name) else {
@@ -637,6 +662,11 @@ impl Config {
         ));
         if let Some(t) = &self.terminal {
             s.push_str(&format!("terminal = {}\n", escape_path(t)));
+        }
+        for a in &self.actions {
+            if let Some(line) = crate::actions::encode_escaped_argv(a) {
+                s.push_str(&format!("action = {line}\n"));
+            }
         }
         s.push_str(&format!("default_layout = {}\n", self.layout.key()));
         s.push_str(&format!("image_thumbnails = {}\n", self.images));
@@ -1458,6 +1488,48 @@ mod tests {
         assert!(bookmark_remove(&mut list, 1));
         assert_eq!(list.len(), 2);
         assert!(!bookmark_remove(&mut list, 9));
+    }
+
+    #[test]
+    fn custom_actions_roundtrip_and_invalid_lines_are_rejected() {
+        let dir = std::env::temp_dir().join(format!("ms-cfg-act-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config");
+        std::fs::write(
+            &path,
+            "version = 3\naction = Slideshow /usr/bin/viewer --start %F\naction = Bad\naction = Empty  \naction = Embed /usr/bin/x --file=%f\n",
+        )
+        .unwrap();
+        let (cfg, warns) = Config::load_from(&path);
+        assert_eq!(cfg.actions.len(), 1, "{warns:?}");
+        assert_eq!(warns.len(), 3, "{warns:?}");
+        assert_eq!(cfg.actions[0].name, "Slideshow");
+        assert_eq!(cfg.actions[0].argv[1], "--start");
+        assert_eq!(cfg.actions[0].argv[2], "%F");
+        // Round-trip: save reloads identically.
+        cfg.save_to(&path).unwrap();
+        let (cfg2, warns2) = Config::load_from(&path);
+        assert!(warns2.is_empty(), "{warns2:?}");
+        assert_eq!(cfg2.actions, cfg.actions);
+        // Spaces, quotes and shell syntax survive as literal argv bytes.
+        let cfg3 = Config {
+            actions: vec![crate::actions::CustomAction {
+                name: "Tricky $(); \"quotes\"".into(),
+                argv: vec![
+                    "/usr/bin/x with spaces".into(),
+                    "arg; with; semis".into(),
+                    "%d".into(),
+                ],
+            }],
+            ..Config::default()
+        };
+        cfg3.save_to(&path).unwrap();
+        let (cfg4, warns4) = Config::load_from(&path);
+        assert!(warns4.is_empty(), "{warns4:?}");
+        assert_eq!(cfg4.actions[0].name, "Tricky $(); \"quotes\"");
+        assert_eq!(cfg4.actions[0].argv[1], "arg; with; semis");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

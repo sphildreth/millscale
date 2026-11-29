@@ -60,6 +60,11 @@ pub enum Msg {
         paths: Vec<PathBuf>,
         error: Option<String>,
     },
+    /// Completion of an explicit custom action (MS-210) run on its own
+    /// detached worker.
+    Action {
+        result: crate::actions::ActionOutcome,
+    },
 }
 
 enum AuxReq {

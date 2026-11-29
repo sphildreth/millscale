@@ -183,6 +183,7 @@ pub fn scene(app: &App, p: &mut Pen) {
         Overlay::Operation => draw_operation(app, p),
         Overlay::Trash => draw_trash(app, p),
         Overlay::ArchiveList => draw_archive_list(app, p),
+        Overlay::ActionPick => draw_action_pick(app, p),
     }
     if let Some(action) = app.settings_ui.mouse_capture {
         draw_mouse_capture(app, p, action);
@@ -1926,6 +1927,7 @@ fn command_icon(cmd: commands::Cmd) -> Icon {
         CompressZip | CompressTarGz | CompressTarZst | ExtractArchive | ListArchive => {
             Icon::Archive
         }
+        RunCustomAction => Icon::Terminal,
         Terminal => Icon::Terminal,
         Menu => Icon::Menu,
         Open => Icon::FolderOpen,
@@ -4674,5 +4676,56 @@ fn draw_archive_list(app: &App, p: &mut Pen) {
                 th::TEXT_FAINT,
             );
         }
+    }
+}
+
+fn draw_action_pick(app: &App, p: &mut Pen) {
+    scrim(p, app.x.w as i32, app.x.h as i32);
+    let r = app.action_pick_rect();
+    dialog_head(app, p, r, Icon::Terminal, "Run custom action");
+    let list = app.action_pick_list();
+    if list.is_empty() {
+        p.text_center(
+            p.m.type_.body,
+            false,
+            r.x + r.w / 2,
+            r.y + 120,
+            "No custom actions are configured",
+            th::TEXT_DIM,
+        );
+        return;
+    }
+    p.text(
+        p.m.type_.tiny,
+        false,
+        r.x + 16,
+        r.y + 58,
+        "Actions come from the configuration; they run argv directly, never a shell.",
+        th::TEXT_FAINT,
+    );
+    let Some(state) = &app.action_pick else {
+        return;
+    };
+    for (i, rr) in app.action_pick_rows(r).iter().enumerate() {
+        let idx = state.scroll + i;
+        let Some(name) = list.get(idx) else {
+            break;
+        };
+        let selected = idx == state.sel;
+        if selected {
+            p.round(*rr, th::RADIUS_SMALL, th::SEL_ROW);
+        } else if app.hover == Hover::ArchiveRow(i) {
+            p.round(*rr, th::RADIUS_SMALL, th::HOVER);
+        }
+        let fg = if selected { th::SEL_TEXT } else { th::TEXT };
+        p.text_fit(
+            p.m.type_.small,
+            selected,
+            rr.x + 8,
+            p.base(*rr, p.m.type_.small),
+            name,
+            rr.w - 16,
+            fg,
+        );
     }
 }
