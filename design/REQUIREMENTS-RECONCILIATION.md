@@ -2,8 +2,8 @@
 
 Status: planning record, 2026-11-28; implementation followed in Session 04. The
 gap analysis below was correct at the time and the M2 items (MS-109..MS-113) are now
-implemented; M3 items remain design-only. See `development/SESSION-04.md` for
-measured evidence. This record originally changed no application behaviour. It
+implemented; M3 items remain design-only. See `development/SESSION-04.md` and
+`development/SESSION-05.md` for measured evidence and the M0/M1/M2 closure record. This record originally changed no application behaviour. It
 maps each requirement onto what exists, consolidates duplicates, records the
 decisions that need an ADR, and defines backlog items with measurable acceptance
 evidence. The authoritative task breakdown is in [ROADMAP.md](ROADMAP.md); the

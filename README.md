@@ -43,7 +43,9 @@ The media path is pure Rust: decoders run in isolated worker processes, thumbnai
 are cached under an application-owned XDG directory, and no FFmpeg or desktop
 thumbnailer is used at runtime.
 
-This is a **read-only alpha**. Browsing, previews, thumbnails, selection, panes,
+Milestones M0–M2 are closed for the supported format matrix; M3 (safe source
+modifying operations) is not approved. This is a **read-only alpha**. Browsing,
+previews, thumbnails, selection, panes,
 tabs, bookmarks, independent sorting, continuous thumbnail sizing, URI and path
 clipboard commands, window placement, terminal launch and the
 keyboard/customization system are enabled. Rename, copy/move to pane, new folder,

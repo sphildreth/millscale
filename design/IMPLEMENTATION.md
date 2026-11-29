@@ -214,6 +214,26 @@ archive/trash/network operations, paste and all source-modifying commands, nativ
 Wayland positioning and full UI HiDPI scaling. These remain M3/Phase-2 items with
 explicit owners; no fake controls were added.
 
+## Session 05 — M0/M1/M2 closure
+
+Status: engineering evidence recorded in
+[`development/SESSION-05.md`](development/SESSION-05.md). `v0.0.1` points at the
+CI-green pre-Session-04 tree; `v0.0.1-import` preserves the imported baseline.
+`cargo deny check` now passes with a documented `ttf-parser` advisory exception.
+
+| Package | Status | Evidence |
+|---|---|---|
+| CE-01 aggregate worker ceiling | complete | `worker_mem_mb` divided into per-worker `RLIMIT_AS`; unit, kernel-limit and OOM tests |
+| CE-02 named workspaces | complete | Separate bounded store; save/restore/rename/delete prompts; round-trip and bounds tests |
+| CE-03 1M/8k/legacy corpus | complete on synthetic evidence | 1M sort/paint, 8k gallery, 96 MP4 decode, 18-file codec matrix; AVI/MKV inventory added |
+| CE-04 slow-mount isolation | complete | FUSE/SFTP 300 ms delay; UI paints while listing is pending |
+| CE-05 fuzz/soak/Nemo | complete/pending append | 4×120 s fuzz, Nemo observation, final 30-minute soak |
+| CE-06 M0 CI/tag/audit | complete with historical failure note | CI success on pre-Session-04 tree and current tree; baseline link failure documented |
+
+Residual limits are explicit: WMV1 unsupported, WMV3/VC-1 unverified for lack of
+legal samples, and the old <200 MiB integrated memory/4K frame targets remain
+measured misses. These are not silently included as passes.
+
 ## How to work
 
 Each coding task begins with an issue and explicit acceptance criteria. Architect

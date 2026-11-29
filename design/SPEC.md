@@ -152,7 +152,8 @@ delete. Fail closed on ambiguity. Explicit safety tests and review before enabli
 ## Daily-driver feature contracts (R15–R24)
 
 Status: R15–R17 and R20–R21 (bookmarks, sorting, thumbnails, X11 placement and
-path clipboard) are implemented in Session 04. Archive, trash and network
+path clipboard) are implemented in Session 04 and included in the Session 05
+M2 closure on the supported format matrix. Archive, trash and network
 contracts remain proposed and do not enable M3 operations. Reconciliation,
 current-state evidence and sequencing are in
 [REQUIREMENTS-RECONCILIATION.md](REQUIREMENTS-RECONCILIATION.md).

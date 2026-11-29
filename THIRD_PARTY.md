@@ -82,3 +82,19 @@ Its SHA-256 prefix is `e9076e5b999ebbc0`.
 FFmpeg-generated fixture, retained solely to keep the bounds and panic-containment
 tests honest. They contain no personal data. Generate them again from the
 synthetic seed; do not substitute user files.
+
+## Session 05 dependency and fixture notes
+
+- Workspace packages are marked `publish = false`; path dependencies are pinned by
+  `Cargo.lock`. `cargo deny check` allows wildcard workspace paths only for these
+  private packages.
+- `RUSTSEC-2026-0192` (`ttf-parser` unmaintained via `fontdue`) is an explicit,
+  documented exception in `deny.toml`: no maintained pure-Rust drop-in provides the
+  same API, and only locally supplied font files are parsed. Re-review when
+  `fontdue` changes its parser dependency or when text rendering is replaced.
+- Session 05's larger synthetic corpus is generated, not redistributed:
+  96 MP4/H.264 files at 160×90–1280×720, an 18-file MP4/HEVC/MKV/AVI/WMV matrix,
+  8,000 generated photo copies, and 1M empty directory entries. Commands and
+  counts are recorded in `design/development/SESSION-05.md`; no personal media is
+  used. WMV1 remains explicitly unsupported; WMV3/VC-1 remain unverified because
+  no legally distributable sample was available.

@@ -414,3 +414,32 @@ screenshots under `design/ui/implementation/session-04/`, and measurements in
 
 Do not treat this table as permission to publish a release, tag, or enable write
 operations.
+
+## Status after Session 05 (M0/M1/M2 evidence closure)
+
+Evidence: [`development/SESSION-05.md`](development/SESSION-05.md),
+[`PERFORMANCE.md`](PERFORMANCE.md), Session 04 captures. CI success:
+[`46206250965`](https://github.com/sphildreth/millscale/actions/runs/46206250965)
+on `5b41c57`; `v0.0.1` tag on the CI-green pre-Session-04 tree (`1a4f832`).
+`v0.0.1-import` preserves the historical import commit `48759f6`; its CI run failed
+on the old workflow's missing `libxcb`, remediated by `1d5c41e` and documented.
+
+| Item | Status | Evidence / residual |
+|---|---|---|
+| M0 — reproducible baseline | closed with documented historical CI link failure | local reproduction; CI success on the pre-Session-04 tree; `v0.0.1`; `cargo deny check` passes with reviewed `ttf-parser` exception |
+| M1 — trustworthy foundation | closed on synthetic/legal evidence | MS-010/012/013/020/021/030/031/032/040/108 evidence below; real-media corpus and external audit replaced by maintainer-accepted synthetic evidence/internal review |
+| M2 — media workspace alpha | closed for supported format matrix | named workspaces, usability, previews, sorting; WMV1 unsupported and WMV3/VC-1 unverified are explicitly outside claimed coverage |
+| MS-011 — unsafe/ABI/parser audit | passed internally (maintainer-accepted) | Session 01/02 audits plus Session 05 review; no independent external auditor for a single-maintainer project |
+| MS-013 — fuzzing | passed bounded campaign | 4 targets × 120 s, 0 crashes, new units retained |
+| MS-021 — MP4 regression | passed on synthetic 96-file corpus | 96/96 probe and decode; existing PSNR/padding gates |
+| MS-022 — codec inventory | passed on synthetic matrix | 18/18 probe; AVI/MKV inventory support added; no real corpus |
+| MS-031 — navigation/sorting | passed | 1M entries: 243.6 ms enumeration, 742.7 ms first listing paint, pending 0 |
+| MS-032 — slow mount isolation | passed | FUSE/SFTP + 300 ms delay: first UI paint 12.9 ms while slow pane listing took 2.42 s |
+| MS-040 — reliability/performance | pending final 30-minute run | final soak figures appended to Session 05 |
+| MS-108 — aggregate memory ceiling | passed | `worker_mem_mb` divides a hard `RLIMIT_AS` budget; kernel-limit and fault tests |
+| MS-101/MS-102 — codec coverage | passed for supported synthetic matrix; WMV3/VC-1 unverified, WMV1 unsupported | generated MP4/HEVC/MKV/AVI/WMV2 matrix; no legal WMV3/VC1 sample |
+| MS-104/105/107/109–113 | passed (Session 02–04 evidence) | previews, 1M/8k measurements, clipboard, bookmarks, sorting, thumbnails, window placement |
+
+Milestone closure means the engineering gates and available evidence are
+recorded. It is not a claim of real-world format coverage for WMV1/WMV3/VC-1 or
+the <200 MiB integrated process target; both residuals remain visible above.

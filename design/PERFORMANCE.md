@@ -203,3 +203,75 @@ latency reflects painting a 3840×2160 damaged window, not compositor presentati
 or input latency. No Nemo comparison was run. The aggregate memory target remains
 open as MS-108. External clipboard interoperability was verified manually with
 `xclip`; it is not part of the timing tables.
+
+## Session 05 measurements (M0/M1/M2 closure)
+
+Environment: release build, 1600×1000 unless noted, X11, synthetic fixtures under
+`/var/tmp/millscale-fixtures`. No personal media. Source page cache and thumbnail
+cache state are stated per run.
+
+### One-million-entry directory
+
+`d1000000` (1,000,064 entries), sort=size, no thumbnail cache, 20 s:
+
+| Metric | Result |
+|---|---|
+| Enumeration | 243.64 ms |
+| First listing paint | 742.71 ms |
+| Metadata batches | 197; p50 6.48 / p95 8.23 ms |
+| Metadata per entry | p50 1.59 µs |
+| App RSS | 236.7 MB |
+| CPU over run | 83.06% |
+| Pending at exit | 0 |
+
+### 8,000-photo gallery
+
+Cold thumbnail cache, 150×112 logical box, two panes, 20 s:
+
+| Metric | Result |
+|---|---|
+| First paint / first thumbnail | 14.47 / 26.04 ms |
+| Viewport complete | 87.24 ms |
+| Submitted/decoded/cache hits | 15 / 15 / 0 |
+| App / aggregate RSS | 60.4 / 79.0 MiB |
+| CPU average | 0.65% |
+| Pending at exit | 0 |
+
+### Slow FUSE/SFTP mount
+
+rclone SFTP server → 300 ms/direction TCP delay → FUSE mount; slow tree on the
+left, local fixture on the right, 12 s:
+
+| Metric | Result |
+|---|---|
+| First UI paint | 12.87 ms |
+| First listing paint (slow pane) | 2420.18 ms |
+| Paints/frames | 3 / 3 |
+| CPU average | 1.33% |
+| Pending at exit | 0 |
+
+### MP4/codec corpus
+
+96 generated MP4/H.264 files: inventory 96/96, thumbnail decode 96/96.
+18-file MP4/HEVC/MKV/AVI/WMV2/WMV1 matrix: inventory 18/18; decode 15/18
+(two malformed ASF seeds and WMV1 refused by design). Existing PSNR/padding
+correctness tests pass.
+
+### Fuzzing
+
+4 × 120 s libFuzzer: asf 21 exec/s / 150 new units, mp4 69/123, content 2/88,
+cache 7558/0; 0 crashes; peak RSS 459/513/543/151 MB. Bounded campaign, not a
+proof of correctness.
+
+### Nemo comparison
+
+Nemo 6.8.3 window appeared 345–348 ms on the 1M directory (3 runs); RSS after 8 s
+231,772 KB. Nemo's listing-completion time was not instrumented. This is a
+launch/memory observation, not a speed ranking.
+
+### Interpretation
+
+The 4K software-renderer frame latency and the >200 MiB integrated memory target
+remain measured misses from Session 04; the new aggregate worker `RLIMIT_AS`
+ceiling is a hard worker-address-space bound, not a claim that the whole process
+target is met. Real-world codec success rates are not claimed.
