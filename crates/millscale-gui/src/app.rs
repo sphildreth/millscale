@@ -655,6 +655,13 @@ pub struct App {
 
     pub work: Work,
     pub rx: Receiver<Msg>,
+    /// Scoped inotify watcher for live directory change notifications.
+    pub watch: crate::watch::Watcher,
+    /// Last watch set sent to the watcher (throttled updates).
+    watch_sent: Option<Vec<PathBuf>>,
+    watch_last_send: Option<Instant>,
+    /// Directories with coalesced change events awaiting rescan.
+    fs_dirty: HashMap<PathBuf, Instant>,
     pub content: Engine,
     pub content_rx: Receiver<millscale_content::Msg>,
     pub cache: Option<Arc<DiskCache>>,
@@ -787,6 +794,7 @@ impl App {
         let metrics = Metrics::new(cfg.density, cfg.text_scale);
 
         let (work, rx) = Work::spawn(2, cfg.meta_workers as usize, 1);
+        let watch = crate::watch::Watcher::start(work.msg_tx());
         let cache = if args.no_cache {
             None
         } else {
@@ -857,6 +865,10 @@ impl App {
             next_tab: 1,
             work,
             rx,
+            watch,
+            watch_sent: None,
+            watch_last_send: None,
+            fs_dirty: HashMap::new(),
             content,
             content_rx,
             cache,
@@ -7655,6 +7667,17 @@ impl App {
                 ),
                 Err(e) => self.set_msg(&e, true),
             },
+            Msg::FsEvents { paths, error } => {
+                if let Some(e) = error {
+                    self.set_msg(&format!("live change notifications unavailable: {e}"), true);
+                    return;
+                }
+                for p in paths {
+                    // Keep the earliest unhandled instant so a burst rescans
+                    // once, after the debounce window, not once per event.
+                    self.fs_dirty.entry(p).or_insert_with(Instant::now);
+                }
+            }
         }
     }
 
@@ -7914,7 +7937,59 @@ impl App {
         self.fonts = Some(fonts);
     }
 
+    /// Deliver debounced directory-change rescans and keep the scoped watch
+    /// set in sync (at most one request per second). The watched set is exactly
+    /// what the user is browsing — never a recursive subtree — and rescans are
+    /// coalesced per directory over a 350 ms window.
+    fn tick_fs_watches(&mut self) {
+        let now = Instant::now();
+        if self
+            .watch_last_send
+            .is_none_or(|t| now.duration_since(t) >= Duration::from_secs(1))
+        {
+            let mut dirs: Vec<PathBuf> = Vec::new();
+            for id in self.visible_panes() {
+                if let Some(t) = self.pane(id).map(|p| p.tab())
+                    && !dirs.contains(&t.cwd)
+                {
+                    dirs.push(t.cwd.clone());
+                }
+            }
+            if self.watch_sent.as_ref() != Some(&dirs) {
+                self.watch.set(dirs.clone());
+                self.watch_sent = Some(dirs);
+                self.watch_last_send = Some(now);
+            }
+        }
+        let debounce = Duration::from_millis(crate::watch::REFRESH_DEBOUNCE_MS);
+        let due: Vec<PathBuf> = self
+            .fs_dirty
+            .iter()
+            .filter(|(_, t)| now.duration_since(**t) >= debounce)
+            .map(|(p, _)| p.clone())
+            .collect();
+        for dir in due {
+            self.fs_dirty.remove(&dir);
+            let mut reqs: Vec<(TabId, u64, PathBuf)> = Vec::new();
+            self.content.bump_generation();
+            for pane in &mut self.panes {
+                for tab in &mut pane.tabs {
+                    if tab.cwd == dir {
+                        let generation = self.work.gens.bump(tab.key);
+                        tab.generation = generation;
+                        tab.scanning = true;
+                        reqs.push((tab.key, generation, dir.clone()));
+                    }
+                }
+            }
+            for (key, generation, path) in reqs {
+                self.scan_now(key, generation, path);
+            }
+        }
+    }
+
     pub fn tick(&mut self) {
+        self.tick_fs_watches();
         if self.window_dirty && self.window_last_save.elapsed() >= Duration::from_secs(1) {
             self.save_window_record();
         }

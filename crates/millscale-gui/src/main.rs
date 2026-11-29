@@ -18,6 +18,7 @@ mod render;
 mod telemetry;
 mod terminal;
 mod theme;
+mod watch;
 mod window;
 mod work;
 mod workspaces;

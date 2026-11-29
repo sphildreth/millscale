@@ -10,6 +10,7 @@
 
 pub mod consts;
 pub mod fs;
+pub mod inotify;
 pub mod process;
 pub mod stat;
 pub mod timer;
@@ -24,6 +25,7 @@ pub struct Errno(pub i32);
 impl Errno {
     pub const EPERM: i32 = 1;
     pub const ENOENT: i32 = 2;
+    pub const EAGAIN: i32 = 11;
     pub const EINTR: i32 = 4;
     pub const EIO: i32 = 5;
     pub const ENXIO: i32 = 6;

@@ -112,3 +112,6 @@ pub const CLOCK_MONOTONIC_RAW: i32 = 4;
 pub const fn page_align(n: usize) -> usize {
     (n + 4095) & !4095
 }
+pub const SYS_inotify_init1: usize = 294;
+pub const SYS_inotify_add_watch: usize = 254;
+pub const SYS_inotify_rm_watch: usize = 255;

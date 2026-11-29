@@ -53,6 +53,13 @@ pub enum Msg {
     Terminal {
         result: Result<crate::terminal::Launch, String>,
     },
+    /// Coalesced directory-change batches from the scoped inotify watcher.
+    /// An `error` with no paths means the watcher could not start; the app
+    /// falls back to manual refresh.
+    FsEvents {
+        paths: Vec<PathBuf>,
+        error: Option<String>,
+    },
 }
 
 enum AuxReq {
@@ -122,6 +129,7 @@ impl Generations {
 
 pub struct Work {
     scan_tx: mpsc::Sender<ScanReq>,
+    msg_tx: mpsc::Sender<Msg>,
     meta_tx: mpsc::Sender<MetaReq>,
     text_tx: mpsc::Sender<TextReq>,
     aux_tx: mpsc::Sender<AuxReq>,
@@ -135,12 +143,19 @@ pub struct Work {
 }
 
 impl Work {
+    /// Result channel sender, shared with auxiliary workers such as the
+    /// scoped filesystem watcher.
+    pub fn msg_tx(&self) -> mpsc::Sender<Msg> {
+        self.msg_tx.clone()
+    }
+
     pub fn spawn(
         scan_workers: usize,
         meta_workers: usize,
         text_workers: usize,
     ) -> (Work, mpsc::Receiver<Msg>) {
         let (tx, rx) = mpsc::channel::<Msg>();
+        let msg_tx = tx.clone();
         let gens = Arc::new(Generations::new());
         let pending_scan = Arc::new(AtomicUsize::new(0));
         let pending_meta = Arc::new(AtomicUsize::new(0));
@@ -320,6 +335,7 @@ impl Work {
         (
             Work {
                 scan_tx,
+                msg_tx,
                 meta_tx,
                 text_tx,
                 aux_tx,

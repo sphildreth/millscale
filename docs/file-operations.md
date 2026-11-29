@@ -102,6 +102,14 @@ directory (ZIP) or headers (TAR) without extracting anything; listing is
 bounded to 10 000 entries and reports truncation, and the UI thread never
 reads archive data.
 
+## File change notifications
+
+The browser keeps scoped inotify watches on the directories the visible panes
+are showing (bounded to 32 watches; never a recursive subtree). Creation,
+deletion, rename and completed-write events are coalesced per directory over a
+350 ms window and refresh affected tabs automatically. Directories that cannot
+be watched are skipped quietly — a manual refresh (`Ctrl+R`) always works.
+
 ## Network storage
 
 The Network sidebar lists already-mounted SMB/CIFS, NFS, SSHFS, rclone and GVFS

@@ -328,3 +328,82 @@ fn engine_recovers_after_worker_hang() {
     let _ = std::fs::remove_file(&poison);
     let _ = std::fs::remove_dir(&dir);
 }
+
+// ---------------------------------------------------------------------------
+// Scoped inotify watcher (MS-202 scoped change notifications)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn inotify_reports_create_and_close_events_with_names() {
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct E {
+        wd: i32,
+        mask: u32,
+        name: Vec<u8>,
+    }
+
+    let fd = match millscale_sys::inotify::init1(
+        millscale_sys::inotify::IN_NONBLOCK | millscale_sys::inotify::IN_CLOEXEC,
+    ) {
+        Ok(fd) => fd,
+        Err(e) => panic!("inotify_init1 failed: {e}"),
+    };
+    let dir = std::env::temp_dir().join(format!("ms-inotify-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create fixture dir");
+    let mut cpath = dir.as_os_str().to_os_string();
+    cpath.push("\0");
+    let cpath = cpath.as_encoded_bytes().to_vec();
+    let wd = unsafe {
+        millscale_sys::inotify::add_watch(fd, cpath.as_ptr(), millscale_sys::inotify::WATCH_MASK)
+    }
+    .expect("add watch");
+
+    // The watch path must be visible.
+    let file = dir.join("new.txt");
+    std::fs::write(&file, b"watched").expect("write file");
+
+    let mut events = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < deadline {
+        let mut buf = vec![0u8; 4096];
+        match millscale_sys::inotify::read(fd, &mut buf) {
+            Ok(n) => {
+                for ev in millscale_sys::inotify::parse(&buf[..n]) {
+                    events.push(E {
+                        wd: ev.wd,
+                        mask: ev.mask,
+                        name: ev.name.unwrap_or(&[]).to_vec(),
+                    });
+                }
+            }
+            Err(e) if e.raw() == millscale_sys::Errno::EAGAIN => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(e) => panic!("inotify read: {e}"),
+        }
+        if events.iter().any(|e| e.name == b"new.txt") {
+            break;
+        }
+    }
+    assert!(
+        events
+            .iter()
+            .any(|e| e.name == b"new.txt" && e.mask & millscale_sys::inotify::IN_CREATE != 0),
+        "expected IN_CREATE new.txt, got {events:?}"
+    );
+    assert!(
+        events
+            .iter()
+            .any(|e| e.mask & millscale_sys::inotify::IN_CLOSE_WRITE != 0),
+        "expected IN_CLOSE_WRITE"
+    );
+    assert!(
+        events.iter().all(|e| e.wd == wd),
+        "all events must carry the watch descriptor, got {events:?}"
+    );
+    std::fs::remove_file(&file).ok();
+    let _ = millscale_sys::inotify::rm_watch(fd, wd);
+    let _ = millscale_sys::inotify::close(fd);
+    let _ = std::fs::remove_dir_all(&dir);
+}
