@@ -9,6 +9,7 @@ or caches are visible.
 |---|---|
 | `open-with-chooser.png` | `Open with…` with a synthetic `photo.png` selected: detected MIME `image/png`, recommended applications first, search field, `Default`/`Recommended` badges and the keyboard footer |
 | `xdnd-drop-confirm.png` | An external XDND source dropped two synthetic files into the active pane; Millscale negotiated `XdndActionCopy`, received the `text/uri-list`, and asks for explicit confirmation before copying |
+| `network-discovery.png` | The bounded SMB/NFS discovery overlay rendered from a synthetic report fixture (no network query): SMB/NFS badges, mounted endpoints with their local paths, unmounted endpoints with canonical remote paths, and the bounds/credentials footer |
 
 Capture method:
 

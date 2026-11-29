@@ -248,7 +248,7 @@ M3 write operations were approved. Status and evidence are in
 | FO-05 clipboard/desktop | complete | foreign URI-list paste; internal drag/drop; XDG `Open with…` chooser (search, recommended/default, open-once, explicit default change, shell-free Exec expansion); bidirectional XDND v5 source and target (Enter/Position/Status/Drop/Finished, `text/uri-list`, percent-encoded URIs, TARGETS negotiation, third-party requestor isolation, 3 s drop timeout), verified with an independent Rust client |
 | FO-06 undo | partial | reverse rename/move/Trash/new-folder/copy/extract; redo absent |
 | FO-07 packaging | template only | contrib desktop/spec; no mock build or release acceptance |
-| FO-08 network mounts | partial | mounted-network sidebar; discovery/connection UI absent |
+| FO-08 network mounts | complete | mounted-network sidebar and manual locations; user-initiated bounded/cancellable SMB (mDNS + anonymous share listing) and NFS (known-host exports) discovery with per-child deadlines, output caps, no credential storage and no address-range scanning |
 
 Remaining M3/M4 gaps are explicit: Wayland/HiDPI, external DnD, watches,
 restore-to, network discovery, packaging acceptance.

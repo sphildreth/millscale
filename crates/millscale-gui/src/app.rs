@@ -84,6 +84,9 @@ pub struct Args {
     pub script_log: Option<PathBuf>,
     /// Start an XDND drag of the selection to this X11 window (test harness).
     pub xdnd_drag: Option<u32>,
+    /// Render a synthetic discovery report instead of touching the network
+    /// (documentation/test harness only).
+    pub discovery_fixture: Option<PathBuf>,
 }
 
 /// One step of the deterministic UI harness. It drives the same `key`, `click`
@@ -154,6 +157,7 @@ impl Default for Args {
             script: Vec::new(),
             script_log: None,
             xdnd_drag: None,
+            discovery_fixture: None,
         }
     }
 }
@@ -269,6 +273,7 @@ pub fn parse_args() -> Args {
                 }
             }
             "--script-log" => a.script_log = val().map(PathBuf::from),
+            "--discovery-fixture" => a.discovery_fixture = val().map(PathBuf::from),
             "--xdnd-drag" => {
                 a.xdnd_drag = val().and_then(|v| {
                     let v = v.trim();
@@ -419,6 +424,51 @@ fn parse_script(text: &str) -> Result<Vec<ScriptStep>, String> {
     Ok(out)
 }
 
+/// Parse a synthetic discovery report for the documentation harness:
+/// `kind|host|share|mountpoint|note`.
+fn fixture_discovery(path: &Path) -> Vec<crate::discover::Share> {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let parts: Vec<&str> = line.split('|').collect();
+        if parts.len() < 3 {
+            continue;
+        }
+        let kind = match parts[0] {
+            "smb" => crate::discover::Kind::Smb,
+            "nfs" => crate::discover::Kind::Nfs,
+            _ => continue,
+        };
+        let mounted_at = parts
+            .get(3)
+            .copied()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from);
+        out.push(crate::discover::Share {
+            kind,
+            host: parts[1].trim().to_string(),
+            share: parts[2].trim().to_string(),
+            mounted_at,
+            note: parts
+                .get(4)
+                .copied()
+                .map(|s| s.trim().to_string())
+                .unwrap_or_default(),
+        });
+        if out.len() >= crate::discover::MAX_SHARES {
+            break;
+        }
+    }
+    out
+}
+
 fn overlay_name(o: Overlay) -> &'static str {
     match o {
         Overlay::None => "none",
@@ -436,6 +486,7 @@ fn overlay_name(o: Overlay) -> &'static str {
         Overlay::ArchiveList => "archive-list",
         Overlay::ActionPick => "action-pick",
         Overlay::OpenWith => "open-with",
+        Overlay::Discovery => "discovery",
     }
 }
 
@@ -511,10 +562,13 @@ pub enum Overlay {
     ArchiveList,
     ActionPick,
     OpenWith,
+    Discovery,
 }
 
 /// Visible rows in the Open With chooser before it scrolls.
 pub const OPEN_WITH_ROWS: usize = 8;
+/// Visible rows in the network discovery overlay.
+pub const DISCOVERY_ROWS: usize = 9;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum EditTarget {
@@ -759,6 +813,20 @@ pub struct ArchiveListState {
     pub error: Option<String>,
 }
 
+/// User-initiated SMB/NFS discovery state. Results are ephemeral; nothing is
+/// persisted and no credentials are involved.
+pub struct DiscoveryState {
+    pub shares: Vec<crate::discover::Share>,
+    pub notes: Vec<String>,
+    pub truncated: bool,
+    pub sel: usize,
+    pub scroll: usize,
+    pub loading: bool,
+    pub cancelled: bool,
+    pub cancel: Arc<std::sync::atomic::AtomicBool>,
+    pub rx: Option<Receiver<crate::discover::Report>>,
+}
+
 pub struct OpProgress {
     pub done: u32,
     pub total: u32,
@@ -958,6 +1026,7 @@ pub struct App {
     pub archive_list_handle: Option<crate::ops::Handle>,
     pub action_pick: Option<ActionPickState>,
     pub open_with: Option<OpenWithState>,
+    pub discovery: Option<DiscoveryState>,
     foreign_paste_pending: bool,
     pub op_tx: std::sync::mpsc::Sender<crate::ops::Msg>,
     pub op_rx: std::sync::mpsc::Receiver<crate::ops::Msg>,
@@ -1176,6 +1245,7 @@ impl App {
             archive_list_handle: None,
             action_pick: None,
             open_with: None,
+            discovery: None,
             foreign_paste_pending: false,
             op_tx,
             op_rx,
@@ -1696,6 +1766,7 @@ impl App {
                     None
                 }
             }
+            Cmd::DiscoverShares => None,
             Cmd::OpenWith => {
                 if self.active_tab().map(|t| t.len()).unwrap_or(0) == 0 {
                     return Some("Nothing is selected");
@@ -1871,6 +1942,7 @@ impl App {
             }
             Cmd::OpenExternal => self.open_external(),
             Cmd::OpenWith => self.open_open_with(),
+            Cmd::DiscoverShares => self.open_discovery(),
             Cmd::Dismiss => self.dismiss(),
             Cmd::SortName => self.set_sort_field(SortKey::Name),
             Cmd::SortSize => self.set_sort_field(SortKey::Size),
@@ -4077,6 +4149,144 @@ impl App {
         self.invalidate_all();
     }
 
+    /// Start one user-initiated discovery pass on a background worker. The UI
+    /// shows a progress state; Escape cancels and kills any child query.
+    fn open_discovery(&mut self) {
+        if let Some(path) = self.args.discovery_fixture.clone() {
+            let shares = fixture_discovery(&path);
+            self.discovery = Some(DiscoveryState {
+                shares,
+                notes: vec!["Synthetic discovery fixture (no network query)".into()],
+                truncated: false,
+                sel: 0,
+                scroll: 0,
+                loading: false,
+                cancelled: false,
+                cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                rx: None,
+            });
+            self.overlay = Overlay::Discovery;
+            self.invalidate_all();
+            return;
+        }
+        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (tx, rx) = mpsc::channel();
+        self.discovery = Some(DiscoveryState {
+            shares: Vec::new(),
+            notes: Vec::new(),
+            truncated: false,
+            sel: 0,
+            scroll: 0,
+            loading: true,
+            cancelled: false,
+            cancel: cancel.clone(),
+            rx: Some(rx),
+        });
+        self.overlay = Overlay::Discovery;
+        self.invalidate_all();
+        let spawned = std::thread::Builder::new()
+            .name("ms-discover".into())
+            .spawn(move || {
+                let report = crate::discover::discover(&cancel, crate::discover::DEFAULT_BUDGET);
+                let _ = tx.send(report);
+            });
+        if let Err(e) = spawned {
+            self.set_msg(&format!("cannot start network discovery: {e}"), true);
+            self.discovery = None;
+            self.overlay = Overlay::None;
+        }
+    }
+
+    fn close_discovery(&mut self) {
+        if let Some(st) = &self.discovery {
+            st.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        self.discovery = None;
+        if self.overlay == Overlay::Discovery {
+            self.overlay = Overlay::None;
+        }
+        self.invalidate_all();
+    }
+
+    fn poll_discovery(&mut self) {
+        use std::sync::mpsc::TryRecvError;
+        let received = match self
+            .discovery
+            .as_mut()
+            .and_then(|s| s.rx.as_mut())
+            .map(|rx| rx.try_recv())
+        {
+            Some(Ok(report)) => Some(report),
+            Some(Err(TryRecvError::Disconnected)) => Some(crate::discover::Report {
+                shares: Vec::new(),
+                notes: vec!["The discovery worker stopped unexpectedly".into()],
+                cancelled: false,
+                truncated: false,
+            }),
+            Some(Err(TryRecvError::Empty)) | None => None,
+        };
+        let Some(report) = received else { return };
+        if let Some(st) = &mut self.discovery {
+            st.shares = report.shares;
+            st.notes = report.notes;
+            st.truncated = report.truncated;
+            st.cancelled = report.cancelled;
+            st.loading = false;
+            st.rx = None;
+            st.sel = 0;
+            st.scroll = 0;
+        }
+        self.invalidate_all();
+    }
+
+    fn discovery_move(&mut self, delta: isize) {
+        let Some(st) = &mut self.discovery else {
+            return;
+        };
+        let n = st.shares.len();
+        if n == 0 {
+            return;
+        }
+        st.sel = (st.sel as isize + delta).clamp(0, n as isize - 1) as usize;
+        if st.sel < st.scroll {
+            st.scroll = st.sel;
+        } else if st.sel >= st.scroll + DISCOVERY_ROWS {
+            st.scroll = st.sel + 1 - DISCOVERY_ROWS;
+        }
+        self.invalidate_all();
+    }
+
+    fn discovery_choose(&mut self) {
+        let Some(share) = self
+            .discovery
+            .as_ref()
+            .and_then(|s| s.shares.get(s.sel))
+            .cloned()
+        else {
+            return;
+        };
+        match crate::discover::share_action(&share) {
+            crate::discover::ShareAction::Navigate(path) => {
+                self.close_discovery();
+                self.navigate(path);
+            }
+            crate::discover::ShareAction::Explain(text) => self.set_msg(&text, false),
+        }
+    }
+
+    pub fn discovery_rect(&self) -> Rect {
+        self.dialog_rect(0.66, 0.76)
+    }
+
+    pub fn discovery_rows(&self, r: Rect) -> Vec<Rect> {
+        let top = r.y + 96;
+        let row_h = 40;
+        let max_rows = (((r.bottom() - 64 - top) / row_h).max(1) as usize).min(DISCOVERY_ROWS);
+        (0..max_rows)
+            .map(|i| Rect::new(r.x + 12, top + i as i32 * row_h, r.w - 24, row_h - 2))
+            .collect()
+    }
+
     /// Files-only selection for Open With, classified without an extra stat.
     fn open_with_selection(&self) -> Vec<PathBuf> {
         let Some(t) = self.active_tab() else {
@@ -5312,6 +5522,15 @@ impl App {
                 }
                 Hover::None
             }
+            Overlay::Discovery => {
+                let r = self.discovery_rect();
+                for (i, rr) in self.discovery_rows(r).iter().enumerate() {
+                    if rr.contains(x, y) {
+                        return Hover::ArchiveRow(i);
+                    }
+                }
+                Hover::None
+            }
             _ => Hover::None,
         }
     }
@@ -5344,6 +5563,9 @@ impl App {
                 }
                 Overlay::OpenWith => {
                     self.open_with_move(dir as isize * 2);
+                }
+                Overlay::Discovery => {
+                    self.discovery_move(dir as isize * 2);
                 }
                 Overlay::ActionPick => {
                     let n = self.action_pick_list().len();
@@ -6952,6 +7174,13 @@ impl App {
                 KEY_DELETE => self.confirm_delete_trash(),
                 _ => {}
             },
+            Overlay::Discovery => match sym {
+                KEY_ESCAPE => self.close_discovery(),
+                KEY_UP => self.discovery_move(-1),
+                KEY_DOWN => self.discovery_move(1),
+                KEY_RETURN => self.discovery_choose(),
+                _ => {}
+            },
             Overlay::OpenWith => match sym {
                 KEY_ESCAPE => {
                     self.open_with = None;
@@ -7746,6 +7975,22 @@ impl App {
                     self.invalidate_all();
                 }
             }
+            Overlay::Discovery => {
+                let r = self.discovery_rect();
+                for (i, rr) in self.discovery_rows(r).iter().enumerate() {
+                    if rr.contains(x, y) {
+                        let scroll = self.discovery.as_ref().map(|s| s.scroll).unwrap_or(0);
+                        if let Some(st) = &mut self.discovery {
+                            st.sel = scroll + i;
+                        }
+                        self.discovery_choose();
+                        return;
+                    }
+                }
+                if !r.contains(x, y) {
+                    self.close_discovery();
+                }
+            }
             Overlay::OpenWith => {
                 let r = self.open_with_rect();
                 for (i, rr) in self.open_with_rows(r).iter().enumerate() {
@@ -7801,6 +8046,7 @@ impl App {
             Overlay::ArchiveList => self.archive_list_rect(),
             Overlay::ActionPick => self.action_pick_rect(),
             Overlay::OpenWith => self.open_with_rect(),
+            Overlay::Discovery => self.discovery_rect(),
             Overlay::Menu => return false,
             Overlay::None => return false,
         };
@@ -9340,6 +9586,9 @@ impl App {
         if self.xdnd_out.is_some() {
             self.xdnd_tick();
         }
+        if self.discovery.is_some() {
+            self.poll_discovery();
+        }
         if self.window_dirty && self.window_last_save.elapsed() >= Duration::from_secs(1) {
             self.save_window_record();
         }
@@ -9352,6 +9601,7 @@ impl App {
                 "viewer" => self.open_quick(true),
                 "props" => self.open_props(),
                 "openwith" => self.open_open_with(),
+                "discovery" => self.open_discovery(),
                 _ => {}
             }
             self.pending_overlay = None;
@@ -10082,6 +10332,7 @@ pub fn menu_items() -> &'static [(Cmd, &'static str)] {
         (Cmd::SwapPanes, "Swap panes"),
         (Cmd::SyncDir, "Synchronize directory"),
         (Cmd::AddNetworkLocation, "Add network location…"),
+        (Cmd::DiscoverShares, "Discover network shares…"),
         (Cmd::WorkspaceSave, "Save workspace…"),
         (Cmd::WorkspaceRestore, "Restore workspace…"),
         (Cmd::CompressZip, "Compress to ZIP…"),

@@ -185,6 +185,7 @@ pub fn scene(app: &App, p: &mut Pen) {
         Overlay::ArchiveList => draw_archive_list(app, p),
         Overlay::ActionPick => draw_action_pick(app, p),
         Overlay::OpenWith => draw_open_with(app, p),
+        Overlay::Discovery => draw_discovery(app, p),
     }
     if let Some(action) = app.settings_ui.mouse_capture {
         draw_mouse_capture(app, p, action);
@@ -1957,6 +1958,7 @@ fn command_icon(cmd: commands::Cmd) -> Icon {
         BookmarkMoveDown => Icon::ChevronDown,
         BookmarkOpenTab => Icon::FolderOpen,
         OpenExternal | OpenWith => Icon::Move,
+        DiscoverShares => Icon::Search,
         SortName | SortSize | SortType | SortDate | ToggleSortDirection | ToggleFoldersFirst => {
             Icon::Sort
         }
@@ -4964,4 +4966,166 @@ fn draw_open_with(app: &App, p: &mut Pen) {
         r.w - 32,
         th::TEXT_FAINT,
     );
+}
+
+fn draw_discovery(app: &App, p: &mut Pen) {
+    scrim(p, app.x.w as i32, app.x.h as i32);
+    let r = app.discovery_rect();
+    dialog_head(app, p, r, Icon::Search, "Discover network shares");
+    let Some(st) = &app.discovery else {
+        return;
+    };
+    p.text_fit(
+        p.m.type_.tiny,
+        false,
+        r.x + 16,
+        r.y + 56,
+        "User-initiated · local SMB announcements and known NFS servers only · no credentials stored",
+        r.w - 32,
+        th::TEXT_DIM,
+    );
+    if st.loading {
+        p.text_center(
+            p.m.type_.body,
+            false,
+            r.x + r.w / 2,
+            r.y + 180,
+            "Browsing local SMB announcements and known NFS servers…",
+            th::TEXT_DIM,
+        );
+        p.text_center(
+            p.m.type_.tiny,
+            false,
+            r.x + r.w / 2,
+            r.y + 204,
+            "Escape cancels the query",
+            th::TEXT_FAINT,
+        );
+        return;
+    }
+    if st.shares.is_empty() {
+        let note = st
+            .notes
+            .first()
+            .cloned()
+            .unwrap_or_else(|| "No SMB or NFS endpoints were found.".into());
+        p.text_center(
+            p.m.type_.body,
+            false,
+            r.x + r.w / 2,
+            r.y + 180,
+            &note,
+            th::TEXT_DIM,
+        );
+        return;
+    }
+    let rows = app.discovery_rows(r);
+    let start = st.scroll;
+    for (vis, rr) in rows.iter().enumerate() {
+        let idx = start + vis;
+        let Some(share) = st.shares.get(idx) else {
+            break;
+        };
+        let sel = idx == st.sel;
+        let hot = app.hover == Hover::ArchiveRow(vis);
+        if sel {
+            p.round(*rr, th::RADIUS, th::ORANGE_SOFT);
+            p.rect(Rect::new(rr.x, rr.y + 4, 3, rr.h - 8), th::ORANGE);
+        } else if hot {
+            p.round(*rr, th::RADIUS, th::HOVER);
+        }
+        let badge = share.kind.label();
+        let bw = p.width(p.m.type_.tiny, true, badge) + 12;
+        p.round(
+            Rect::new(rr.x + 10, rr.y + 9, bw, 20),
+            th::RADIUS_SMALL,
+            if share.kind == crate::discover::Kind::Smb {
+                th::PANE
+            } else {
+                th::ORANGE_SOFT
+            },
+        );
+        p.text(
+            p.m.type_.tiny,
+            true,
+            rr.x + 16,
+            rr.y + 23,
+            badge,
+            if share.kind == crate::discover::Kind::Smb {
+                th::TEXT_DIM
+            } else {
+                th::ORANGE_TEXT
+            },
+        );
+        let name = if share.share.is_empty() {
+            share.host.clone()
+        } else if share.kind == crate::discover::Kind::Nfs {
+            format!("{}:{}", share.host, share.share)
+        } else {
+            format!("{} / {}", share.host, share.share)
+        };
+        p.text_fit(
+            p.m.type_.body,
+            true,
+            rr.x + 10 + bw + 10,
+            rr.y + 18,
+            &name,
+            rr.w - bw - 220,
+            if sel { th::TEXT } else { th::TEXT_DIM },
+        );
+        let sub = match &share.mounted_at {
+            Some(path) => format!("mounted at {}", path.display()),
+            None => share.remote_path(),
+        };
+        p.text_fit(
+            p.m.type_.tiny,
+            false,
+            rr.x + 10 + bw + 10,
+            rr.y + 34,
+            &sub,
+            rr.w - bw - 60,
+            if share.mounted_at.is_some() {
+                th::TEXT_DIM
+            } else {
+                th::TEXT_FAINT
+            },
+        );
+        if share.mounted_at.is_some() {
+            p.text_right(
+                p.m.type_.tiny,
+                true,
+                rr.right() - 12,
+                rr.y + 24,
+                "Open",
+                th::ORANGE_TEXT,
+            );
+        }
+    }
+    let mut footer = format!(
+        "{} endpoint(s) · Enter opens a mounted share · Esc closes",
+        st.shares.len()
+    );
+    if st.truncated {
+        footer.push_str(" · results truncated at the bounded limit");
+    }
+    p.text_fit(
+        p.m.type_.tiny,
+        false,
+        r.x + 16,
+        r.bottom() - 18,
+        &footer,
+        r.w - 32,
+        th::TEXT_FAINT,
+    );
+    if let Some(note) = st.notes.first() {
+        p.text_fit(
+            p.m.type_.tiny,
+            false,
+            r.x + 16,
+            r.bottom() - 36,
+            note,
+            r.w - 32,
+            th::TEXT_DIM,
+        );
+    }
 }

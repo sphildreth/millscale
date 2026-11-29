@@ -175,6 +175,25 @@ locations. Millscale does not mount shares, store credentials or scan the networ
 in the background; use the desktop/OS mount UI for authentication. Existing mounts
 can be bookmarked and navigated like local paths.
 
+`Discover network shares…` (command palette or the application menu) performs one
+user-initiated, bounded discovery pass:
+
+- it always lists the SMB/NFS endpoints this machine already mounts and those
+  configured in `/etc/fstab`, with their local mount points;
+- it browses the local link for SMB hosts announced through multicast DNS
+  (`avahi-browse`) and asks those hosts, plus configured SMB servers, for their
+  anonymous share list (`smbclient -L`);
+- it asks the NFS servers this machine already mounts or is configured to mount
+  for their exports (`showmount -e`); it never sweeps an address range.
+
+Every query has a two-second deadline, the whole pass is bounded to nine seconds,
+`Escape` cancels and kills a running query, and output is capped. Only up to four
+hosts are queried per pass. Results are ephemeral and are never written to disk.
+No credentials are read, stored or sent: servers that require authentication are
+reported as such. Choosing a mounted endpoint opens its local path; an unmounted
+endpoint is explained rather than opened, because Millscale never fabricates a
+GVFS mount.
+
 ## Window placement
 
 Millscale saves the monitor identity, position, size, maximized/fullscreen state
