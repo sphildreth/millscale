@@ -4,6 +4,7 @@
 name = "millscale"
 description = "Millscale — pure-Rust, multi-pane file manager with a native thumbnail engine (X11)."
 version = "0.0.1"
+publish = false
 edition = "2024"
 license = "MIT"
 default-run = "millscale"

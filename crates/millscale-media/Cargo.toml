@@ -2,6 +2,7 @@
 name = "millscale-media"
 description = "Pure-Rust video thumbnail engine: container indexing, keyframe decode, YUV resize."
 version = "0.1.0"
+publish = false
 edition = "2024"
 license.workspace = true
 

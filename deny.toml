@@ -22,7 +22,13 @@ allow = [
 
 [bans]
 multiple-versions = "warn"
+# Workspace path dependencies are pinned by Cargo.lock, not published.
+allow-wildcard-paths = true
 wildcards = "deny"
 
 [advisories]
-ignore = []
+# RUSTSEC-2026-0192: ttf-parser is unmaintained (via fontdue). There is no
+# safe upgrade and no maintained pure-Rust drop-in with the current API.
+# Mitigation: only locally supplied font files are parsed; the parser is not
+# fed network/user media. Reviewed in Session 05 / THIRD_PARTY.md.
+ignore = ["RUSTSEC-2026-0192"]

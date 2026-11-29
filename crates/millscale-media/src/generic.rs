@@ -88,6 +88,43 @@ fn copy_plane(plane: &oxideav_core::VideoPlane, width: u32, height: u32) -> Opti
     Some(out)
 }
 
+/// Header-only inventory probe for the OxideAV-backed containers. Shares the
+/// same registration and bounds as the decode path; never decodes a frame.
+pub fn probe(
+    path: &std::path::Path,
+    container: crate::Container,
+) -> Result<(String, String, u32, u32, u64, usize)> {
+    let name = container_name(container)
+        .ok_or_else(|| MediaError::Unsupported(format!("container {container:?}")))?;
+    let ctx = context();
+    let file = std::fs::File::open(path).map_err(|e| MediaError::Io(e.to_string()))?;
+    let demux = ctx
+        .containers
+        .open_demuxer(name, Box::new(file), &ctx.codecs)
+        .map_err(|e| MediaError::Malformed(format!("{name}: {e}")))?;
+    let mut video = 0usize;
+    let mut found = None;
+    for s in demux.streams() {
+        if s.params.media_type == MediaType::Video {
+            video += 1;
+            if found.is_none() {
+                found = Some(&s.params);
+            }
+        }
+    }
+    let params =
+        found.ok_or_else(|| MediaError::Unsupported(format!("{name}: no video stream")))?;
+    let duration_us = demux.duration_micros().unwrap_or(0);
+    Ok((
+        name.to_string(),
+        codec_label(params.codec_id.as_str()),
+        params.width.unwrap_or(0),
+        params.height.unwrap_or(0),
+        duration_us.max(0) as u64 / 1000,
+        video,
+    ))
+}
+
 pub fn decode_keyframe(
     path: &std::path::Path,
     container: crate::Container,

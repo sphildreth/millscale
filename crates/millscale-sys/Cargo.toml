@@ -2,6 +2,7 @@
 name = "millscale-sys"
 description = "Raw Linux syscalls for MillScale. Zero dependencies, no libc bindings."
 version.workspace = true
+publish = false
 edition.workspace = true
 license.workspace = true
 

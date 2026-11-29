@@ -2,6 +2,7 @@
 name = "millscale-io"
 description = "The MillScale I/O engine: enumerate, stat, copy, move, walk."
 version.workspace = true
+publish = false
 edition.workspace = true
 license.workspace = true
 

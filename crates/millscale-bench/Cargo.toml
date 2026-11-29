@@ -2,6 +2,7 @@
 name = "millscale-bench"
 description = "Nanosecond-resolution benchmark harness for the MillScale engine."
 version.workspace = true
+publish = false
 edition.workspace = true
 license.workspace = true
 

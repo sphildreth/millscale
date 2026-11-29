@@ -2,6 +2,7 @@
 name = "millscale-index"
 description = "Sort keys, name index, and viewport model for MillScale."
 version.workspace = true
+publish = false
 edition.workspace = true
 license.workspace = true
 
