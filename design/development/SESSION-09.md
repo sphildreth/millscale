@@ -88,11 +88,14 @@ reference host in this session. NOT STARTED is explicit.
    with fixtures and screenshots (`f6d1d86`). Live discovery was **not** run
    against the maintainer's network for safety; each query path is covered by
    unit tests and the bounded runner is exercised with cancellation.
-5. [ ] Native Wayland backend (MS-203) — NOT STARTED. X11 backend remains the
-   only window backend. Requires a `wayland-client`/`wayland-protocols` backend
-   abstraction around the existing renderer: xdg-shell lifecycle, wl_shm buffers,
-   wl_seat keyboard/pointer, wl_output display info, data-device clipboard/DnD,
-   resize and session restoration.
+5. [~] Native Wayland backend (MS-203) — IN PROGRESS (phase 1 verified).
+   Added Smithay client toolkit + wayland-client; `examples/wayland-smoke.rs`
+   creates a native xdg-shell window under nested Weston, renders through
+   wl_shm, receives configure/output/seat events and exits cleanly
+   (`design/development/evidence/wayland-smoke.txt`, screenshot
+   `design/ui/implementation/session-09/wayland-smoke.png`). Next: refactor
+   `App.x` into a platform enum, wire this backend into the real renderer and
+   input loop, then data-device clipboard/DnD and session restoration.
 6. [x] HiDPI/app-wide logical scaling 100–250% — VERIFIED. One logical
    coordinate space now covers the renderer (Pen), fonts, icons, geometry,
    controls, dialogs, hit testing, window input conversion, thumbnail requests

@@ -1,0 +1,3 @@
+wayland-smoke: connected, waiting for configure
+wayland-smoke: configured 640x480
+wayland-smoke: ok size=640x480 scale=1 outputs=1 keys=0 motion=0
