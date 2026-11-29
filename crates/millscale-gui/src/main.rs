@@ -17,6 +17,7 @@ mod keymap;
 mod model;
 mod openwith;
 mod ops;
+mod platform;
 mod render;
 mod telemetry;
 mod terminal;

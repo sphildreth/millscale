@@ -1001,7 +1001,7 @@ impl SidebarItem {
 // ---------------------------------------------------------------- app
 
 pub struct App {
-    pub x: X11,
+    pub x: crate::platform::Window,
     pub fonts: Option<Fonts>,
     pub canvas: Canvas,
     pub brand: Option<BrandMark>,
@@ -1153,7 +1153,7 @@ impl App {
         } else {
             crate::window::WindowRecord::load()
         };
-        let mut x = X11::open(
+        let mut x = crate::platform::Window::open(
             args.w,
             args.h,
             "Millscale",
@@ -5032,7 +5032,13 @@ impl App {
 
     // ------------------------------------------------------------ events
 
-    pub fn handle_event(&mut self, ev: x11rb::protocol::Event) {
+    pub fn handle_event(&mut self, ev: crate::platform::Event) {
+        match ev {
+            crate::platform::Event::X11(ev) => self.handle_x11_event(ev),
+        }
+    }
+
+    fn handle_x11_event(&mut self, ev: x11rb::protocol::Event) {
         use x11rb::protocol::Event;
         use x11rb::protocol::xproto::*;
         match ev {
@@ -5160,7 +5166,7 @@ impl App {
                 let alt = st.contains(KeyButMask::MOD1);
                 let sup = st.contains(KeyButMask::MOD4);
                 let repeat = !self.pressed_keys.insert(k.detail);
-                if let Some(sym) = self.x.keys.lookup(k.detail, shift) {
+                if let Some(sym) = self.x.keysym(k.detail, shift) {
                     self.key(sym, shift, ctrl, alt, sup, repeat);
                 }
             }
@@ -10153,7 +10159,7 @@ impl App {
                 } else {
                     100
                 };
-                crate::x11::wait_readable(self.x.fd(), timeout);
+                self.x.wait(timeout);
             }
         }
         self.shutdown();

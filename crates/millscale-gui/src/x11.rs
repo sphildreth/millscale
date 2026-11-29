@@ -48,6 +48,7 @@ pub struct XdndAtoms {
     pub data_prop: Atom,
 }
 
+#[derive(Clone, Copy, Debug)]
 pub struct ClipboardAtoms {
     pub clipboard: Atom,
     pub targets: Atom,
