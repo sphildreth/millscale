@@ -12,6 +12,7 @@ or caches are visible.
 | `scale-1.00.png` … `scale-2.50.png` | The same synthetic picture folder at 100%, 125%, 150%, 200% and 250% logical scale (single pane at 250% because the logical width is 640 px). Typography, icons, chrome, rows, columns and thumbnails scale together; the detail columns shrink and ellipsize rather than overlapping |
 | `scale-2.00-thumbs.png` | Thumbnail gallery at 200%: decoded thumbnails are requested at physical size and fit their logical cells without clipping, next to a narrow detail pane whose columns stay separated |
 | `wayland-app-auto.png` | The real Millscale application running natively under Weston 15 (no XWayland), auto-selected from `WAYLAND_DISPLAY` while an X11 `DISPLAY` was also present |
+| `scroll-clip-fix.png` | Thumbnail pane after wheel scrolling; the top partial cell is clipped to the list rectangle instead of painting over the tab/crumb bars (regression fix) |
 | `archive-inspector.png` | Archive contents overlay opened through the command palette for a synthetic ZIP fixture |
 | `trash-listing.png` | Trash overlay with a single synthetic `.trashinfo` entry, run with mount-trash enumeration disabled for isolation |
 | `wayland-app-paste.png` | Native Wayland clipboard: an external `wl-copy` URI list was pasted with Ctrl+V and routed into the normal confirmation dialog |

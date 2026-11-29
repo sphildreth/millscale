@@ -34,6 +34,17 @@ impl<'a> Pen<'a> {
     }
     /// Convert a decoded image's physical dimensions into logical units.
     #[inline]
+    /// Restrict subsequent drawing to a logical rectangle (intersected with the
+    /// damage canvas). Used for scrolling list bodies so partial rows/cells can
+    /// never paint into the tab strip or footer.
+    pub fn clip(&mut self, r: Rect) {
+        let x = self.px(r.x) - self.ox;
+        let y = self.px(r.y) - self.oy;
+        self.cv.set_clip(x, y, self.px(r.w), self.px(r.h));
+    }
+    pub fn unclip(&mut self) {
+        self.cv.reset_clip();
+    }
     pub fn image_size(&self, w: u32, h: u32) -> (i32, i32) {
         (
             ((w as f32) / self.scale).ceil().max(1.0) as i32,
@@ -1273,6 +1284,7 @@ fn draw_pane(app: &App, p: &mut Pen, id: PaneId, pr: Rect) {
 
     let lr = app.list_rect(id);
     p.rect(lr, th::PANE);
+    p.clip(lr);
     if let Some(err) = &tab.err {
         draw_state_message(p, lr, Icon::Info, "Cannot open this location", err, th::ERR);
     } else if tab.scanning && tab.len() == 0 {
@@ -1316,6 +1328,7 @@ fn draw_pane(app: &App, p: &mut Pen, id: PaneId, pr: Rect) {
             Mode::Thumbs => draw_grid(app, p, id, lr),
         }
     }
+    p.unclip();
 
     draw_scrollbar(app, p, id, lr);
     draw_pane_footer(app, p, id, pr);

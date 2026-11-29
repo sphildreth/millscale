@@ -39,6 +39,17 @@ is the durable continuation record.
 
 ## Verification observed this session
 
+### Scrolling content painted above the pane (user-reported 2026-11-29)
+
+A user screenshot showed partially visible thumbnail cells from a scrolled pane
+painted over the tab strip and breadcrumb bar. Root cause: grid cells started
+above the list rectangle and only fully-outside cells were skipped, and the
+renderer had no clip rectangle. `Canvas` now carries a physical clip intersected
+by every fill/blend/blit/glyph primitive; `draw_pane` clips the list body to its
+list rectangle and releases it before the scrollbar/footer. Regression test
+`gfx::tests::clip_restricts_every_primitive`; verification screenshot
+`ui/implementation/session-09/scroll-clip-fix.png`.
+
 ```text
 bash scripts/check.sh
   == format ==  clean

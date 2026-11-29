@@ -95,6 +95,9 @@ pub struct Canvas {
     pub w: u32,
     pub h: u32,
     pub px: Vec<Px>,
+    /// Inclusive-exclusive physical clip rectangle. Every primitive intersects
+    /// with it so scrolling content cannot paint over neighbouring chrome.
+    pub clip: (i32, i32, i32, i32),
 }
 
 impl Canvas {
@@ -103,6 +106,7 @@ impl Canvas {
             w: 0,
             h: 0,
             px: Vec::new(),
+            clip: (0, 0, 0, 0),
         }
     }
 
@@ -111,6 +115,25 @@ impl Canvas {
         self.h = h;
         let n = (w as usize) * (h as usize);
         self.px.resize(n, BG);
+        self.reset_clip();
+    }
+
+    #[inline]
+    pub fn reset_clip(&mut self) {
+        self.clip = (0, 0, self.w as i32, self.h as i32);
+    }
+
+    /// Intersect the current clip with a physical rectangle.
+    pub fn set_clip(&mut self, x: i32, y: i32, w: i32, h: i32) {
+        let x0 = x.max(self.clip.0).max(0);
+        let y0 = y.max(self.clip.1).max(0);
+        let x1 = (x + w).min(self.clip.2).min(self.w as i32);
+        let y1 = (y + h).min(self.clip.3).min(self.h as i32);
+        self.clip = if x0 < x1 && y0 < y1 {
+            (x0, y0, x1, y1)
+        } else {
+            (0, 0, 0, 0)
+        };
     }
 
     #[inline]
@@ -120,10 +143,10 @@ impl Canvas {
 
     #[inline]
     pub fn fill_rect(&mut self, x: i32, y: i32, w: i32, h: i32, c: Px) {
-        let x0 = x.max(0) as u32;
-        let y0 = y.max(0) as u32;
-        let x1 = (x + w).max(0).min(self.w as i32) as u32;
-        let y1 = (y + h).max(0).min(self.h as i32) as u32;
+        let x0 = x.max(self.clip.0) as u32;
+        let y0 = y.max(self.clip.1) as u32;
+        let x1 = (x + w).max(0).min(self.clip.2) as u32;
+        let y1 = (y + h).max(0).min(self.clip.3) as u32;
         if x0 >= x1 || y0 >= y1 {
             return;
         }
@@ -135,10 +158,10 @@ impl Canvas {
 
     #[inline]
     pub fn blend_rect(&mut self, x: i32, y: i32, w: i32, h: i32, c: Px, a: u8) {
-        let x0 = x.max(0) as u32;
-        let y0 = y.max(0) as u32;
-        let x1 = (x + w).max(0).min(self.w as i32) as u32;
-        let y1 = (y + h).max(0).min(self.h as i32) as u32;
+        let x0 = x.max(self.clip.0) as u32;
+        let y0 = y.max(self.clip.1) as u32;
+        let x1 = (x + w).max(0).min(self.clip.2) as u32;
+        let y1 = (y + h).max(0).min(self.clip.3) as u32;
         if x0 >= x1 || y0 >= y1 {
             return;
         }
@@ -153,7 +176,7 @@ impl Canvas {
 
     #[inline]
     fn blend_at(&mut self, x: i32, y: i32, c: Px, a: u8) {
-        if a == 0 || x < 0 || y < 0 || x >= self.w as i32 || y >= self.h as i32 {
+        if a == 0 || x < self.clip.0 || y < self.clip.1 || x >= self.clip.2 || y >= self.clip.3 {
             return;
         }
         let i = y as usize * self.w as usize + x as usize;
@@ -170,10 +193,10 @@ impl Canvas {
         if src.len() < (sw as usize) * (sh as usize) {
             return;
         }
-        let x0 = x.max(0);
-        let y0 = y.max(0);
-        let x1 = (x + dw).min(self.w as i32);
-        let y1 = (y + dh).min(self.h as i32);
+        let x0 = x.max(self.clip.0);
+        let y0 = y.max(self.clip.1);
+        let x1 = (x + dw).min(self.clip.2);
+        let y1 = (y + dh).min(self.clip.3);
         if x0 >= x1 || y0 >= y1 {
             return;
         }
@@ -195,12 +218,12 @@ impl Canvas {
         }
         for yy in 0..sh as i32 {
             let dy = y + yy;
-            if dy < 0 || dy >= self.h as i32 {
+            if dy < self.clip.1 || dy >= self.clip.3 {
                 continue;
             }
             for xx in 0..sw as i32 {
                 let dx = x + xx;
-                if dx < 0 || dx >= self.w as i32 {
+                if dx < self.clip.0 || dx >= self.clip.2 {
                     continue;
                 }
                 let s = ((yy as usize) * (sw as usize) + xx as usize) * 4;
@@ -304,7 +327,11 @@ impl Canvas {
                 if a > 0.0 {
                     let px = cx + xx;
                     let py = cy + yy;
-                    if px >= 0 && py >= 0 && px < self.w as i32 && py < self.h as i32 {
+                    if px >= self.clip.0
+                        && py >= self.clip.1
+                        && px < self.clip.2
+                        && py < self.clip.3
+                    {
                         let i = py as usize * self.w as usize + px as usize;
                         self.px[i] = blend(self.px[i], c, a.clamp(0.0, 255.0) as u8);
                     }
@@ -641,10 +668,10 @@ impl Fonts {
             let gx = pen.round() as i32 + g.xmin;
             let gy = baseline - g.ymin - g.h as i32;
             if g.w > 0 && g.h > 0 {
-                let gx0 = gx.max(0) as u32;
-                let gy0 = gy.max(0) as u32;
-                let gx1 = (gx + g.w as i32).max(0).min(cv.w as i32) as u32;
-                let gy1 = (gy + g.h as i32).max(0).min(cv.h as i32) as u32;
+                let gx0 = gx.max(cv.clip.0).max(0) as u32;
+                let gy0 = gy.max(cv.clip.1).max(0) as u32;
+                let gx1 = (gx + g.w as i32).max(0).min(cv.clip.2) as u32;
+                let gy1 = (gy + g.h as i32).max(0).min(cv.clip.3) as u32;
                 if gx0 < gx1 && gy0 < gy1 {
                     for yy in gy0..gy1 {
                         let srow = ((yy as i32 - gy) as usize) * (g.w as usize);
@@ -827,6 +854,29 @@ mod tests {
         assert_eq!(c.px[8 * 16 + 8], 0, "border must not fill the interior");
         assert_ne!(c.px[4], 0, "top border must reach the corner tangent");
         assert_ne!(c.px[4 * 16], 0, "left border must reach the corner tangent");
+    }
+
+    #[test]
+    fn clip_restricts_every_primitive() {
+        let fg = rgb(255, 80, 0);
+        let mut c = canvas();
+        c.set_clip(4, 4, 4, 4);
+        c.fill_rect(0, 0, 16, 16, fg);
+        assert_eq!(c.px[4 * 16 + 4], fg, "inside clip");
+        assert_eq!(c.px[7 * 16 + 7], fg, "inside clip corner");
+        assert_eq!(c.px[3 * 16 + 3], 0, "outside clip untouched");
+        c.reset_clip();
+        c.fill(0);
+        c.set_clip(4, 4, 4, 4);
+        c.blend_rect(0, 0, 16, 16, fg, 255);
+        assert_eq!(c.px[4 * 16 + 4], fg);
+        assert_eq!(c.px[15 * 16 + 15], 0);
+        c.reset_clip();
+        c.fill(0);
+        c.set_clip(4, 4, 4, 4);
+        c.blit_scaled(0, 0, 16, 16, &[fg; 16], 4, 4);
+        assert_eq!(c.px[4 * 16 + 4], fg);
+        assert_eq!(c.px[0], 0, "scaled blit must honour the clip");
     }
 
     #[test]
