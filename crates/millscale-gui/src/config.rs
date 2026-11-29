@@ -246,7 +246,10 @@ pub struct Config {
     pub mouse_back_button: u8,
     pub mouse_forward_button: u8,
     pub terminal: Option<PathBuf>,
-    /// Explicit user-defined actions (MS-210).argv templates, never a shell.
+    /// Manually added network/mount locations for the Network sidebar section
+    /// (MS-208). Absolute paths; manual mounts are always accepted.
+    pub network_paths: Vec<String>,
+    /// Explicit user-defined actions (MS-210): argv templates, never a shell.
     pub actions: Vec<crate::actions::CustomAction>,
     pub bookmarks: Vec<Bookmark>,
     /// Active keyboard profile and user overrides. Built-in definitions are in
@@ -287,6 +290,7 @@ impl Default for Config {
             mouse_back_button: 8,
             mouse_forward_button: 9,
             terminal: None,
+            network_paths: Vec::new(),
             actions: Vec::new(),
             bookmarks: Vec::new(),
             keyboard_profile: Profile::Millscale,
@@ -510,6 +514,18 @@ impl Config {
                     Some(p) if p.is_absolute() => cfg.terminal = Some(p),
                     _ => bad(&mut warnings),
                 },
+                "network_path" => match unescape_path(v) {
+                    Some(p) if p.is_absolute() => {
+                        let s = p.display().to_string();
+                        if !s.is_empty()
+                            && cfg.network_paths.len() < crate::app::NETWORK_PATHS_MAX
+                            && !cfg.network_paths.contains(&s)
+                        {
+                            cfg.network_paths.push(s);
+                        }
+                    }
+                    _ => bad(&mut warnings),
+                },
                 "action" => {
                     if cfg.actions.len() >= crate::actions::ACTIONS_MAX {
                         warnings.push(format!(
@@ -662,6 +678,12 @@ impl Config {
         ));
         if let Some(t) = &self.terminal {
             s.push_str(&format!("terminal = {}\n", escape_path(t)));
+        }
+        for np in &self.network_paths {
+            let p = PathBuf::from(np);
+            if p.is_absolute() {
+                s.push_str(&format!("network_path = {}\n", escape_path(&p)));
+            }
         }
         for a in &self.actions {
             if let Some(line) = crate::actions::encode_escaped_argv(a) {
@@ -1529,6 +1551,32 @@ mod tests {
         assert!(warns4.is_empty(), "{warns4:?}");
         assert_eq!(cfg4.actions[0].name, "Tricky $(); \"quotes\"");
         assert_eq!(cfg4.actions[0].argv[1], "arg; with; semis");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn network_paths_roundtrip_and_reject_relative_paths() {
+        let dir = std::env::temp_dir().join(format!("ms-cfg-net-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config");
+        std::fs::write(
+            &path,
+            "version = 3\nnetwork_path = /mnt/incoming\nnetwork_path = relative/nope\nnetwork_path = /mnt/incoming\n",
+        )
+        .unwrap();
+        let (mut cfg, warns) = Config::load_from(&path);
+        assert_eq!(cfg.network_paths, vec!["/mnt/incoming"]);
+        assert_eq!(
+            warns.len(),
+            1,
+            "relative path warns; duplicate silently deduped: {warns:?}"
+        );
+        cfg.network_paths.push("/mnt/storage".into());
+        cfg.save_to(&path).unwrap();
+        let (cfg2, warns2) = Config::load_from(&path);
+        assert!(warns2.is_empty());
+        assert_eq!(cfg2.network_paths, vec!["/mnt/incoming", "/mnt/storage"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

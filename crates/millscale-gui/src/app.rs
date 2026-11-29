@@ -334,6 +334,7 @@ pub enum EditTarget {
     WorkspaceSave,
     WorkspaceRestore,
     WorkspaceRename,
+    AddNetwork,
     WorkspaceDelete,
 }
 
@@ -626,6 +627,9 @@ pub struct SidebarItem {
     pub bookmark: Option<usize>,
     /// A non-navigation sidebar action (for example "Add current folder").
     pub action: Option<Cmd>,
+    /// Index into `config.network_paths` when this is a manually added
+    /// network location (can be removed); `None` for discovered mounts.
+    pub network: Option<usize>,
 }
 
 impl SidebarItem {
@@ -638,6 +642,7 @@ impl SidebarItem {
             exists: true,
             bookmark: None,
             action: None,
+            network: None,
         }
     }
 }
@@ -726,6 +731,8 @@ pub struct App {
     /// Bookmark selected by a sidebar context menu, so the registry command
     /// always knows its operand instead of guessing from pointer state.
     pub bookmark_sel: Option<usize>,
+    /// Selected manual network location (MS-208) for removal commands.
+    pub network_sel: Option<usize>,
     bookmark_gen: u64,
     bookmark_import_gen: u64,
     bookmark_refresh: bool,
@@ -930,6 +937,7 @@ impl App {
                 crate::workspaces::WorkspaceStore::load()
             },
             bookmark_sel: None,
+            network_sel: None,
             bookmark_gen: 0,
             bookmark_import_gen: 0,
             bookmark_refresh: true,
@@ -969,7 +977,7 @@ impl App {
 
         app.places = build_places(&home);
         app.devices = build_devices();
-        app.networks = build_network_mounts();
+        app.networks = build_networks(&app.cfg, build_network_mounts());
         app.bookmark_avail = vec![None; app.cfg.bookmarks.len()];
         app.bookmark_refresh = !app.cfg.bookmarks.is_empty();
         if let Some(c) = &app.cache
@@ -1310,6 +1318,20 @@ impl App {
                     None
                 }
             }
+            Cmd::AddNetworkLocation => {
+                if self.cfg.network_paths.len() >= NETWORK_PATHS_MAX {
+                    Some("Network location list is full (16)")
+                } else {
+                    None
+                }
+            }
+            Cmd::RemoveNetworkLocation => {
+                if self.network_sel.is_none() {
+                    Some("Choose a network location in the sidebar first")
+                } else {
+                    None
+                }
+            }
             Cmd::Trash | Cmd::PermanentDelete => {
                 let t = self.active_tab()?;
                 if t.len() == 0 {
@@ -1518,6 +1540,10 @@ impl App {
             }
             Cmd::AddBookmark => self.add_current_bookmark(),
             Cmd::OpenTrash => self.open_trash(),
+            Cmd::AddNetworkLocation => {
+                self.start_edit_with_text(EditTarget::AddNetwork, String::new())
+            }
+            Cmd::RemoveNetworkLocation => self.remove_network_location(),
             Cmd::RestoreTrashTo => self.prompt_restore_to(),
             Cmd::EmptyTrash => self.empty_trash(),
             Cmd::BookmarkSelection => self.add_selected_bookmarks(),
@@ -2211,6 +2237,7 @@ impl App {
                 .unwrap_or_default(),
             EditTarget::Palette => String::new(),
             EditTarget::HelpSearch => self.help_query.clone(),
+            EditTarget::AddNetwork => String::new(),
             EditTarget::KeyboardSearch => self.settings_ui.kb_search.clone(),
             EditTarget::BookmarkLabel(i) => self
                 .cfg
@@ -2543,6 +2570,13 @@ impl App {
                     self.set_msg("No space for another workspace (limit 32)", true);
                 }
             }
+            EditTarget::AddNetwork => {
+                if edit.text == edit.saved {
+                    self.invalidate_all();
+                    return;
+                }
+                self.add_network_location(&edit.text);
+            }
             EditTarget::WorkspaceRestore => {
                 let name = edit.text.trim();
                 let Some(session) = self.workspaces.get(name).map(|w| w.session.clone()) else {
@@ -2614,6 +2648,19 @@ impl App {
     }
 
     pub fn navigate(&mut self, path: PathBuf) {
+        // Schemes are never fabricated: an unmounted remote location gets an
+        // explanation instead of a fake navigation (MS-208).
+        if let Some(text) = path.to_str()
+            && let Some(scheme) = URL_SCHEMES.iter().find(|s| text.starts_with(*s))
+        {
+            self.set_msg(
+                &format!(
+                    "{scheme} locations must be mounted first; mount the share, then open its absolute path (for example /run/user/$UID/gvfs or a manual mount point under /mnt)"
+                ),
+                true,
+            );
+            return;
+        }
         let Some(key) = self.active_tab_key() else {
             return;
         };
@@ -3344,6 +3391,67 @@ impl App {
         let handle = crate::ops::start_archive_list(archive, self.op_tx.clone());
         self.archive_list_handle = Some(handle);
         self.invalidate_all();
+    }
+
+    /// Add the entered absolute path to the manual Network locations. Manual
+    /// mounts are always accepted; navigation to remote schemes is explained,
+    /// never fabricated.
+    fn add_network_location(&mut self, raw: &str) {
+        let raw = raw.trim();
+        if raw.is_empty() {
+            self.set_msg("Network path is empty", true);
+            return;
+        }
+        let expanded = if let Some(rest) = raw.strip_prefix("~/") {
+            std::env::var_os("HOME")
+                .map(PathBuf::from)
+                .unwrap_or_default()
+                .join(rest)
+        } else {
+            PathBuf::from(raw)
+        };
+        if !expanded.is_absolute() {
+            self.set_msg(
+                "Enter an absolute path of an already-mounted location",
+                true,
+            );
+            return;
+        }
+        let text = expanded.display().to_string();
+        if self.cfg.network_paths.contains(&text) {
+            self.set_msg("That network location is already listed", false);
+            return;
+        }
+        if self.cfg.network_paths.len() >= NETWORK_PATHS_MAX {
+            self.set_msg("Network location list is full", true);
+            return;
+        }
+        self.cfg.network_paths.push(text.clone());
+        if let Err(e) = self.cfg.save() {
+            self.set_msg(&format!("could not save configuration: {e}"), true);
+        }
+        self.networks = build_networks(&self.cfg, build_network_mounts());
+        self.invalidate_all();
+        self.set_msg(&format!("Added {text} to Network"), false);
+    }
+
+    fn remove_network_location(&mut self) {
+        let Some(i) = self.network_sel else {
+            return;
+        };
+        if i >= self.cfg.network_paths.len() {
+            self.set_msg("That network location is no longer configured", true);
+            self.network_sel = None;
+            return;
+        }
+        let removed = self.cfg.network_paths.remove(i);
+        self.network_sel = None;
+        if let Err(e) = self.cfg.save() {
+            self.set_msg(&format!("could not save configuration: {e}"), true);
+        }
+        self.networks = build_networks(&self.cfg, build_network_mounts());
+        self.invalidate_all();
+        self.set_msg(&format!("Removed {removed} from Network"), false);
     }
 
     /// Open the explicit custom-action picker. Actions are user-configured
@@ -4767,6 +4875,9 @@ impl App {
                 }
                 if let Some(cmd) = item.action {
                     self.run_command(cmd);
+                } else if let Some(i) = item.network {
+                    self.network_sel = Some(i);
+                    self.navigate(item.path.clone());
                 } else if let Some(i) = item.bookmark {
                     self.bookmark_sel = Some(i);
                     // Delay navigation to release so a drag can reorder the
@@ -5657,7 +5768,8 @@ impl App {
                 self.settings_ui.kb_sel = 0;
                 self.settings_ui.kb_scroll = 0;
             }
-            EditTarget::Path
+            EditTarget::AddNetwork
+            | EditTarget::Path
             | EditTarget::BookmarkLabel(_)
             | EditTarget::ThumbPreset(_)
             | EditTarget::TerminalPath
@@ -7023,6 +7135,8 @@ impl App {
                 ),
                 (Cmd::Terminal, "Open in Terminal".into()),
                 (Cmd::Refresh, "Refresh".into()),
+                (Cmd::AddNetworkLocation, "Add network location…".into()),
+                (Cmd::RemoveNetworkLocation, "Remove network location".into()),
                 (Cmd::SwapPanes, "Swap with destination pane".into()),
                 (Cmd::SyncDir, "Synchronize destination directory".into()),
                 (Cmd::Rename, "Rename…".into()),
@@ -7169,6 +7283,7 @@ impl App {
                         .unwrap_or(true),
                     bookmark: Some(i),
                     action: None,
+                    network: None,
                 });
             for item in self
                 .places
@@ -7208,6 +7323,7 @@ impl App {
                         .unwrap_or(true),
                     bookmark: Some(i),
                     action: None,
+                    network: None,
                 },
                 &mut y,
             );
@@ -7221,6 +7337,7 @@ impl App {
                 exists: true,
                 bookmark: None,
                 action: Some(Cmd::AddBookmark),
+                network: None,
             },
             &mut y,
         );
@@ -7234,6 +7351,7 @@ impl App {
                     exists: true,
                     bookmark: None,
                     action: Some(Cmd::OpenTrash),
+                    network: None,
                 },
                 &mut y,
             );
@@ -8891,6 +9009,7 @@ pub fn menu_items() -> &'static [(Cmd, &'static str)] {
         (Cmd::PasteFiles, "Paste"),
         (Cmd::SwapPanes, "Swap panes"),
         (Cmd::SyncDir, "Synchronize directory"),
+        (Cmd::AddNetworkLocation, "Add network location…"),
         (Cmd::WorkspaceSave, "Save workspace…"),
         (Cmd::WorkspaceRestore, "Restore workspace…"),
         (Cmd::CompressZip, "Compress to ZIP…"),
@@ -8968,6 +9087,7 @@ fn build_places(home: &Path) -> Vec<SidebarItem> {
             exists,
             bookmark: None,
             action: None,
+            network: None,
         });
     };
     add("Home", home.to_path_buf(), Icon::Home);
@@ -8980,6 +9100,54 @@ fn build_places(home: &Path) -> Vec<SidebarItem> {
         ("Videos", "Videos", Icon::Video),
     ] {
         add(label, home.join(name), icon);
+    }
+    out
+}
+
+pub const NETWORK_PATHS_MAX: usize = 16;
+
+/// Remote URL schemes that are never fabricated into mounts.
+const URL_SCHEMES: &[&str] = &[
+    "smb://", "sftp://", "ssh://", "nfs://", "nfs4://", "ftp://", "s3://", "gvfs://",
+];
+
+fn current_uid() -> Option<std::ffi::OsString> {
+    let status = std::fs::read_to_string("/proc/self/status").ok()?;
+    let line = status.lines().find(|l| l.starts_with("Uid:"))?;
+    line.split_whitespace().nth(1).map(std::ffi::OsString::from)
+}
+
+fn build_networks(cfg: &crate::config::Config, mount_items: Vec<SidebarItem>) -> Vec<SidebarItem> {
+    // Manual locations ship first and are the ones the user can remove;
+    // discovered mounts and GVFS entries stay read-only.
+    let mut out: Vec<SidebarItem> = Vec::new();
+    for (i, raw) in cfg.network_paths.iter().enumerate() {
+        let path = PathBuf::from(raw);
+        if !path.is_absolute() {
+            continue;
+        }
+        out.push(SidebarItem {
+            label: path
+                .file_name()
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or_else(|| path.display().to_string()),
+            exists: path.is_dir(),
+            path,
+            icon: Icon::Drive,
+            header: false,
+            bookmark: None,
+            action: None,
+            network: Some(i),
+        });
+    }
+    for item in mount_items {
+        if out.len() >= 24 {
+            break;
+        }
+        if out.iter().any(|e| e.path == item.path) {
+            continue;
+        }
+        out.push(item);
     }
     out
 }
@@ -9017,20 +9185,13 @@ fn build_network_mounts() -> Vec<SidebarItem> {
             header: false,
             bookmark: None,
             action: None,
+            network: None,
         });
         if out.len() >= 8 {
             break;
         }
     }
-    if let Some(uid) = std::env::var_os("UID").or_else(|| {
-        std::env::var_os("HOME").map(|_| {
-            std::ffi::OsString::from(
-                std::fs::read_to_string("/proc/self/loginuid")
-                    .unwrap_or_default()
-                    .trim(),
-            )
-        })
-    }) {
+    if let Some(uid) = current_uid() {
         let gvfs = PathBuf::from("/run/user").join(uid).join("gvfs");
         if let Ok(rd) = std::fs::read_dir(&gvfs) {
             for entry in rd.flatten().take(8) {
@@ -9048,6 +9209,7 @@ fn build_network_mounts() -> Vec<SidebarItem> {
                         header: false,
                         bookmark: None,
                         action: None,
+                        network: None,
                     });
                 }
             }
@@ -9097,6 +9259,7 @@ fn build_devices() -> Vec<SidebarItem> {
             header: false,
             bookmark: None,
             action: None,
+            network: None,
         });
         if out.len() >= 8 {
             break;

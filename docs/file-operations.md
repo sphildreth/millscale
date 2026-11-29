@@ -114,6 +114,16 @@ be watched are skipped quietly — a manual refresh (`Ctrl+R`) always works.
 
 The Network sidebar lists already-mounted SMB/CIFS, NFS, SSHFS, rclone and GVFS
 locations. Millscale does not mount shares itself, store credentials, or perform
-background network discovery. Use the desktop/OS mount UI; manual paths remain
-available through `Ctrl+L`. Slow or disconnected mounts run on workers; other
-panes remain usable.
+background network discovery. Use the desktop/OS mount UI. Slow or disconnected
+mounts run on workers; other panes remain usable.
+
+**Manual locations**: `Add network location…` (context menu, palette) stores an
+already-mounted absolute path in `config` (`network_path = …`) and pins it to
+the top of the Network section; duplicates are ignored and the list is capped at
+16. `Remove network location` removes the manual entry last clicked; discovered
+mounts cannot be removed from the list.
+
+**Unmounted remote locations are never fabricated**: navigating to `smb://`,
+`nfs://` or similar schemes explains that the share must be mounted first and
+points at the usual absolute paths (e.g. `/run/user/$UID/gvfs` or a manual
+mount point) instead of pretending to browse it.
