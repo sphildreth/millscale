@@ -479,3 +479,27 @@ commands are in [`development/SESSION-07.md`](development/SESSION-07.md).
 The application is now usable for local file management, Trash, archives and
 mounted NAS browsing on X11. M3/M4 are not claimed fully complete while Wayland,
 external DnD/watches, restore-to, network discovery and packaging acceptance remain.
+
+## Status after Session 08 (incident remediation + outstanding-work pass)
+
+This session began with the mounted-Trash sweep incident and its mandated
+investigation; evidence and hardening are in
+[security/](security/README.md), the operation audit and
+[development/SESSION-08.md](development/SESSION-08.md).
+
+| Item | Status | Evidence / remaining work |
+|---|---|---|
+| Safety incident 2026-11-29 | remediated, documented | `94fa32d` + `4feac9e` hardening with regression tests; incident record under `design/security/`; recovery is a manual maintainer decision, none attempted |
+| MS-201 | passed (hardened) | 2026-11-29 operation audit closed F-A1..F-A7; F-A8/F-A9 accepted residual risk; F-A10 (ownership/ACL/xattr/hardlink) tracked |
+| MS-202 | partial (notifications done) | scoped inotify watches shipped (`84fda7b`, kernel-level test); **external XDND drag-out and Open-With chooser remain open** with a stated blocker |
+| MS-204 | passed incl. list-without-extract | bounded inspector `213e64b`; truncation/cancellation/refusal tests; MS-301 dependency gate unaffected (`cargo deny` ok) |
+| MS-206 | passed | home-only Empty Trash documented and guarded; malformed-record reporting and non-UTF-8 labels shipped `625217d`; per-root empty button is covered by the home-only policy decision |
+| MS-207 | passed | unchanged + hardened engine |
+| MS-208 | passed for mounted locations | manual `network_path` entries, removal, unmounted-scheme explanation shipped `2ee0335`; **bounded discovery (MS-209) deferred to M4 by design** |
+| MS-210 | passed | argv-only custom actions with no-shell evidence and load-validation tests `678889a` |
+| MS-301 | partial, evidence growing | local `rpmbuild -bb` produces installable RPMs (`f9226b8`); mock clean-chroot and reproducible-build evidence remain open |
+
+The remaining open items are exactly those listed at the end of
+[development/SESSION-08.md](development/SESSION-08.md): Wayland backend,
+external XDND, Open-With chooser, mock packaging, copy-fidelity attributes and
+manual event-path captures for the new overlays.
