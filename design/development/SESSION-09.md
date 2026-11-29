@@ -31,6 +31,7 @@ is the durable continuation record.
 | `cb85eab` | Wayland scaled-presentation fix: physical source stride; integer 2x verified. |
 | `e505ae3` | Wayland drag-and-drop: compositor-managed DragSource on row-drag threshold and URI-list drop target with confirmation path; implemented, end-to-end verification pending a positioned two-client harness. |
 | `0a1c2f3` | Wayland clipboard: wl_data_device source (URI list/text) and asynchronous paste into the confirmation path; verified with wl-copy/wl-paste. |
+| (security) | Trash restore confinement and archive byte-bound hardening; see `design/security/SELF-REVIEW-2026-11-29.md`. |
 | `dbc7df3` | Final packaging evidence: source `158c417`, three byte-identical
   RPMs; clean-room install/remove log. |
 
@@ -141,10 +142,14 @@ reference host in this session. NOT STARTED is explicit.
     needed: archive inspector/action picker/network add/remove/watch-refresh
     event-path runs, performance benchmarks, fuzz corpus validation, resource
     limits, endurance gate.
-11. [ ] Security review (MS-301/R12) — adversarial review and remediation of file
-    operations, Trash, archives, cache, media parsing, worker isolation, network
-    integration and unsafe boundaries; evidence prepared for an independent
-    reviewer (self-review must not be labelled independent).
+11. [~] Security review (MS-301/R12) — IN PROGRESS. Adversarial self-review
+    recorded in `security/SELF-REVIEW-2026-11-29.md`: fixed untrusted
+    `.trashinfo` restore escape from mounted volumes (mount-confined, absolute,
+    traversal-free, no Trash-internal targets) and ZIP extraction trusting the
+    declared size (actual bytes now bounded; TAR header/actual size mismatch
+    rejected), with regression tests. Cache, worker isolation, network and
+    syscall layers reviewed. Independent review, fuzz campaign and Wayland
+    data-device review remain; this is not a signoff.
 12. [ ] Backlog audit — re-read `design/REQUIREMENTS-RECONCILIATION.md` and every
     item in `ROADMAP.md`; update statuses and acceptance matrices as items close.
 

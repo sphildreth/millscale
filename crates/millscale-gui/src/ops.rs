@@ -159,6 +159,10 @@ pub struct TrashEntry {
     /// The recorded original path is not valid UTF-8 and other file managers
     /// may not be able to decode it (MS-206 interoperability note).
     pub raw_original: bool,
+    /// For entries read from a per-mount Trash, the mount point that owns the
+    /// metadata. Restore refuses recorded paths outside it: `.trashinfo` on a
+    /// shared volume is untrusted input.
+    pub restore_prefix: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug)]
@@ -1144,11 +1148,15 @@ fn extract_zip(
             fs::create_dir_all(parent)?;
         }
         let mut f = OpenOptions::new().write(true).create_new(true).open(&out)?;
-        let n = std::io::copy(&mut entry, &mut f)?;
-        total += n;
-        if n > ARCHIVE_MAX_ENTRY {
-            return Err(OpError::Failed("archive entry exceeds size limit".into()));
+        // Trust the bytes actually written, not only the declared size: a
+        // malformed archive must not stream past the entry/total bound before
+        // the post-copy check.
+        let remaining = (ARCHIVE_MAX_ENTRY.min(ARCHIVE_MAX_TOTAL - total)).saturating_add(1);
+        let n = std::io::copy(&mut (&mut entry).take(remaining), &mut f)?;
+        if n > ARCHIVE_MAX_ENTRY || total + n > ARCHIVE_MAX_TOTAL {
+            return Err(OpError::Failed("archive exceeds extraction limits".into()));
         }
+        total += n;
         let _ = tx.send(Msg::Progress {
             done: i as u32,
             total: entries as u32,
@@ -1220,7 +1228,14 @@ fn extract_tar<R: Read>(
             fs::create_dir_all(parent)?;
         }
         let mut f = OpenOptions::new().write(true).create_new(true).open(&out)?;
-        total += std::io::copy(&mut entry, &mut f)?;
+        let n = std::io::copy(&mut (&mut entry).take(size.saturating_add(1)), &mut f)?;
+        if n != size {
+            return Err(OpError::Failed(format!(
+                "archive entry {} size does not match its header",
+                rel.display()
+            )));
+        }
+        total += n;
         let _ = tx.send(Msg::Progress {
             done: count as u32,
             total: 0,
@@ -1529,6 +1544,7 @@ pub fn start_trash_list(tx: Sender<Msg>) -> Handle {
                             original,
                             date,
                             size,
+                            restore_prefix: restore_prefix_for(&root),
                         });
                     }
                 }
@@ -1550,6 +1566,68 @@ pub fn start_trash_list(tx: Sender<Msg>) -> Handle {
     Handle { cancel }
 }
 
+/// Derive the filesystem root that may contain a recorded original path.
+///
+/// Home Trash (`.../Trash`) has no prefix: it is writable only by this user, so
+/// its records are treated as trusted. A per-mount `.Trash-$uid` or `.Trash/uid`
+/// belongs to the mount, and its records may have been created by another user
+/// on a shared volume; restoring outside the mount would let that metadata
+/// redirect writes into unrelated paths.
+fn restore_prefix_for(root: &Path) -> Option<PathBuf> {
+    let name = root.file_name()?.to_string_lossy();
+    if name == ".Trash" {
+        return root.parent().map(Path::to_path_buf);
+    }
+    if name.starts_with(".Trash-") {
+        return root.parent().map(Path::to_path_buf);
+    }
+    // `.Trash/<uid>`
+    let parent = root.parent()?;
+    if parent.file_name().map(|n| n == ".Trash").unwrap_or(false) {
+        return parent.parent().map(Path::to_path_buf);
+    }
+    None
+}
+
+/// Validate a `.trashinfo` recorded path before any restore write.
+fn validate_restore_path(original: &Path, prefix: Option<&Path>) -> Result<(), String> {
+    if !original.is_absolute() {
+        return Err("recorded original path is not absolute".into());
+    }
+    let mut clean = PathBuf::new();
+    for c in original.components() {
+        match c {
+            std::path::Component::RootDir => clean.push("/"),
+            std::path::Component::Normal(s) => clean.push(s),
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir | std::path::Component::Prefix(_) => {
+                return Err("recorded original path contains a traversal component".into());
+            }
+        }
+    }
+    if let Some(prefix) = prefix
+        && !clean.starts_with(prefix)
+    {
+        return Err(format!(
+            "recorded original path {} is outside the owning mount {}",
+            clean.display(),
+            prefix.display()
+        ));
+    }
+    // Never restore into a Trash files/info directory itself.
+    let comps: Vec<_> = clean
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+        .collect();
+    if comps.windows(2).any(|w| {
+        (w[0] == "Trash" || w[0] == ".Trash" || w[0].starts_with(".Trash-"))
+            && (w[1] == "files" || w[1] == "info")
+    }) {
+        return Err("recorded original path points into a Trash directory".into());
+    }
+    Ok(())
+}
+
 /// Restore selected trash entries to their recorded original paths.
 pub fn start_trash_restore(entries: Vec<TrashEntry>, tx: Sender<Msg>) -> Handle {
     let cancel = Arc::new(AtomicBool::new(false));
@@ -1568,6 +1646,15 @@ pub fn start_trash_restore(entries: Vec<TrashEntry>, tx: Sender<Msg>) -> Handle 
                     total: 1,
                     current: entry.original.display().to_string(),
                 });
+                if let Err(reason) =
+                    validate_restore_path(&entry.original, entry.restore_prefix.as_deref())
+                {
+                    let _ = tx.send(Msg::Failed {
+                        error: format!("refusing to restore {}: {reason}", entry.name),
+                        undo: Vec::new(),
+                    });
+                    return;
+                }
                 let parent = entry.original.parent().unwrap_or_else(|| Path::new("/"));
                 let conflict = fs::symlink_metadata(&entry.original).is_ok();
                 let mut target = entry.original.clone();
@@ -2205,6 +2292,54 @@ mod tests {
                 Msg::ArchiveListing { .. } => panic!("unexpected archive listing"),
             }
         }
+    }
+
+    #[test]
+    fn trash_restore_metadata_is_confined_to_its_owning_mount() {
+        let mount = Path::new("/mnt/share");
+        assert!(validate_restore_path(Path::new("/mnt/share/docs/a.txt"), Some(mount)).is_ok());
+        assert!(validate_restore_path(Path::new("/etc/passwd"), Some(mount)).is_err());
+        assert!(validate_restore_path(Path::new("/mnt/share/../etc/passwd"), Some(mount)).is_err());
+        assert!(validate_restore_path(Path::new("relative/path"), None).is_err());
+        assert!(
+            validate_restore_path(Path::new("/home/u/.local/share/Trash/files/x"), None).is_err()
+        );
+        assert!(
+            validate_restore_path(Path::new("/mnt/share/.Trash-1000/files/x"), Some(mount))
+                .is_err()
+        );
+        // Home Trash records are user-owned and may legitimately point anywhere
+        // absolute and clean.
+        assert!(validate_restore_path(Path::new("/home/u/doc.txt"), None).is_ok());
+    }
+
+    #[test]
+    fn restore_prefix_is_derived_for_mount_trash_roots_only() {
+        assert_eq!(
+            restore_prefix_for(Path::new("/mnt/share/.Trash-1000")),
+            Some(PathBuf::from("/mnt/share"))
+        );
+        assert_eq!(
+            restore_prefix_for(Path::new("/mnt/share/.Trash/1000")),
+            Some(PathBuf::from("/mnt/share"))
+        );
+        assert_eq!(
+            restore_prefix_for(Path::new("/home/u/.local/share/Trash")),
+            None
+        );
+    }
+
+    #[test]
+    fn archive_path_sanitizer_rejects_escapes_and_normalizes() {
+        assert_eq!(
+            safe_archive_path(Path::new("a/./b/c.txt")),
+            Some(PathBuf::from("a/b/c.txt"))
+        );
+        assert_eq!(safe_archive_path(Path::new("/etc/passwd")), None);
+        assert_eq!(safe_archive_path(Path::new("../escape")), None);
+        assert_eq!(safe_archive_path(Path::new("a/../../escape")), None);
+        assert_eq!(safe_archive_path(Path::new("")), None);
+        assert_eq!(safe_archive_path(Path::new(".")), None);
     }
 
     #[test]
