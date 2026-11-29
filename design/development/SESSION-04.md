@@ -6,8 +6,8 @@ Date: 2026-11-28. Reference host: Fedora 45 / Linux 7.3.6 x86_64, X11
 +5760+0; `Xft.dpi: 120`.
 
 This record covers implementation, not approval of M3. Source-modifying file
-operations remain disabled. Implementation commit: `c33273c` (the documentation
-and evidence in this commit follow it).
+operations remain disabled. Implementation commit: `c33273c`. Documentation and evidence commit:
+`914c714`.
 
 ## 1. Scope and result
 
