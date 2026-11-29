@@ -200,9 +200,9 @@ On a Wayland session (or with `--backend wayland`) Millscale uses the native
 xdg-shell/wl_shm backend; it does not require XWayland. Window lifecycle,
 keyboard input, clipboard copy/paste, integer display scaling and output
 information use the Wayland protocols directly. X11 remains available with
-`--backend x11`. Data-device drag-and-drop from/to other Wayland applications is
-not implemented yet; use the clipboard instead. See `design/WAYLAND.md` for the
-exact verification status.
+`--backend x11`. Drag-and-drop from/to other Wayland applications is implemented
+but not yet verified end-to-end on the reference host; the clipboard is the
+tested path. See `design/WAYLAND.md` for the exact verification status.
 
 ## Display scaling
 

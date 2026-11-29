@@ -20,7 +20,7 @@ use smithay_client_toolkit::{
         DataDeviceManagerState, WritePipe,
         data_device::{DataDevice, DataDeviceHandler},
         data_offer::{DataOfferHandler, DragOffer},
-        data_source::{DataSourceData, DataSourceHandler},
+        data_source::{DataSourceData, DataSourceHandler, DragSource},
     },
     delegate_registry,
     output::{OutputHandler, OutputState},
@@ -100,6 +100,12 @@ pub enum Event {
     ClipboardUris(String),
     ClipboardText(String),
     ClipboardLost,
+    DropUris {
+        x: i32,
+        y: i32,
+        uris: String,
+    },
+    DragFinished,
 }
 
 pub struct Wayland {
@@ -161,10 +167,13 @@ impl Wayland {
             data_device_manager,
             data_device: None,
             copy_source: None,
+            drag_source: None,
+            dnd_pos: (0, 0),
             clipboard_text: String::new(),
             clipboard_uris: String::new(),
             serial: 0,
             seats: Vec::new(),
+            drop_rx: None,
         };
         state.refresh_monitors();
         Ok(Self {
@@ -198,7 +207,45 @@ impl Wayland {
                 String::from_utf8_lossy(&data).to_string(),
             ));
         }
+        if let Some(rx) = &self.state.drop_rx
+            && let Ok((x, y, data)) = rx.try_recv()
+        {
+            self.state.drop_rx = None;
+            return Some(Event::DropUris {
+                x,
+                y,
+                uris: String::from_utf8_lossy(&data).to_string(),
+            });
+        }
         self.state.events.pop_front()
+    }
+
+    /// Start a native Wayland drag of the selected files. The compositor owns
+    /// the pointer grab and target negotiation; drop results arrive as events.
+    pub fn start_file_drag(&mut self, paths: &[std::path::PathBuf]) {
+        let Some(manager) = &self.state.data_device_manager else {
+            return;
+        };
+        let Some(device) = &self.state.data_device else {
+            return;
+        };
+        self.state.clipboard_text = paths
+            .iter()
+            .map(|p| p.display().to_string())
+            .collect::<Vec<_>>()
+            .join("\n");
+        self.state.clipboard_uris = paths
+            .iter()
+            .map(|p| format!("{}\r\n", crate::x11::path_to_uri(p)))
+            .collect();
+        let source = manager.create_drag_and_drop_source(
+            &self.qh,
+            ["text/uri-list", "text/plain;charset=utf-8"],
+            wayland_client::protocol::wl_data_device_manager::DndAction::Copy,
+        );
+        let surface = self.state.window.wl_surface().clone();
+        source.start_drag(device, &surface, None, self.state.serial);
+        self.state.drag_source = Some(source);
     }
 
     /// Advertise a clipboard payload. `text` is a plain-text fallback; `files`
@@ -437,13 +484,47 @@ struct State {
     data_device_manager: Option<DataDeviceManagerState>,
     data_device: Option<DataDevice>,
     copy_source: Option<wayland_client::protocol::wl_data_source::WlDataSource>,
+    drag_source: Option<DragSource>,
+    dnd_pos: (i32, i32),
     clipboard_text: String,
     clipboard_uris: String,
     serial: u32,
     seats: Vec<wl_seat::WlSeat>,
+    drop_rx: Option<Receiver<(i32, i32, Vec<u8>)>>,
 }
 
 impl State {
+    fn start_drop_read(
+        &mut self,
+        offer: &smithay_client_toolkit::data_device_manager::data_offer::DragOffer,
+    ) {
+        let mime = offer
+            .with_mime_types(|types| {
+                types
+                    .iter()
+                    .find(|m| m.as_str() == "text/uri-list")
+                    .cloned()
+            })
+            .unwrap_or_default();
+        if mime.is_empty() {
+            return;
+        }
+        let Ok(pipe) = offer.receive(mime) else {
+            return;
+        };
+        let (x, y) = (offer.x.round() as i32, offer.y.round() as i32);
+        let (tx, rx) = mpsc::channel();
+        std::thread::Builder::new()
+            .name("ms-wl-drop".into())
+            .spawn(move || {
+                let mut pipe = pipe;
+                let mut data = Vec::new();
+                let _ = pipe.read_to_end(&mut data);
+                let _ = tx.send((x, y, data));
+            })
+            .ok();
+        self.drop_rx = Some(rx);
+    }
     fn refresh_monitors(&mut self) {
         self.monitors.clear();
         for output in self.output_state.outputs() {
@@ -807,10 +888,29 @@ impl DataDeviceHandler for State {
         _: &Connection,
         _: &QueueHandle<Self>,
         _: &wayland_client::protocol::wl_data_device::WlDataDevice,
-        _: f64,
-        _: f64,
+        x: f64,
+        y: f64,
         _: &wl_surface::WlSurface,
     ) {
+        self.dnd_pos = (x.round() as i32, y.round() as i32);
+        let Some(device) = &self.data_device else {
+            return;
+        };
+        let Some(offer) = device.data().drag_offer() else {
+            return;
+        };
+        if let Some(mime) = offer.with_mime_types(|types| {
+            types
+                .iter()
+                .find(|m| m.as_str() == "text/uri-list")
+                .cloned()
+        }) {
+            offer.accept_mime_type(offer.serial, Some(mime));
+        }
+        offer.set_actions(
+            wayland_client::protocol::wl_data_device_manager::DndAction::Copy,
+            wayland_client::protocol::wl_data_device_manager::DndAction::Copy,
+        );
     }
     fn leave(
         &mut self,
@@ -824,9 +924,10 @@ impl DataDeviceHandler for State {
         _: &Connection,
         _: &QueueHandle<Self>,
         _: &wayland_client::protocol::wl_data_device::WlDataDevice,
-        _: f64,
-        _: f64,
+        x: f64,
+        y: f64,
     ) {
+        self.dnd_pos = (x.round() as i32, y.round() as i32);
     }
     fn drop_performed(
         &mut self,
@@ -834,6 +935,16 @@ impl DataDeviceHandler for State {
         _: &QueueHandle<Self>,
         _: &wayland_client::protocol::wl_data_device::WlDataDevice,
     ) {
+        let offer = self
+            .data_device
+            .as_ref()
+            .and_then(|d| d.data().drag_offer());
+        if let Some(mut offer) = offer {
+            offer.x = self.dnd_pos.0 as f64;
+            offer.y = self.dnd_pos.1 as f64;
+            offer.dropped = true;
+            self.start_drop_read(&offer);
+        }
     }
     fn selection(
         &mut self,
@@ -890,6 +1001,8 @@ impl DataSourceHandler for State {
         if let Some(old) = self.copy_source.take() {
             old.destroy();
         }
+        self.drag_source = None;
+        self.events.push_back(Event::DragFinished);
     }
     fn dnd_dropped(
         &mut self,
@@ -907,6 +1020,8 @@ impl DataSourceHandler for State {
         if let Some(old) = self.copy_source.take() {
             old.destroy();
         }
+        self.drag_source = None;
+        self.events.push_back(Event::DragFinished);
     }
     fn action(
         &mut self,

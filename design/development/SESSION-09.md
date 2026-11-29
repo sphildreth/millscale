@@ -98,8 +98,9 @@ reference host in this session. NOT STARTED is explicit.
    source stride) and verified a correct 2x UI; pointer Enter/Motion verified,
    click/drag still unverified under synthetic injection. Wayland clipboard is
    implemented and verified both directions with wl-copy/wl-paste (URI list out,
-   external URI list in -> confirmation); data-device drag-and-drop and
-   fractional scaling remain. Evidence: `design/WAYLAND.md`,
+   external URI list in -> confirmation). Data-device drag-and-drop (source and
+   target) is implemented but unverified pending a scripted two-client drag
+   harness; fractional scaling remains. Evidence: `design/WAYLAND.md`,
    `design/development/evidence/wayland-app.txt`, screenshots.
    Phase 1 detail:
    Added Smithay client toolkit + wayland-client; `examples/wayland-smoke.rs`

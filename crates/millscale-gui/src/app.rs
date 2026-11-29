@@ -1082,6 +1082,8 @@ pub struct App {
     pub drag: Option<Drag>,
     pub xdnd_out: Option<ExternalDrag>,
     pub xdnd_in: Option<XdndIncoming>,
+    /// A compositor-managed Wayland drag is in progress for the row gesture.
+    wayland_drag: bool,
     pub msg: Option<(String, Instant, bool)>,
     pub last_click: Option<(Instant, i32, i32, PaneId, usize)>,
 
@@ -1305,6 +1307,7 @@ impl App {
             drag: None,
             xdnd_out: None,
             xdnd_in: None,
+            wayland_drag: false,
             msg: None,
             last_click: None,
             dirty: Vec::new(),
@@ -5096,6 +5099,29 @@ impl App {
                 vertical,
                 ctrl,
             } => self.wheel(x, y, vertical, ctrl),
+            W::DropUris { x, y, uris } => {
+                let paths: Vec<PathBuf> = uris
+                    .lines()
+                    .filter(|l| !l.is_empty() && !l.starts_with('#'))
+                    .filter_map(crate::x11::uri_to_path)
+                    .collect();
+                if paths.is_empty() {
+                    self.set_msg("The drag source sent no usable file paths", true);
+                    return;
+                }
+                let dest = self
+                    .pane_drop_dir_at(x, y)
+                    .or_else(|| self.active_tab().map(|t| t.cwd.clone()));
+                let Some(dest) = dest else { return };
+                let count = paths.len();
+                self.request_confirm(
+                    crate::ops::Plan::copy(paths, dest.clone()),
+                    "Drop files here",
+                    &format!("Copy {count} dropped item(s) into {}.", dest.display()),
+                    "Copy",
+                );
+            }
+            W::DragFinished => {}
             W::ClipboardUris(text) => {
                 self.foreign_paste_pending = false;
                 let paths: Vec<PathBuf> = text
@@ -5357,7 +5383,14 @@ impl App {
                 _ => None,
             };
             if let Some(paths) = paths {
-                self.external_drag_step(&paths);
+                if self.x.is_wayland() {
+                    if !self.wayland_drag {
+                        self.x.start_file_drag(&paths);
+                        self.wayland_drag = true;
+                    }
+                } else {
+                    self.external_drag_step(&paths);
+                }
             }
             return;
         }
@@ -6521,6 +6554,13 @@ impl App {
     }
 
     fn end_drag(&mut self, x: i32, y: i32, shift: bool, time: u32) {
+        if self.wayland_drag {
+            self.wayland_drag = false;
+            self.drag = None;
+            self.x.ungrab_drag();
+            self.invalidate_all();
+            return;
+        }
         if self.xdnd_out.is_some() && self.xdnd_end_drag(time) {
             return;
         }

@@ -55,5 +55,11 @@ Known defects / not yet verified
      offer, so a file copy offers text/uri-list first (text fallback is second)
      and a plain-text copy offers text first. Mixed clients that require both
      cannot be satisfied until/unless the compositor exposes all offered types.
-- Data-device drag-and-drop (files out and in) is not implemented on Wayland yet.
+- Data-device drag-and-drop: implemented (source via DragSource on row-drag
+  threshold; target via data-device enter/drop with asynchronous URI read and
+  the normal confirmation path). Not yet verified end-to-end. Attempts:
+  XTest absolute motion/click does not reliably move the nested Weston pointer;
+  relative `XTestFakeRelativeMotionEvent` does move it (cursor observed at a new
+  position), but a scripted two-client drag gesture and a positioned target
+  window are still needed. Status: IMPLEMENTED BUT UNVERIFIED.
 - Session size restore is wired (logical size) but not exercised.

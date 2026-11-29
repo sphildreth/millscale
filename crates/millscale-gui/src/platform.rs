@@ -197,6 +197,17 @@ impl Window {
             Backend::Wayland(b) => b.copy_area(src_y, dst_y, x, w, h),
         }
     }
+    pub fn is_wayland(&self) -> bool {
+        matches!(self.backend, Backend::Wayland(_))
+    }
+
+    /// Start a compositor-managed Wayland drag of the selected files.
+    pub fn start_file_drag(&mut self, paths: &[std::path::PathBuf]) {
+        if let Backend::Wayland(w) = &mut self.backend {
+            w.start_file_drag(paths);
+        }
+    }
+
     pub fn keysym(&self, keycode: u8, shift: bool) -> Option<u32> {
         match &self.backend {
             Backend::X11(x) => x.keys.lookup(keycode, shift),
