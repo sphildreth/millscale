@@ -27,6 +27,7 @@ CI history on the same tree after the link fix:
 |---|---|---|
 | 46198978687 | `1a4f832` | success (pre-Session-04 0.0.1 tree) |
 | 46206250965 | `5b41c57` | success (aggregate ceiling + workspaces) |
+| 46209839834 | `174711d` | success (final M0/M1/M2 closure tree) |
 | 46207331306 | `48759f6` | failure: `unable to find library -lxcb` in the old baseline workflow |
 | 46198978687 (post-link-fix tree) | `1a4f832` | success |
 
@@ -231,7 +232,7 @@ cargo clippy --locked --workspace --all-targets --release -- -D warnings  pass
 cargo test --locked --workspace --release          pass (118 tests)
 cargo build --locked --workspace --release --bins  pass
 cargo deny check                                   pass (advisories/bans/licenses/sources)
-CI run 46206250965                                 success
+CI run 46209839834                                 success
 release smoke                                      launch/exit 0; window record written
 ```
 

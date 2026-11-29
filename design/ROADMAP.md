@@ -419,8 +419,8 @@ operations.
 
 Evidence: [`development/SESSION-05.md`](development/SESSION-05.md),
 [`PERFORMANCE.md`](PERFORMANCE.md), Session 04 captures. CI success:
-[`46206250965`](https://github.com/sphildreth/millscale/actions/runs/46206250965)
-on `5b41c57`; `v0.0.1` tag on the CI-green pre-Session-04 tree (`1a4f832`).
+[`46209839834`](https://github.com/sphildreth/millscale/actions/runs/46209839834)
+on `174711d`; `v0.0.1` tag on the CI-green pre-Session-04 tree (`1a4f832`).
 `v0.0.1-import` preserves the historical import commit `48759f6`; its CI run failed
 on the old workflow's missing `libxcb`, remediated by `1d5c41e` and documented.
 
