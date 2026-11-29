@@ -68,7 +68,11 @@ hardlinks, devices and FIFOs are skipped and counted, never reproduced.
 
 - Independent review of the unsafe/syscall layer and the Trash engine.
 - A fuzz campaign over archive and ASF/MP4 parsers with retained minimized
-  seeds; the existing fuzz targets should be run against this commit.
+  seeds. The committed asf/mp4/content/cache targets were run for 60 s each at
+  this commit with no new artifacts (see
+  `../development/evidence/VERIFICATION-2026-11-29.md`); this is a bounded
+  campaign, not exhaustive proof, and archive extraction has no dedicated fuzz
+  target yet.
 - Adversarial tests for ZIP64 declared-size lies and TAR PAX long names in a
   dedicated corpus.
 - Review of the Wayland data-device/clipboard code added in Sessions 09 (new

@@ -1,0 +1,107 @@
+# Verification evidence — 2026-11-29 (Session 09, round 9)
+
+Commit under test: `004e5e7` (plus the security commits `e655622` and the
+Wayland commits it builds on). Reference host: Fedora 45, X11 display `:0`,
+16 logical CPUs; release binary built by `scripts/check.sh` with the locked
+workspace.
+
+This record covers bounded verification debt only. It is not a claim of
+exhaustive proof, and the self-review is not independent signoff.
+
+## Fuzz campaign
+
+The four committed libFuzzer targets were run directly against the current
+release fuzz binaries for 60 seconds each, reusing the committed corpora. The
+`cargo fuzz run` wrapper did not report completion reliably in this environment,
+so the binaries were invoked directly; command shape:
+
+```text
+target/x86_64-unknown-linux-gnu/release/<target> \
+  -max_total_time=60 -rss_limit_mb=2048 -print_final_stats=1 corpus/<target>
+```
+
+| Target | Executions | Exec/s | New units | Peak RSS | Crashes/artifacts |
+|---|---|---|---|---|---|
+| asf | 1,432 | 23 | 40 | 479 MB | 0 |
+| mp4 | 4,422 | 72 | 37 | 533 MB | 0 |
+| content | 167 | 2 | 0 | 494 MB | 0 |
+| cache | 412,268 | 6,758 | 0 | 150 MB | 0 |
+
+`fuzz/artifacts` still contains only the retained Session 01 ASF OOM regression;
+no artifact was produced by this campaign. The content target is slow because it
+loads a 165-file/11 MB corpus with real decodes; the campaign is correspondingly
+shallow and does not replace a longer campaign.
+
+## Microbenchmarks
+
+`target/release/millscale-bench --files 20000 --dir /tmp/ms-bench-d1 --rounds 5
+--threads 8` (synthetic directory, warm dentry cache; full log in
+`bench-2026-11-29.txt`). Selected medians:
+
+| Operation | Median |
+|---|---|
+| getdents64 + parse (per entry) | 266 ns |
+| dirent record parse | 10.1 ns |
+| ASCII casefold | 10.1 ns |
+| fold + sort 100% (per entry) | 18.3 ns |
+| visible-window computation (per frame) | 0.716 ns |
+| binary search (per lookup) | 209 ns |
+| statx, 1 thread | 1.118 µs |
+| statx, 8 threads | 181 ns |
+| openat2 + close | 2.635 µs |
+| renameat2 (same dir) | 4.103 µs |
+| unlinkat | 4.169 µs |
+| copy_file_range, 64 MiB | 1.32–1.58 GiB/s |
+| find -maxdepth 1 (per entry) | 639 ns |
+| ls -l (per entry) | 3.978 µs |
+
+FICLONE was unsupported on the test filesystem; reflink tier was skipped as
+reported by the harness.
+
+## Thumbnail scroll benchmark
+
+120 synthetic 800×600 PNGs, cold thumbnail cache, 1400×900, 8 s scripted
+continuous scroll (`--scroll-bench 8 --mode thumbs --dump`). Full telemetry:
+`scroll-telemetry-2026-11-29.json`.
+
+| Metric | Measured |
+|---|---|
+| Frames / paints | 569 / 569 (8.004 s uptime) |
+| First paint | 12.61 ms |
+| App frame p50 / p95 / p99 / max | 1.27 / 7.26 / 9.02 / 12.25 ms |
+| Frame interval p50 / p95 | 6.20 / 31.74 ms |
+| Scroll frame average | 2.25 ms |
+| Thumbnail decode p50 / p95 / max (n=190) | 7.29 / 9.28 / 14.08 ms |
+| First thumbnail | 28.26 ms |
+| App RSS | 67.7 MiB |
+| Worker RSS | 105.6 MiB |
+| Worker crashes / restarts / timeouts | 0 / 0 / 0 |
+| Thumb cache | 120 entries, 10.3 MiB |
+| Hit rate during run | 35.8% |
+| CPU average | 15.2% |
+| Pending work at exit | 0 |
+
+These are warm-cache, synthetic-media numbers; they are not a cold-spinning-disk
+or network-mount measurement.
+
+## UI event paths
+
+JSONL evidence (every `ok:true` assertion) committed under this directory:
+
+- `ui-overlays.jsonl` — archive inspector opened from the palette, custom-action
+  picker, Open With results (117 matches), Add Network edit + message, and the F5
+  confirmation dialog, all driven by real key/type events.
+- `ui-watcher.jsonl` — an externally created file appears without manual refresh
+  (1 → 2 entries).
+- `ui-trash.jsonl` — isolated synthetic Trash lists and closes.
+
+Screenshots: `../../ui/implementation/session-09/archive-inspector.png` and
+`trash-listing.png` (synthetic fixture only). `MILLSCALE_TRASH_HOME_ONLY=1` gates
+mount-Trash enumeration for tests; see security self-review F-S4.
+
+## Endurance
+
+A 30-minute scripted soak (`scripts/soak.sh 1800`) over the synthetic image and
+20k-file trees is running against this commit; its telemetry is appended here
+when the run completes. It must be read from the generated CSV/JSON, not from
+this paragraph.

@@ -31,6 +31,7 @@ is the durable continuation record.
 | `cb85eab` | Wayland scaled-presentation fix: physical source stride; integer 2x verified. |
 | `e505ae3` | Wayland drag-and-drop: compositor-managed DragSource on row-drag threshold and URI-list drop target with confirmation path; implemented, end-to-end verification pending a positioned two-client harness. |
 | `0a1c2f3` | Wayland clipboard: wl_data_device source (URI list/text) and asynchronous paste into the confirmation path; verified with wl-copy/wl-paste. |
+| (verification) | Bounded fuzz campaign (asf/mp4/content/cache, no new artifacts) and micro/scroll benchmarks recorded in `development/evidence/VERIFICATION-2026-11-29.md`. |
 | (verification) | UI event-path evidence for archive inspector, action picker, Open With, Add Network, confirm, watcher and isolated Trash listing. |
 | (security) | Trash restore confinement and archive byte-bound hardening; see `design/security/SELF-REVIEW-2026-11-29.md`. |
 | `dbc7df3` | Final packaging evidence: source `158c417`, three byte-identical

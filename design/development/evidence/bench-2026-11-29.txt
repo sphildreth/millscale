@@ -1,0 +1,55 @@
+
+  MillScale — nanosecond bench
+  ──────────────────────────────────────────────────────────────────────────────────────
+  cpu      AMD Ryzen 9 3900X 12-Core Processor
+  kernel   7.3.6-300.fc45.x86_64
+  fs       tmpfs   at /tmp/ms-bench-d1
+  tsc      3.793 GHz  (0.2636 ns/tick, invariant)
+  rounds   5   threads 8
+  created  20,000 files in 116.41 ms (5.82 µs/file)
+  entries  20,000   arena 175 KiB   9 B/entry
+  raw       625 KiB from ~2 getdents64 calls
+
+  In-process  (no syscalls — the part that can be genuinely sub-microsecond)
+  ──────────────────────────────────────────────────────────────────────────────────────
+  operation                                 ops/round          min       median   cycles
+  ──────────────────────────────────────────────────────────────────────────────────────
+  getdents64 + parse (per entry)               20,000    251.98 ns    266.46 ns      956
+  dirent record parse (per entry)              20,000      9.54 ns     10.10 ns       36
+  ASCII casefold key (per entry)               20,000     10.03 ns     10.08 ns       38
+  fold + sort 100% of dir (per entry)          20,000     18.23 ns     18.28 ns       69
+  binary search (per lookup)                       21    206.09 ns    209.43 ns      782
+  visible-window computation (per frame)       10,000     0.716 ns     0.716 ns        3
+  note: FICLONE unsupported on this filesystem; reflink tier skipped
+  copy_file_range: 64.0 MiB in 47.24 ms → 1.32 GiB/s
+  copy_file_range: 64.0 MiB in 43.29 ms → 1.44 GiB/s
+  copy_file_range: 64.0 MiB in 39.48 ms → 1.58 GiB/s
+
+  Kernel  (one syscall per operation — the syscall floor dominates)
+  ──────────────────────────────────────────────────────────────────────────────────────
+  operation                                 ops/round          min       median   cycles
+  ──────────────────────────────────────────────────────────────────────────────────────
+  statx, 1 thread (per entry)                  20,000     1.077 µs     1.118 µs     4084
+  statx, N threads (per entry)                 20,000    175.32 ns    180.75 ns      665
+  openat2 + close (per file)                   20,000     2.617 µs     2.635 µs     9928
+  renameat2, same dir (per rename)              2,000     3.955 µs     4.103 µs    15000
+  unlinkat (per file)                           2,000     4.034 µs     4.169 µs    15301
+  copy_file_range 64 MiB (per file)                 1    39.483 ms    43.292 ms 149759406
+  walk_tree (per node)                              1    260.06 ns    275.23 ns      986
+
+  Reference implementations, same directory
+  ──────────────────────────────────────────────────────────────────────────────────────
+  operation                                 ops/round          min       median   cycles
+  ──────────────────────────────────────────────────────────────────────────────────────
+  find -maxdepth 1 (per entry)                 20,000    639.40 ns    639.40 ns     2425
+  ls -l (per entry)                            20,000     3.978 µs     3.978 µs    15089
+
+  ──────────────────────────────────────────────────────────────────────────────────────
+  Notes
+  · in-process rows are sub-microsecond; kernel rows are bounded below by
+    the ~100–300 ns cost of entering the kernel, not by MillScale.
+  · `statx` on this filesystem uses the dentry cache; run with a cold cache
+    (echo 3 > /proc/sys/vm/drop_caches) to see the uncached floor.
+  · the invariant: enumeration never calls statx, so first paint costs one
+    getdents64 pass, not one getdents64 pass plus N statx calls.
+
