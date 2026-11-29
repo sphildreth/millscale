@@ -3934,6 +3934,18 @@ fn draw_trash(app: &App, p: &mut Pen) {
                 rr.w - 470,
                 if selected { th::SEL_TEXT } else { th::TEXT_DIM },
             );
+            if e.raw_original {
+                // Interoperability note: this record's original path is not
+                // valid UTF-8; other managers may not decode it.
+                p.text(
+                    p.m.type_.tiny,
+                    true,
+                    rr.x + 204,
+                    p.base(*rr, p.m.type_.tiny) + 16,
+                    "non-UTF-8 original",
+                    th::ORANGE_TEXT,
+                );
+            }
             p.text(
                 p.m.type_.tiny,
                 false,

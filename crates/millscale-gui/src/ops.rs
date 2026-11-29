@@ -154,6 +154,9 @@ pub struct TrashEntry {
     pub original: PathBuf,
     pub date: String,
     pub size: u64,
+    /// The recorded original path is not valid UTF-8 and other file managers
+    /// may not be able to decode it (MS-206 interoperability note).
+    pub raw_original: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -1429,8 +1432,9 @@ pub fn start_trash_list(tx: Sender<Msg>) -> Handle {
     std::thread::Builder::new()
         .name("ms-trash-list".into())
         .spawn(move || {
-            let result: Result<Vec<TrashEntry>, String> = {
+            let result: Result<(Vec<TrashEntry>, usize), String> = {
                 let mut out = Vec::new();
+                let mut malformed = 0usize;
                 for root in trash_roots() {
                     let files = root.join("files");
                     let info = root.join("info");
@@ -1444,6 +1448,7 @@ pub fn start_trash_list(tx: Sender<Msg>) -> Handle {
                         let name = entry.file_name().to_string_lossy().to_string();
                         let info_path = info.join(format!("{name}.trashinfo"));
                         let Some(original) = read_trash_original(&info_path) else {
+                            malformed += 1;
                             continue;
                         };
                         let date = read_info_limited(&info_path)
@@ -1460,6 +1465,7 @@ pub fn start_trash_list(tx: Sender<Msg>) -> Handle {
                             name,
                             path: entry.path(),
                             info: info_path,
+                            raw_original: original.to_str().is_none(),
                             original,
                             date,
                             size,
@@ -1467,10 +1473,15 @@ pub fn start_trash_list(tx: Sender<Msg>) -> Handle {
                     }
                 }
                 out.sort_by(|a, b| b.date.cmp(&a.date).then_with(|| a.name.cmp(&b.name)));
-                Ok(out)
+                Ok((out, malformed))
             };
             let (entries, error) = match result {
-                Ok(v) => (v, None),
+                Ok((v, malformed)) => (
+                    v,
+                    (malformed > 0).then(|| {
+                        format!("{malformed} malformed .trashinfo record(s) skipped; their items stay untouched")
+                    }),
+                ),
                 Err(e) => (Vec::new(), Some(e)),
             };
             let _ = tx.send(Msg::TrashEntries { entries, error });
