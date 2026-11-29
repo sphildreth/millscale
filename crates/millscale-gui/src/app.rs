@@ -3141,7 +3141,7 @@ impl App {
     fn empty_trash(&mut self) {
         self.confirm = Some(ConfirmState {
             title: "Empty Trash".into(),
-            detail: "Permanently delete every item in the home and reachable mounted Trash locations. This cannot be undone."
+            detail: "Permanently delete every item in the home Trash. Mounted Trash entries remain and can be deleted individually. This cannot be undone."
                 .into(),
             confirm_label: "Empty Trash",
             plan: None,

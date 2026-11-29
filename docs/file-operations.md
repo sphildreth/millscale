@@ -60,7 +60,9 @@ cancelled move does not delete a source that has not been committed.
   limitation and requires an explicit permanent-delete confirmation. It never
   silently falls back to permanent deletion.
 - Trash records include the original path and deletion timestamp. Millscale
-  refuses to treat a foreign directory as its Trash.
+  refuses to treat a foreign directory as its Trash. **Empty Trash clears the
+  home Trash only**; mounted Trash entries are browsable and must be deleted
+  individually.
 
 ## Undo
 

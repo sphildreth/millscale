@@ -1660,7 +1660,14 @@ pub fn start_empty_trash(tx: Sender<Msg>) -> Handle {
         .spawn(move || {
             let result = (|| -> Result<usize, String> {
                 let mut n = 0usize;
-                for root in trash_roots() {
+                // Empty Trash is intentionally home-only. Mounted trash roots are
+                // browsable and can be emptied item-by-item; a single button must
+                // not silently sweep unrelated mounted filesystems.
+                let root = trash_root().map_err(|e| match e {
+                    OpError::Failed(s) => s,
+                    OpError::Cancelled => "cancelled".into(),
+                })?;
+                for root in [root] {
                     for child in ["files", "info"] {
                         let dir = root.join(child);
                         let Ok(rd) = fs::read_dir(&dir) else {

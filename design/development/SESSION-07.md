@@ -32,7 +32,8 @@ https://github.com/sphildreth/millscale/actions/runs/46282185923 — success.
 - Home trash under `$XDG_DATA_HOME/Trash`; local non-home mounts use
   `.Trash-$uid` on the mount. Cross-filesystem fallback is refused.
 - Trash sidebar/view lists home and reachable local mounted Trash entries with
-  name, original location, date and size.
+  name, original location, date and size. Empty Trash clears home only; mounted
+  entries are deleted individually.
 - Restore selected, permanent-delete selected, Empty Trash and empty state.
   Network mounts are deliberately not probed by the Trash list so a hard mount
   cannot block it.
@@ -99,8 +100,8 @@ Manual X11 event-path checks (synthetic fixtures, isolated XDG dirs):
 - Native Wayland backend and full UI HiDPI scaling.
 - External drag-and-drop from other applications, desktop file associations and
   live filesystem change notifications.
-- Empty-Trash semantics currently cover all reachable local roots; there is no
-  per-root choice.
+- Empty Trash is home-only by design; mounted Trash entries are browsable and can
+  be deleted individually. There is no per-root empty button.
 - Archive browsing without extraction and tar.zst dependency packaging audit for
   distribution.
 - Network discovery and credential/connection UI.
