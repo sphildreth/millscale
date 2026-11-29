@@ -151,3 +151,55 @@ The corpus is synthetic. The 3000-entry directory contains hardlinks and is a
 scheduling test, not 3000 unique video decodes. No Nemo comparison was run in this
 session, so no cross-application speed claim is made. 4K and HEVC decode costs
 depend heavily on profile and bitrate; only the generated fixtures were measured.
+
+## Session 04 measurements (large thumbnails, 4K, bookmarks, placement)
+
+Environment: reference Fedora/X11 host, 3840×2160 primary display at
+`Xft.dpi: 120` (scale 1.25), release build, synthetic 48×(2000×1500) JPEG fixtures,
+two visible panes, thumbnail cache `/tmp/ms-4k-cache`, content workers 3. The
+window was 3840×2160 with the active tab at a 500×375 logical box and the default
+preset XXL. No personal media or paths are part of the evidence.
+
+### 4K gallery, cold and warm
+
+| Metric | Cold cache | Warm cache |
+|---|---|---|
+| Submitted / decoded / cache hits | 59 / 59 / 0 | 59 / 0 / 59 |
+| First thumbnail | 137.5 ms | 130.9 ms |
+| Viewport complete | 455.8 ms | 292.3 ms |
+| Decode p50 / p95 / max | 7.39 / 16.50 / 20.45 ms | 0 / 0 / 0 ms |
+| App RSS / aggregate RSS (app + workers) | 154.6 / 339.1 MiB | 149.4 / 149.4 MiB |
+| Cache at exit | 59 entries / 40.7 MiB | 59 entries / 40.7 MiB |
+| CPU average over run | 5.58% | 4.30% |
+| Frame application p50 / p95 | 80.65 / 95.93 ms | 80.54 / 89.66 ms |
+
+The 4K full-window software paint is the dominant cost (≈80 ms p50) and is reported
+as a **miss** for interactive frame latency; it is not compared with the 1600×1000
+baseline as if it were the same workload. Thumbnail decode and viewport completion
+remain bounded and the scheduler reached `pending_work = 0` in both runs.
+
+### 100k directory after session 04
+
+| Metric | Result |
+|---|---|
+| Enumeration | 48.47 ms |
+| First listing paint | 158.21 ms |
+| Metadata batches | 26; p50 7.15 ms, p95 8.40 ms |
+| App RSS | 124.7 MiB |
+| Pending work at exit | 0 |
+
+### Idle and endurance
+
+| Workload | Result |
+|---|---|
+| 10 s idle, 1600×1000, two panes | final CPU 0.00%, average 0.99% incl. startup; app RSS 106.0 MiB |
+| 20 s scripted navigation/scroll/mode/thumbnail soak | 48 decodes, 0 failures, 0 worker crashes/timeouts; app peak 130.8 MiB, aggregate peak 148.6 MiB; pending 0 at exit |
+
+### Interpretation limits
+
+The 4K run uses the current software renderer, which does not scale the whole UI for
+HiDPI; only thumbnail decode requests use the display scale. The measured frame
+latency reflects painting a 3840×2160 damaged window, not compositor presentation
+or input latency. No Nemo comparison was run. The aggregate memory target remains
+open as MS-108. External clipboard interoperability was verified manually with
+`xclip`; it is not part of the timing tables.

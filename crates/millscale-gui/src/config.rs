@@ -174,6 +174,43 @@ impl Bookmark {
     }
 }
 
+/// Insert a bookmark at `index` (or the end). Returns false for a duplicate
+/// path or when the 64-entry bound is reached. This function performs no
+/// filesystem access and never changes the referenced directory.
+pub fn bookmark_add(list: &mut Vec<Bookmark>, bookmark: Bookmark, index: Option<usize>) -> bool {
+    if list.iter().any(|b| b.path == bookmark.path) || list.len() >= 64 {
+        return false;
+    }
+    let at = index.unwrap_or(list.len()).min(list.len());
+    list.insert(at, bookmark);
+    true
+}
+
+/// Remove by position. The path is not touched.
+pub fn bookmark_remove(list: &mut Vec<Bookmark>, index: usize) -> bool {
+    if index < list.len() {
+        list.remove(index);
+        true
+    } else {
+        false
+    }
+}
+
+/// Move an entry to an insertion position in the current list. `to` is an
+/// insertion index (0..=len), not a post-removal index.
+pub fn bookmark_move(list: &mut Vec<Bookmark>, from: usize, to: usize) -> bool {
+    if from >= list.len() {
+        return false;
+    }
+    let mut to = to.min(list.len());
+    let b = list.remove(from);
+    if to > from {
+        to -= 1;
+    }
+    list.insert(to, b);
+    true
+}
+
 #[derive(Clone, Debug)]
 pub struct Config {
     pub start_location: StartLocation,
@@ -562,8 +599,14 @@ impl Config {
         s.push_str(&format!("cache_mb = {}\n", self.cache_mb));
         s.push_str(&format!("diagnostics = {}\n", self.diagnostics));
         for b in &self.bookmarks {
-            let label = escape_text(b.label.as_deref().unwrap_or(""));
-            s.push_str(&format!("bookmark = {label} {}\n", escape_path(&b.path)));
+            match b.label.as_deref().filter(|l| !l.trim().is_empty()) {
+                Some(label) => s.push_str(&format!(
+                    "bookmark = {} {}\n",
+                    escape_text(label),
+                    escape_path(&b.path)
+                )),
+                None => s.push_str(&format!("bookmark = {}\n", escape_path(&b.path))),
+            }
         }
         s.push_str(&format!(
             "keyboard_profile = {}\n",
@@ -1280,5 +1323,66 @@ mod tests {
         // Missing/garbage sessions fall back cleanly.
         assert!(Session::parse("").is_none());
         assert!(Session::parse("not a session\n").is_none());
+    }
+
+    #[test]
+    fn bookmark_order_labels_and_duplicates_are_handled_without_fs_access() {
+        let mut list = Vec::new();
+        assert!(bookmark_add(
+            &mut list,
+            Bookmark::new(Some("First".into()), PathBuf::from("/a")),
+            None
+        ));
+        assert!(bookmark_add(
+            &mut list,
+            Bookmark::new(Some("Second".into()), PathBuf::from("/b")),
+            None
+        ));
+        assert!(!bookmark_add(
+            &mut list,
+            Bookmark::new(Some("Duplicate".into()), PathBuf::from("/a")),
+            None
+        ));
+        assert!(bookmark_add(
+            &mut list,
+            Bookmark::new(Some("Third".into()), PathBuf::from("/c")),
+            Some(1)
+        ));
+        assert_eq!(
+            list.iter().map(|b| b.display_label()).collect::<Vec<_>>(),
+            vec!["First", "Third", "Second"]
+        );
+        list[1].label = Some("Renamed".into());
+        assert_eq!(list[1].display_label(), "Renamed");
+        assert!(bookmark_move(&mut list, 0, 3));
+        assert_eq!(
+            list.iter().map(|b| b.path.clone()).collect::<Vec<_>>(),
+            vec![
+                PathBuf::from("/c"),
+                PathBuf::from("/b"),
+                PathBuf::from("/a")
+            ]
+        );
+        assert!(bookmark_remove(&mut list, 1));
+        assert_eq!(list.len(), 2);
+        assert!(!bookmark_remove(&mut list, 9));
+    }
+
+    #[test]
+    fn bookmark_labels_with_spaces_are_readable_in_hand_written_config() {
+        let dir = std::env::temp_dir().join(format!("ms-cfg-label-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config");
+        std::fs::write(
+            &path,
+            "version = 3\nbookmark = Alpha Labels /tmp/alpha\nbookmark = %C3%9Cmlaut /tmp/u\n",
+        )
+        .unwrap();
+        let (cfg, warns) = Config::load_from(&path);
+        assert!(warns.is_empty(), "{warns:?}");
+        assert_eq!(cfg.bookmarks[0].display_label(), "Alpha Labels");
+        assert_eq!(cfg.bookmarks[1].display_label(), "Ümlaut");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

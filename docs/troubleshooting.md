@@ -8,8 +8,10 @@
 - Ensure a TTF font exists under `/usr/share/fonts`, `/usr/local/share/fonts`,
   `$XDG_DATA_HOME/fonts`, `~/.local/share/fonts` or `~/.fonts`. DejaVu, Liberation,
   Noto and FreeSans are recognised first; Inter and Open Sans are also accepted.
-- If the window opens off-screen, use your window manager to move it; Millscale
-  requests a 900×600 minimum and restores the previous session layout.
+- Window placement is restored from `millscale/window` when the placement policy
+  is **Restore previous**. A disconnected monitor, changed arrangement or negative
+  coordinates are clamped to an available display; use Settings → Desktop →
+  Window placement = **Primary display** or **Window manager** to change the policy.
 
 ## The window is blank or content does not appear
 
@@ -21,10 +23,12 @@
 
 ## Text or controls are too small on a HiDPI display
 
-The X11 renderer assumes 100% logical scale and does not implement automatic
-HiDPI or fractional scaling. Use **Settings → Appearance → Text size**
-(small/normal/large) or the display server's own 1×/2× mode. Native HiDPI and
-Wayland scaling are later milestones.
+The X11 renderer does not yet scale the whole UI automatically. Thumbnail decode
+requests do honour `Xft.dpi` (or Settings → Appearance → Display scale), so large
+thumbnails stay sharp; text and control geometry still use logical 1× sizes. Use
+**Text size** (small/normal/large) or the display server's own scaling. Full HiDPI
+UI scaling and Wayland scaling are later milestones. Larger thumbnail presets are
+independently configurable under Settings → Thumbnails.
 
 ## Thumbnails are missing
 
@@ -53,9 +57,9 @@ Wayland scaling are later milestones.
 
 This is intentional. Rename, copy, move, mkdir, trash, permanent delete, paste and
 undo/redo are reserved but disabled in this build. No source file is modified.
-External editor (`F4`) and terminal (`F9`) launch are also disabled, with their own
-reasons: they are not M3 file operations. Do not work around this with a modified
-build unless you have reviewed and approved the M3 safety model.
+Open in Terminal (`F9`) is enabled and never modifies files; external editor
+(`F4`) remains disabled. Do not work around the write-operation gate with a
+modified build unless you have reviewed and approved the M3 safety model.
 
 ## Settings or session did not persist
 
@@ -64,9 +68,13 @@ build unless you have reviewed and approved the M3 safety model.
 - Confirm `MILLSCALE_NO_CONFIG` is not set; it deliberately disables configuration
   and session writes for isolated runs.
 - Settings are written atomically; a full disk leaves the previous file intact.
-- If the session references directories that were removed, those tabs are skipped.
+- If the session references directories that were removed or a disconnected mount,
+  the tab is still restored and the scan worker reports the error; the rest of the
+  window stays usable.
 - Session restore requires `restore_session = true` **and** Start location = Last
   session. `--no-session` overrides both for a single run.
+- Window geometry/state lives in `millscale/window`, separately from the session.
+  A corrupt or newer record is ignored; placement falls back safely.
 
 ## Cache warnings
 
@@ -75,6 +83,28 @@ path existed and contained unrelated data. Millscale will not adopt, sweep or cl
 it. Point `--cache-dir` at a fresh directory or remove the old Millscale cache
 directory yourself while the application is not running. `--clear-cache` is only
 effective on a Millscale-owned cache.
+
+## A bookmark is missing or has the wrong label
+
+- Missing or disconnected targets remain in the list but are dimmed; availability
+  is checked on a worker and may update a moment after startup.
+- Rename or remove a bookmark from its right-click menu. This changes only the
+  label/list entry; the directory is never renamed or deleted.
+- If you hand-edit `config`, the path is the final token. Escape spaces in the path
+  as `%20`; the label before it may contain ordinary spaces.
+- Import reads GTK 3/4 and Nemo bookmark files once. If no file exists, the status
+  line says nothing was found and no configuration is changed.
+
+## Open in Terminal does nothing
+
+- The status bar reports a missing terminal or a spawn error. Install
+  `xdg-terminal-exec` or a common desktop terminal, or set an absolute executable
+  in Settings → Desktop.
+- The command requires an existing directory. A stale network path fails with the
+  OS error instead of opening a shell in the wrong place.
+- The terminal inherits the directory as process state; no shell command is built.
+  If your terminal ignores its inherited working directory, use the configured
+  override or report the terminal name and version.
 
 ## Performance looks wrong
 

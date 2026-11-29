@@ -187,8 +187,10 @@ Large centred overlay with a category rail and working controls only:
 | Category | Controls |
 |---|---|
 | General | start location (Home/Last session/Current directory), restore session, hidden files, sidebar, F-key strip |
-| Appearance | density (compact/normal/comfortable), UI text size (small/normal/large), default thumbnail size, live token/typography preview |
-| Panes | default layout for new sessions, divider reset |
+| Appearance | density (compact/normal/comfortable), UI text size (small/normal/large), default thumbnail preset, display-scale multiplier |
+| Thumbnails | editable logical `width×height` for Small, Medium, Large, Extra-large and XXL |
+| Panes | default layout for new sessions, folders-first default, divider reset |
+| Desktop | window placement policy (restore/primary/manager), terminal executable override |
 | Keyboard Shortcuts | profile chips, search and filters, command table, shortcut capture, conflict resolution, reset command/reset all, export/import |
 | Media | image thumbnails, video thumbnails, representative frame position, prefetch rows, implemented-format summary |
 | Performance | decoder workers, metadata workers, thumbnail cache budget, live cache/queue/worker-fault/aggregate-RSS card, diagnostics panel |
@@ -204,11 +206,17 @@ cards are visually distinct from controls.
 
 ## 10. Sidebar
 
-Places: Home, Desktop, Documents, Downloads, Music, Pictures and Videos. Bookmarks
-are user-defined directories (add/remove modifies configuration only). Devices lists
-mounted filesystems with common local types from `/proc/self/mounts`; entries whose
-path is not a directory are dimmed. There is no auto-mount, blocking probe or network
-filesystem enumeration. The sidebar can be collapsed to a 56 px icon rail.
+Places: Home, Desktop, Documents, Downloads, Music, Pictures and Videos. The
+Bookmarks section sits between Places and Devices and is always visible: labelled
+rows in user order, a dimmed "unavailable" state for disconnected targets, and an
+"Add current folder" action. Right-click exposes open-in-new-tab, rename label,
+move, remove and import; dragging folder rows onto the section adds them and
+dragging rows reorders. Removing or renaming a bookmark never changes the folder.
+Availability is a cached worker probe; the draw/hit-test path performs no
+filesystem calls. Devices lists mounted filesystems with common local types from
+`/proc/self/mounts`; entries whose path is not a directory are dimmed. There is no
+auto-mount, blocking probe or network filesystem enumeration. The sidebar can be
+collapsed to a 56 px icon rail.
 
 ## 11. Decoder containment
 
@@ -222,8 +230,10 @@ aggregate application + worker RSS separately.
 
 ## 12. Status, diagnostics and feedback
 
+* Pane header: sort-field menu, adjacent ascending/descending button, refresh and
+  view selector. The active field and direction are always readable.
 * Pane footer: item count, filter state, selected count and selected size, sort state
-  in detailed mode and the thumbnail-size slider in gallery mode.
+  in detailed mode and the continuous thumbnail-size slider in gallery mode.
 * Window status bar: message line (errors, disabled-command reason, operation results),
   scheduler/diagnostics indicator, target pane cue.
 * Diagnostics overlay: enumeration, metadata, cache hit/miss, queue depth, decoder
@@ -236,43 +246,38 @@ aggregate application + worker RSS separately.
 Every pointer action has a keyboard equivalent. Focus is visible and never colour-only.
 Context menus mirror keyboard commands with enabled/disabled state and reason. Text
 fields support Home/End/Delete/Backspace/Left/Right, selection by drag is not required.
-High contrast is inherent in the palette. This build assumes 100% display scale and
-does not implement automatic HiDPI/fractional scaling; the manual text-size setting
-is the supported adjustment. Tab is never stolen from text inputs.
+High contrast is inherent in the palette. Thumbnail decode requests honour
+`Xft.dpi` or an explicit display scale, while the rest of the UI still uses logical
+1× geometry; full HiDPI/fractional UI scaling is MS-203. The manual text-size
+setting remains available. Tab is never stolen from text inputs.
 
-## 14. Implementation status (Session 03)
+## 14. Implementation status (Session 04)
 
 Implemented and exercised: multipane layouts and draggable dividers, tabs and
 history, detailed and gallery views, selection modifiers, breadcrumb/path editor,
-live filter, hidden files, bookmarks, command palette, context/app menus, Quick
-Look, larger viewer, text previews, read-only Properties, settings persistence,
-session restore, diagnostics, F-key strip, cache self-healing/ownership, ASF/WMV2
-random access and the broader codec set recorded in
-[`docs/supported-formats.md`](../../docs/supported-formats.md).
+live filter, hidden files, the command palette, context/app menus, Quick Look,
+larger viewer, text previews, read-only Properties, diagnostics, F-key strip, cache
+self-healing/ownership, ASF/WMV2 random access and the broader codec set recorded
+in [`docs/supported-formats.md`](../../docs/supported-formats.md).
 
-Session 03 added the single command registry with Millscale, Classic Commander,
-Linux Desktop and Custom profiles; a searchable categorized keyboard reference;
-Keyboard Shortcuts settings with capture, conflict resolution, reset and
-import/export; live propagation to menus, palette, tooltips and the F-key strip;
-native X11 URI clipboard copy/cut; explicit active/target/set-target chips; pane
-workspace swap and destination synchronization; and versioned keyboard persistence.
-Session 02 added the visual tokens, per-pane gallery controls, all-column resizing,
-scrollbars, divider feedback, tooltips, live settings cards, Quick Look previews,
-isolated decoder workers and codec/duration cache identity.
+Session 04 added labelled/ordered bookmarks with asynchronous cached availability,
+rename/remove/reorder/open-in-new-tab, internal drag-and-drop and optional GTK/Nemo
+import; a working sort-field menu with an adjacent direction button and
+folders-first toggle persisted per tab; five editable thumbnail presets from Small
+to XXL, a continuous per-pane slider, `Ctrl+wheel`, scale-aware native-size
+requests and exact per-tab persistence; X11 window placement/state persistence with
+off-screen clamping and restore/primary/manager policies; the full path-text
+clipboard command set; and argv-safe Open in Terminal. Config version 3 and session
+version 3 migrate version 1/2 records and tolerate malformed lines.
 
-Deliberately unavailable and visibly disabled: all write operations, external
-editor/terminal launch, paste, generic external text paste into fields, named
-workspaces, playback/audio, recursive content search, plugin surface, background
-indexing, update checks and native Wayland.
-
-Known visual deviations: DejaVu Sans instead of the reference's Inter-like face;
-Quick Look has no playback controls by design. Current README captures are under
-`design/ui/implementation/readme/`; Session 03 evidence is under
-`design/ui/implementation/session-03/`; Session 02 captures remain under
-`design/ui/implementation/session-02/`.
+Known visual deviations: DejaVu Sans instead of the reference Inter-like face;
+Quick Look has no playback controls by design. Session 04 evidence is under
+`design/ui/implementation/session-04/`; Session 03 and 02 captures remain.
 
 ## 15. Out of scope for v0.1.0
 
-Write operations, external editor/terminal launch, playback/audio, drag-and-drop
-transfers, recursive content search, plugin/extension surface, automatic indexing,
-network browsing, named-workspace editing, update checks and telemetry upload.
+Write operations, external editor launch, archive operations, trash management,
+playback/audio, external drag-and-drop transfers, network connection management,
+recursive content search, plugin/extension surface, automatic indexing,
+named-workspace editing, update checks and telemetry uploads. Native Wayland and
+full HiDPI UI scaling remain MS-203.

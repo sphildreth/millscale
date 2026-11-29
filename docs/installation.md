@@ -10,6 +10,8 @@
 | Fonts | One system TTF sans font: DejaVu, Liberation, Noto or FreeSans. Inter and Open Sans are also accepted. |
 | Disk | A writable XDG cache directory for thumbnails (optional; browsing works without it). |
 | Media | No FFmpeg, GStreamer, libjpeg/libavcodec or external thumbnailer is used at runtime. |
+| Terminal (optional) | `xdg-terminal-exec` or a common desktop terminal for **Open in Terminal**. Missing terminals are reported; the setting accepts an absolute executable. |
+| Monitors (optional) | The X RandR extension is used to identify displays for window restore; a single-screen fallback is used when unavailable. |
 
 ## Build and run
 
@@ -34,7 +36,7 @@ for development. Optional command-line arguments:
 --left DIR --right DIR   initial directories (overrides the saved session)
 --w N --h N              initial window size (default 1600×1000; the WM may adjust it)
 --mode detailed|thumbs   initial view for new panes
---sort name|size|date    initial sort
+--sort name|size|date|type  initial sort for new tabs
 --no-session             do not restore the last session
 --cache-dir DIR          thumbnail cache directory (default $XDG_CACHE_HOME/millscale/thumbs)
 --cache-mb N             disk cache budget override (256 MiB in the default config)
@@ -46,11 +48,17 @@ for development. Optional command-line arguments:
 Advanced and scripted-run options (not needed for normal browsing):
 
 ```text
---overlay NAME           open palette|settings|quick|viewer|props|help|diagnostics
+--overlay NAME           open palette|settings|sort|quick|viewer|props|help|diagnostics
 --settings-cat N         open Settings on category N (capture harness)
 --exit-after SECS        exit automatically
 --dump FILE              write telemetry JSON on exit
 --copy-path              copy the selected path once after listing
+--copy-kind KIND         full|filename|parent|directory (verification harness)
+--select-all             select all entries once (verification harness)
+--open-terminal          open a terminal once (verification harness)
+--import-bookmarks       import GTK/Nemo bookmarks once (verification harness)
+--thumb-box WxH          set the active tab thumbnail box (verification harness)
+--folders-first on|off   set the active tab folders-first (verification harness)
 --scroll-bench SECS      scripted continuous-scroll benchmark
 --rescan-every MS        rescan the active pane periodically
 --endurance SECS         scripted navigation/scroll/settings soak

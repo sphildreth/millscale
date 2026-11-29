@@ -1,6 +1,6 @@
 # ADR 0011 — Adaptive, per-pane thumbnail sizing in logical pixels
 
-- Status: proposed (M2)
+- Status: accepted (M2, Session 04); full UI HiDPI remains MS-203
 - Date: 2026-11-28
 - Related: ADR 0002 (native content), ADR 0004 (performance), MS-105, MS-108, MS-111, MS-203, R17
 - Supersedes: none

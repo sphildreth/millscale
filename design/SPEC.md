@@ -149,10 +149,12 @@ output + atomic commit where possible. Cross-device move deletes source only aft
 verified destination success/durability. Trash per applicable spec, no implicit permanent
 delete. Fail closed on ambiguity. Explicit safety tests and review before enabling UI.
 
-## Daily-driver feature contracts (proposed, R15–R24)
+## Daily-driver feature contracts (R15–R24)
 
-These contracts are binding once their backlog item is approved. They do not
-enable M3 operations. Reconciliation, current-state evidence and sequencing are in
+Status: R15–R17 and R20–R21 (bookmarks, sorting, thumbnails, X11 placement and
+path clipboard) are implemented in Session 04. Archive, trash and network
+contracts remain proposed and do not enable M3 operations. Reconciliation,
+current-state evidence and sequencing are in
 [REQUIREMENTS-RECONCILIATION.md](REQUIREMENTS-RECONCILIATION.md).
 
 ### Bookmarks and sidebar locations

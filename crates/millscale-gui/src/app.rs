@@ -67,6 +67,11 @@ pub struct Args {
     pub import_bookmarks_once: bool,
     pub thumb_box: Option<(i32, i32)>,
     pub folders_first: Option<bool>,
+    pub bookmark_add: bool,
+    pub bookmark_rename: Option<(usize, String)>,
+    pub bookmark_remove: Option<usize>,
+    pub bookmark_move: Option<(usize, usize)>,
+    pub bookmark_open_tab: Option<usize>,
 }
 
 impl Default for Args {
@@ -101,6 +106,11 @@ impl Default for Args {
             import_bookmarks_once: false,
             thumb_box: None,
             folders_first: None,
+            bookmark_add: false,
+            bookmark_rename: None,
+            bookmark_remove: None,
+            bookmark_move: None,
+            bookmark_open_tab: None,
         }
     }
 }
@@ -143,6 +153,7 @@ pub fn parse_args() -> Args {
                 a.sort = match val().as_deref() {
                     Some("size") => SortKey::Size,
                     Some("date") | Some("mtime") => SortKey::Mtime,
+                    Some("type") => SortKey::Type,
                     _ => SortKey::Name,
                 }
             }
@@ -169,6 +180,21 @@ pub fn parse_args() -> Args {
                     _ => Some(true),
                 }
             }
+            "--bookmark-add" => a.bookmark_add = true,
+            "--bookmark-rename" => {
+                a.bookmark_rename = val().and_then(|v| {
+                    let (i, label) = v.split_once('=')?;
+                    Some((i.parse().ok()?, label.to_string()))
+                })
+            }
+            "--bookmark-remove" => a.bookmark_remove = val().and_then(|v| v.parse().ok()),
+            "--bookmark-move" => {
+                a.bookmark_move = val().and_then(|v| {
+                    let (from, to) = v.split_once(':')?;
+                    Some((from.parse().ok()?, to.parse().ok()?))
+                })
+            }
+            "--bookmark-open-tab" => a.bookmark_open_tab = val().and_then(|v| v.parse().ok()),
             "--endurance-dirs" => {
                 a.endurance_dirs = val()
                     .map(|v| {
@@ -215,6 +241,11 @@ usage: millscale [options]
   --import-bookmarks       import GTK/Nemo bookmarks once (test harness)
   --thumb-box WxH          set the active tab thumbnail box (test harness)
   --folders-first on|off   set the active tab folders-first (test harness)
+  --bookmark-add           add the active directory once (test harness)
+  --bookmark-rename I=NAME rename bookmark label once (test harness)
+  --bookmark-remove I      remove bookmark once (test harness)
+  --bookmark-move F:T      move bookmark once (test harness)
+  --bookmark-open-tab I    open bookmark in a new tab once (test harness)
   --scroll-bench SECS      scripted continuous-scroll benchmark
   --rescan-every MS        rescan the active pane periodically (benchmark harness)
   --endurance SECS         scripted navigation/scroll/settings soak (test harness)
@@ -2467,22 +2498,20 @@ impl App {
         index: Option<usize>,
         announce: bool,
     ) -> bool {
-        if self.cfg.bookmarks.iter().any(|b| b.path == path) {
+        let bookmark = crate::config::Bookmark::new(label, path);
+        let path_key = bookmark.path.clone();
+        let inserted = crate::config::bookmark_add(&mut self.cfg.bookmarks, bookmark, index);
+        if !inserted {
             if announce {
-                self.set_msg("This folder is already bookmarked", false);
+                let duplicate = self.cfg.bookmarks.iter().any(|b| b.path == path_key);
+                if duplicate {
+                    self.set_msg("This folder is already bookmarked", false);
+                } else {
+                    self.set_msg("Bookmark limit reached (64)", true);
+                }
             }
             return false;
         }
-        if self.cfg.bookmarks.len() >= 64 {
-            self.set_msg("Bookmark limit reached (64)", true);
-            return false;
-        }
-        let at = index
-            .unwrap_or(self.cfg.bookmarks.len())
-            .min(self.cfg.bookmarks.len());
-        self.cfg
-            .bookmarks
-            .insert(at, crate::config::Bookmark::new(label, path));
         if announce {
             self.set_msg("Bookmark added", false);
         }
@@ -2502,7 +2531,9 @@ impl App {
         if index >= self.cfg.bookmarks.len() {
             return;
         }
-        self.cfg.bookmarks.remove(index);
+        if !crate::config::bookmark_remove(&mut self.cfg.bookmarks, index) {
+            return;
+        }
         if self.bookmark_sel == Some(index) {
             self.bookmark_sel = None;
         } else if let Some(s) = self.bookmark_sel
@@ -3456,19 +3487,6 @@ impl App {
     }
 
     fn wheel(&mut self, x: i32, y: i32, dir: i32, ctrl: bool) {
-        if ctrl {
-            let (rects, _) = self.pane_rects();
-            for (id, pr) in rects {
-                if pr.contains(x, y) {
-                    self.focus_pane(id);
-                    if self.pane(id).map(|p| p.tab().mode) == Some(Mode::Thumbs) {
-                        self.zoom_thumbs(dir);
-                    }
-                    return;
-                }
-            }
-            return;
-        }
         if self.overlay != Overlay::None {
             match self.overlay {
                 Overlay::Palette => {
@@ -3488,6 +3506,19 @@ impl App {
                     self.invalidate_all();
                 }
                 _ => {}
+            }
+            return;
+        }
+        if ctrl {
+            let (rects, _) = self.pane_rects();
+            for (id, pr) in rects {
+                if pr.contains(x, y) {
+                    self.focus_pane(id);
+                    if self.pane(id).map(|p| p.tab().mode) == Some(Mode::Thumbs) {
+                        self.zoom_thumbs(dir);
+                    }
+                    return;
+                }
             }
             return;
         }
@@ -3853,15 +3884,13 @@ impl App {
         if from >= self.cfg.bookmarks.len() {
             return;
         }
-        let mut to = to.min(self.cfg.bookmarks.len());
-        let b = self.cfg.bookmarks.remove(from);
-        if to > from {
-            to -= 1;
+        let original_len = self.cfg.bookmarks.len();
+        if crate::config::bookmark_move(&mut self.cfg.bookmarks, from, to) {
+            let at = if to > from { to - 1 } else { to }.min(original_len.saturating_sub(1));
+            self.bookmark_sel = Some(at);
+            self.finish_bookmark_change();
+            self.set_msg("Bookmark order saved", false);
         }
-        self.cfg.bookmarks.insert(to, b);
-        self.bookmark_sel = Some(to);
-        self.finish_bookmark_change();
-        self.set_msg("Bookmark order saved", false);
     }
 
     fn context_click(&mut self, x: i32, y: i32) {
@@ -5795,12 +5824,11 @@ impl App {
                 continue;
             };
             let (_, cell_w, _) = self.cell_metrics(t, lr);
-            let tw = (((cell_w - 16).max(32) as f32) * self.ui_scale)
-                .round()
-                .clamp(32.0, 8192.0) as u32;
-            let th = ((t.thumb_h - 8).max(24) as f32 * self.ui_scale)
-                .round()
-                .clamp(24.0, 8192.0) as u32;
+            let (tw, th) = physical_thumbnail_request(
+                (cell_w - 16).max(32),
+                (t.thumb_h - 8).max(24),
+                self.ui_scale,
+            );
             let visible = self.visible_items_len(*id);
             for (pos, &item) in items.iter().enumerate() {
                 if requests.len() >= 40 || self.content.queue_len() > 160 {
@@ -6499,6 +6527,28 @@ impl App {
             if self.args.open_terminal_once {
                 self.open_terminal();
             }
+            if self.args.bookmark_add {
+                self.add_current_bookmark();
+            }
+            if let Some((i, label)) = self.args.bookmark_rename.clone() {
+                self.bookmark_sel = Some(i);
+                self.bookmark_rename_prompt();
+                if let Some(edit) = &mut self.edit {
+                    edit.text = label;
+                    edit.cursor = edit.text.chars().count();
+                }
+                self.commit_edit();
+            }
+            if let Some(i) = self.args.bookmark_remove {
+                self.remove_bookmark(i);
+            }
+            if let Some((from, to)) = self.args.bookmark_move {
+                self.move_bookmark_to(from, to);
+            }
+            if let Some(i) = self.args.bookmark_open_tab {
+                self.bookmark_sel = Some(i);
+                self.bookmark_open_new_tab();
+            }
             if self.args.import_bookmarks_once {
                 self.import_bookmarks();
             }
@@ -6928,6 +6978,16 @@ fn parse_preset_box(text: &str) -> Option<(i32, i32)> {
     }
 }
 
+/// Convert a logical image slot to the physical decode request. The worker
+/// enforces the same bounds; keeping the conversion in one function makes the
+/// scale behaviour testable without a display.
+pub fn physical_thumbnail_request(w: i32, h: i32, scale: f32) -> (u32, u32) {
+    let scale = scale.clamp(1.0, 2.0);
+    let w = ((w.max(1) as f32) * scale).round().clamp(1.0, 8192.0) as u32;
+    let h = ((h.max(1) as f32) * scale).round().clamp(1.0, 8192.0) as u32;
+    (w, h)
+}
+
 fn path_text(p: &Path) -> String {
     bytes_text(p.as_os_str().as_bytes())
 }
@@ -6977,6 +7037,16 @@ mod tests {
         assert_eq!(parse_preset_box("10x10"), None);
         assert_eq!(parse_preset_box("nope"), None);
         assert_eq!(parse_preset_box("999x100"), None);
+    }
+
+    #[test]
+    fn physical_thumbnail_requests_follow_display_scale() {
+        assert_eq!(physical_thumbnail_request(160, 120, 1.0), (160, 120));
+        assert_eq!(physical_thumbnail_request(160, 120, 1.25), (200, 150));
+        assert_eq!(physical_thumbnail_request(160, 120, 2.0), (320, 240));
+        // Scale is bounded and requests are never zero-sized.
+        assert_eq!(physical_thumbnail_request(0, 0, 0.1), (1, 1));
+        assert_eq!(physical_thumbnail_request(100_000, 2, 2.0), (8192, 4));
     }
 
     #[test]

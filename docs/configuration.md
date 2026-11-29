@@ -1,12 +1,13 @@
 # Configuration
 
 Millscale uses the XDG base directory specification. It never writes to the browsed
-filesystem and has no network configuration.
+filesystem and stores no network credentials.
 
 | Path | Content |
 |---|---|
 | `$XDG_CONFIG_HOME/millscale/config` (or `~/.config/millscale/config`) | Validated settings, bookmarks and keyboard profile/overrides |
-| `$XDG_CONFIG_HOME/millscale/session` | Last layout, divider ratios, active/target pane, tabs, history, per-tab thumbnail size and detailed-column widths |
+| `$XDG_CONFIG_HOME/millscale/session` | Last layout, divider ratios, active/target pane, tabs, history, per-tab sort/folders-first/thumbnail box and detailed-column widths |
+| `$XDG_CONFIG_HOME/millscale/window` | Observed window geometry, state and monitor identity |
 | `$XDG_CONFIG_HOME/millscale/keyboard-shortcuts` | Optional versioned shortcut export/import document |
 | `$XDG_CACHE_HOME/millscale/thumbs/` (or `~/.cache/millscale/thumbs/`) | Application-owned thumbnail cache |
 | `/tmp` | Nothing by default; only scripted runs with `--cache-dir` or `--dump` |
@@ -14,8 +15,9 @@ filesystem and has no network configuration.
 Writes are atomic: a unique temporary file in the same directory is fsynced and
 renamed. A crash or full disk leaves the previous valid file intact. Corrupt or
 old settings keys are ignored with a status message; defaults are used for invalid
-values. Session records with missing directories skip those tabs, and fall back to a
-fresh session if nothing is restorable.
+values. Session records with missing directories are opened anyway; the scan worker
+reports the error and the pane stays interactive. A declared newer session format
+is rejected as a whole, while unknown/malformed individual lines are skipped.
 
 ## `config` format
 
@@ -23,7 +25,7 @@ The file is a small `key = value` format. Escape sequences in bookmark paths use
 `%XX` for non-printable bytes, so non-UTF-8 filenames survive a round trip.
 
 ```ini
-version = 2
+version = 3
 start_location = last-session
 restore_session = true
 show_hidden = false
@@ -32,6 +34,15 @@ fkey_strip = true
 density = normal
 text_scale = normal
 thumbnail_size = medium
+thumbnail_preset.small = 112x84
+thumbnail_preset.medium = 150x112
+thumbnail_preset.large = 186x140
+thumbnail_preset.x-large = 221x166
+thumbnail_preset.xx-large = 320x240
+ui_scale = auto
+folders_first = true
+window_placement = restore
+terminal = /usr/bin/kitty
 default_layout = dual-h
 image_thumbnails = true
 video_thumbnails = true
@@ -41,7 +52,8 @@ workers = 3
 meta_workers = 4
 cache_mb = 256
 diagnostics = false
-bookmark = /home/user/Pictures
+bookmark = Pictures /home/user/Pictures
+bookmark = /home/user/Downloads
 keyboard_profile = custom
 keyboard_base = millscale
 keyboard_override.file.rename = Ctrl+Shift+R
@@ -55,33 +67,66 @@ switches to Custom automatically and keeps the selected built-in as its base.
 Accepted values: `start_location` is `home`, `last-session` or `current`;
 `sidebar` is `expanded`, `rail` or `hidden`; `density` is `compact`, `normal`
 or `comfortable`; `text_scale` is `small`, `normal` or `large`; `thumbnail_size`
-is `small`, `medium`, `large` or `extra-large`; `default_layout` is `single`,
-`dual-h`, `dual-v`, `triple` or `quad`; `keyboard_profile` is `millscale`,
-`classic-commander`, `linux-desktop` or `custom`; `keyboard_base` is one of the
-three built-in profiles. `frame_pct` is 5–90; `prefetch_rows` 0–12; `workers`
-1–8; `meta_workers` 1–16; `cache_mb` 16–4096. The final empty override
-deliberately leaves Diagnostics unassigned. Inline comments are not supported;
-lines beginning with `#` are ignored.
+is `small`, `medium`, `large`, `x-large` or `xx-large`; `default_layout` is
+`single`, `dual-h`, `dual-v`, `triple` or `quad`; `keyboard_profile` is
+`millscale`, `classic-commander`, `linux-desktop` or `custom`; `keyboard_base` is
+one of the three built-in profiles. `frame_pct` is 5–90; `prefetch_rows` 0–12;
+`workers` 1–8; `meta_workers` 1–16; `cache_mb` 16–4096. `ui_scale` is `auto` or
+0.5–4.0; `window_placement` is `restore`, `primary` or `manager`. `terminal` is
+an absolute executable path. Preset dimensions are `WIDTHxHEIGHT` in logical
+pixels, each 48–512. The final empty override deliberately leaves Diagnostics
+unassigned. Inline comments are not supported; lines beginning with `#` are
+ignored.
 
-Unknown keys are reported, not silently guessed. Bookmarks are absolute paths only,
-deduplicated and limited to 64. Keyboard overrides are keyed by stable command id;
-the empty value deliberately unbinds a command. Version 1 files without keyboard
-fields load unchanged and receive the Millscale profile defaults. A malformed
-override is ignored with a warning and the rest of the configuration is preserved. `default_layout` is the layout used for new sessions;
-changing it does not rearrange the current window. `start_location` is authoritative
-when there is no explicit `--left`/`--right`: Home opens the home directory, Last
-session restores the saved session (when `restore_session` is on), and Current
-directory opens the directory the application was launched from.
+Unknown keys are reported, not silently guessed. A bookmark is
+`bookmark = <label> <absolute path>`; the path is always the final token and
+spaces inside it are `%20`-escaped. The label may contain literal spaces and is
+display text only. A version 2 single-token bookmark is read as a path and gets a
+derived label. Duplicate paths are rejected and the collection is limited to 64;
+order is file order. Keyboard overrides are keyed by stable command id; the empty
+value deliberately unbinds a command. Version 1/2 files load unchanged with safe
+defaults for the new fields. A malformed line or override is ignored with a
+warning and the rest of the configuration is preserved. `default_layout` is the
+layout used for new sessions; changing it does not rearrange the current window.
+`start_location` is authoritative when there is no explicit `--left`/`--right`:
+Home opens the home directory, Last session restores the saved session (when
+`restore_session` is on), and Current directory opens the directory the
+application was launched from.
+
+## `window` record
+
+The separate `window` file stores the *observed* result, not a command:
+
+```ini
+version 1
+x 3240
+y 744
+w 1200
+h 800
+state normal
+normal 3240 744 1200 800
+monitor DisplayPort-0
+```
+
+`state` is `normal`, `maximized` or `fullscreen`; `normal` is the geometry restored
+when leaving those states. A missing, corrupt or newer record is ignored safely and
+the configured placement policy is used. The application never restores entirely
+off-screen: a removed monitor, negative-coordinate layout or changed arrangement is
+clamped to an available display. On Wayland the compositor may choose position; size
+and state are still restored. `window_placement = manager` delegates placement
+entirely.
 
 ## Settings that apply immediately
 
-Hidden files, sidebar mode, F-key strip, density, text size, thumbnail size,
-image/video thumbnail toggles (already-decoded images of a disabled class are
-hidden), frame position, prefetch rows, diagnostics, bookmarks, keyboard profile
-and shortcut overrides apply to the running window. The default layout applies to
-new sessions; it does not rearrange the current window. Decoder/metadata worker
-counts and the disk cache budget require a restart because their pools are created
-at startup; the Settings page says so. The `--content-workers`, `--content-queue`
+Hidden files, sidebar mode, F-key strip, density, text size, the default thumbnail
+preset (applied to the active tab), display scale, image/video thumbnail toggles
+(already-decoded images of a disabled class are hidden), frame position, prefetch
+rows, diagnostics, bookmarks, folders-first for the active tab, terminal override,
+keyboard profile and shortcut overrides apply to the running window. Editing a
+preset's dimensions updates tabs that were using that exact preset; it never
+rewrites an unrelated pane's continuously adjusted size. Window placement and
+worker/cache limits apply after restart. The default layout applies to new
+sessions; it does not rearrange the current window. The `--content-workers`, `--content-queue`
 and `--content-mem-mb` switches override the scheduler for one run.
 
 ## Environment variables
@@ -135,7 +180,28 @@ separately.
 
 ## Clipboard
 
-File URI copy/cut and path copy are implemented through the X11 CLIPBOARD
-selection (`text/uri-list`, GNOME and KDE markers, and UTF-8/plain text). Paste
-remains M3-gated and is disabled with that reason. Cross-application paste and
-drag-and-drop are not verified in this build.
+File URI copy/cut and the four path-text commands are implemented through the X11
+CLIPBOARD selection. URI copy/cut advertises `text/uri-list`, UTF-8/plain text and
+the GNOME/KDE markers. Path-text commands advertise only text:
+
+| Command | Content |
+|---|---|
+| Copy full path | Absolute selected paths |
+| Copy filename | Bare entry names |
+| Copy parent path | Distinct containing directories |
+| Copy current directory path | Active pane's directory |
+
+Multiple values are newline-separated in entry order. Valid UTF-8 is copied
+literally; invalid bytes become `\xNN`; embedded newlines remain literal and are
+therefore ambiguous in a multi-path list. No command reads or modifies a source
+file. Paste remains M3-gated and is disabled with that reason. External clipboard
+interoperability was checked with `xclip`; drag-and-drop from other applications is
+not implemented in this build.
+
+## Window and terminal
+
+The terminal is detected from `xdg-terminal-exec`, then common desktop terminals.
+If `terminal` is set, that absolute executable is used. The directory is passed as
+the child process's working directory; no shell command is constructed, and the
+terminal starts the system-configured login shell. Missing executables and
+unavailable directories are reported in the status bar.

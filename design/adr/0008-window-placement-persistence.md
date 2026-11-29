@@ -1,6 +1,6 @@
 # ADR 0008 — Persist window placement without trusting stale geometry
 
-- Status: proposed (M2; Wayland addendum in MS-203)
+- Status: accepted for X11 (M2, Session 04); Wayland addendum remains MS-203
 - Date: 2026-11-28
 - Related: ADR 0005 (renderer/backend boundary), MS-113, MS-203, R20
 - Supersedes: none

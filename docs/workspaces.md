@@ -36,16 +36,20 @@ On exit, while session saving is enabled, Millscale writes
 
 - layout preset and divider ratios,
 - active and target pane,
-- each pane's tabs with path, history, history position, sort, direction, mode,
-  filter, scroll position, thumbnail size and detailed-column widths,
+- each pane's tabs with path, history, history position, sort field, direction,
+  folders-first, mode, filter, scroll position, exact logical thumbnail box and
+  detailed-column widths,
 - each pane's active tab.
 
-Selection is not persisted across restarts. On launch, the previous session is
+Selection is not persisted across restarts, but a multi-selection survives an
+in-place refresh or re-sort by raw entry name. On launch, the previous session is
 restored only when Start location is **Last session** and “Restore session” is
-enabled. Directories that no longer exist are skipped per tab; if nothing is
-restorable, a fresh session opens. Passing `--left`/`--right` overrides the saved
-session; passing `--no-session` ignores it for that run. Set “Start location” to
-Home, Last session or Current directory to control new windows.
+enabled. A directory that no longer exists (including a disconnected mount) is
+still opened and its scan error is shown in the pane; the rest of the window stays
+usable. If no session record is readable, a fresh session opens. Passing
+`--left`/`--right` overrides the saved session; passing `--no-session` ignores it
+for that run. Set “Start location” to Home, Last session or Current directory to
+control new windows.
 
 ## Named workspaces
 

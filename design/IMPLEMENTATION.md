@@ -190,6 +190,30 @@ where relevant, changed files and unresolved limitations. A partial format (for
 example tar.zst extraction without creation, or import without Nemo installed) is
 reported as partial; it is not omitted from the denominator.
 
+## Session 04 — everyday usability implementation
+
+Status: implemented and verified on the reference host. Evidence, commands and
+measured values are in [`development/SESSION-04.md`](development/SESSION-04.md);
+screenshots are in `design/ui/implementation/session-04/`. Write operations remain
+unapproved.
+
+| Package | Status | Evidence |
+|---|---|---|
+| US-01 config/session v3 migration | complete | Labelled bookmark and window/session migration tests; malformed/older/newer records; preserving existing settings |
+| US-02 asynchronous sidebar availability | complete | No layout/render/hover filesystem calls; probe worker with cached result and bounded pending queue |
+| US-03 bookmarks management | complete | Ctrl+D, selected folders, internal drag/drop reorder/add, labels, rename/remove/move, open in new tab, GTK/Nemo import; target directory untouched |
+| US-04 sort field/direction/folders-first | complete | Working menu and adjacent direction button; column-header parity; per-tab session persistence; 4×2×2 matrix and 100k-entry tests |
+| US-05 continuous thumbnail sizing | complete | Five editable presets, exact per-tab logical box, slider/Ctrl+wheel/keyboard, scale-aware physical requests, cache-key reuse; 4K measurements |
+| US-06 X11 window placement | complete (Wayland pending) | Versioned `window` record; restore/primary/manager; observed state; off-screen/monitor-removal tests; maximize evidence |
+| US-07 path clipboard commands | complete | Full path/filename/parent/current directory; multi-selection preservation; `xclip` interop; documented newline/non-UTF-8 representation |
+| US-08 Open in Terminal | complete | Detection/override, argv-safe working directory, worker launch, error reporting, fake-terminal test |
+| US-09 UI/interaction fixes | complete | Dead sort chip removed, direction/check states, prompt dialog, tooltips, settings categories, per-pane isolation |
+
+Deliberately not implemented in this session: external drag-and-drop sources,
+archive/trash/network operations, paste and all source-modifying commands, native
+Wayland positioning and full UI HiDPI scaling. These remain M3/Phase-2 items with
+explicit owners; no fake controls were added.
+
 ## How to work
 
 Each coding task begins with an issue and explicit acceptance criteria. Architect

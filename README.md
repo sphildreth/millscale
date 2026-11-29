@@ -44,29 +44,40 @@ are cached under an application-owned XDG directory, and no FFmpeg or desktop
 thumbnailer is used at runtime.
 
 This is a **read-only alpha**. Browsing, previews, thumbnails, selection, panes,
-tabs, URI clipboard copy/cut and the keyboard/customization system are enabled.
-Rename, copy/move to pane, new folder, trash, permanent delete, paste and undo/redo
-are deliberately disabled and say why. External editor and terminal launch are also
-disabled. M3 (safe file operations) requires explicit maintainer approval.
+tabs, bookmarks, independent sorting, continuous thumbnail sizing, URI and path
+clipboard commands, window placement, terminal launch and the
+keyboard/customization system are enabled. Rename, copy/move to pane, new folder,
+trash, permanent delete, paste and undo/redo are deliberately disabled and say why.
+External editor launch is also disabled. M3 (safe file operations) requires
+explicit maintainer approval.
 
 ## Features
 
 - **Multi-pane workspace.** Two panes by default, with single, stacked, three-pane
-  and four-pane layouts; draggable dividers, per-pane tabs, history, sort, view,
-  filter, path entry, hidden files, bookmarks and a Places/Devices sidebar.
+  and four-pane layouts; draggable dividers, per-pane tabs, history, independent
+  sort field/direction/folders-first, view, filter, path entry, hidden files and a
+  Places/Bookmarks/Devices sidebar.
+- **Managed bookmarks.** Labels, reorder, remove, add selected folders, open in a
+  new tab, drag-and-drop ordering, GTK/Nemo import and cached availability for
+  disconnected or unmounted targets. Bookmark edits never modify the folder.
 - **Native media.** Detailed lists and thumbnail galleries with real image and
-  video stills, duration badges, bounded prefetch, per-pane thumbnail sizing and a
-  self-healing persistent cache.
+  video stills, duration badges, bounded prefetch, five editable presets from
+  Small to XXL, continuous per-pane zoom (slider, `Ctrl+wheel`, keyboard),
+  scale-aware decode requests and a self-healing persistent cache.
 - **Preview without launching.** Quick Look (`Space`), native viewer (`F3`),
   bounded text previews and a read-only Properties dialog (`Ctrl+I`).
 - **One command system.** Keyboard, F-key strip, menus, context menu and command
   palette (`Ctrl+K`) share one registry, with Millscale, Classic Commander, Linux
   Desktop and Custom profiles, editable bindings, conflict resolution and
   import/export.
-- **Clipboard and destinations.** Native X11 file clipboard copy/cut
-  (`text/uri-list`, GNOME and KDE markers), text path copy, explicit
+- **Clipboard, terminal and destinations.** Native X11 file clipboard copy/cut
+  (`text/uri-list`, GNOME and KDE markers), full path/filename/parent/current
+  directory text commands, argv-safe Open in Terminal, explicit
   `ACTIVE` / `TARGET →` / `SET TARGET` pane semantics, reading-order pane traversal,
   workspace swapping and destination-directory synchronization.
+- **Persistent window placement.** Monitor identity, position, size and
+  maximized/fullscreen state are restored, with off-screen clamping and explicit
+  restore/primary/manager policies.
 - **Built for containment and measurement.** Decoder workers run with kernel
   limits, deadlines, crash/hang recovery and no orphan processes. The cache
   validates ownership, headers and CRCs before allocating or deleting.
@@ -105,10 +116,10 @@ are no published packages or releases yet; build from source.
 
 - Read-only by design: write commands are visible, reserved and disabled with a
   reason until M3. The application never modifies browsed files. External editor
-  and terminal launch also report that they are unavailable in this build.
-- X11 only in this build; native Wayland is a later milestone. HiDPI/fractional
-  scaling is not implemented (use the manual text-size setting). Windows and macOS
-  are not supported.
+  launch remains unavailable; Open in Terminal is enabled and never writes files.
+- X11 only in this build; native Wayland is a later milestone. The UI itself does
+  not yet auto-scale for HiDPI; thumbnail decode requests honour `Xft.dpi` or an
+  explicit display-scale setting. Windows and macOS are not supported.
 - Supported media: JPEG, PNG, WebP, GIF, BMP and TIFF images; MP4/H.264,
   MP4/HEVC, MKV/H.264, MKV/HEVC, AVI/H.264, AVI/MPEG-4, AVI/MJPEG and ASF/WMV2
   video thumbnails. WMV1 is explicitly refused; WMV3/VC-1 are untested;
@@ -116,8 +127,8 @@ are no published packages or releases yet; build from source.
   [supported formats](docs/supported-formats.md) for codec, colour and decoder
   containment details.
 - There is no video playback, audio decode, timeline scrubber or transcoding.
-- Named workspaces, paste, drag and drop and desktop file associations are not
-  implemented.
+- Named workspaces, paste, external drag and drop, desktop file associations and
+  archive operations are not implemented.
 
 ## Screenshots
 

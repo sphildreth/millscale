@@ -151,6 +151,26 @@ File-type colour: folders `#E8A855` (restrained amber), images `#82BAE4`, video
 | Empty | Centred icon + one-sentence explanation + one obvious action |
 | Error | `ERR` text in the pane, retry hint, never a blank pane |
 
+## Session 04 controls
+
+- **Sort field + direction.** The pane-header sort chip opens a 320 px menu with
+  Name/Size/Type/Modified, Ascending/Descending and Folders first. The adjacent
+  direction button is a 26 px icon target with the same hover/focus treatment as
+  refresh. Checked menu rows use the 12 px `Check` icon in `ORANGE_TEXT`; text
+  starts after the icon column so a check never overlaps the label.
+- **Bookmark rows.** Same row rhythm as Places. Unavailable entries use
+  `TEXT_FAINT` for text and icon and explain themselves in the tooltip. The
+  "Add current folder" row uses `Plus` and the section header uses `Bookmark`.
+- **Input prompt.** 560 px centred dialog over a 110-alpha scrim: title, one-line
+  explanation, 38 px focused input with a 1 px `FOCUS` caret, and an
+  "Enter saves · Esc cancels" hint. Used for bookmark labels, preset dimensions
+  and the terminal path.
+- **Continuous thumbnail slider.** 108×16 track with a 2 px orange filled segment
+  and a 6 px `TEXT` knob. The label shows the nearest preset; the tooltip shows the
+  exact logical `width×height`.
+- **Availability.** Never colour-only: an unavailable bookmark also carries the
+  tooltip reason and remains keyboard-reachable.
+
 ## Layout
 
 Window chrome: brand/toolbar, optional sidebar, pane workspace, status bar, F-key

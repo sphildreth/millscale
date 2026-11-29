@@ -1,0 +1,14 @@
+# Session 04 captures
+
+All images use synthetic directories under `/tmp` and generated JPEG gradients.
+No personal media, filenames or paths are included.
+
+| File | Shows | Capture |
+|---|---|---|
+| `sort-menu.png` | Bookmarks with labels and a dimmed unavailable target; pane-header sort menu; adjacent direction control | `millscale --no-session --left /tmp/ms-fixture --right /tmp/ms-fixture/album --mode thumbs --overlay sort` at 1600×1000 |
+| `thumbnail-presets-settings.png` | Settings → Thumbnails with editable Small/Medium/Large/Extra-large/XXL logical boxes | `--overlay settings --settings-cat 2` |
+| `four-pane-independent.png` | Four panes with different sort fields, folders-first states and 150×112 / 221×166 / 320×240 / 500×375 logical thumbnail boxes; 3840×2160 window, `Xft.dpi: 120` | Session v3 with four tabs, restored on launch |
+
+The 4K capture intentionally shows small UI text: thumbnail requests honour the
+display scale, but whole-UI HiDPI scaling remains MS-203. The window decoration is
+provided by the desktop and is not part of Millscale's theme.

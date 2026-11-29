@@ -12,8 +12,9 @@ On this build, file-changing commands (`F2`, `F5`, `F6`, `F7`, `F8`,
 `Ctrl+Shift+N`, `Shift+Delete`, `Ctrl+V`, undo/redo) are present, discoverable
 and honestly disabled until the M3 safety milestone. Their shortcuts are
 reserved, not silently ignored. Browsing, previews, selection, clipboard
-copy/cut, panes, tabs and layouts are fully enabled. External editor (`F4`) and
-terminal (`F9`) launch are also disabled with their own reasons.
+copy/cut, bookmarks, sorting, thumbnail zoom, panes, tabs, layouts, window
+placement and terminal launch are enabled. External editor (`F4`) remains
+disabled with its own reason.
 
 ## Profiles
 
@@ -45,7 +46,7 @@ clickable.
 | `F6` | Move to destination pane (M3-gated) |
 | `F7` | New folder (M3-gated) |
 | `F8` | Move to trash (M3-gated) |
-| `F9` | Terminal here (external terminal launch not enabled) |
+| `F9` | Open a terminal in the active or selected directory |
 | `F10` | Application menu |
 
 `F10` never quits. `Ctrl+Q` is quit.
@@ -60,7 +61,8 @@ clickable.
 | `Alt+Home` | Home directory |
 | `Ctrl+L` | Go to path |
 | `Ctrl+R` | Refresh |
-| `Ctrl+D` | Bookmark the current folder |
+| `Ctrl+D` | Add the current folder to bookmarks |
+| `Ctrl+Shift+D` | Add selected folders to bookmarks |
 | `Ctrl+F` | Filter the current folder by name |
 | `↑` `↓` `←` `→` | Move the file cursor |
 | `Home` / `End` | First / last item |
@@ -94,11 +96,17 @@ policies are unchanged.
 | `Ctrl+C` | Put selected file URIs on the system clipboard |
 | `Ctrl+X` | Put selected file URIs on the clipboard with move intent |
 | `Ctrl+V` | Paste clipboard items into the active directory |
-| `Ctrl+Shift+C` | Copy selected paths as text |
+| `Ctrl+Shift+C` | Copy full paths as text |
+| `Ctrl+Alt+C` | Copy filenames as text |
+| `Ctrl+Alt+P` | Copy parent paths as text |
+| `Ctrl+Alt+D` | Copy the active directory path as text |
 
 `Ctrl+C` and `Ctrl+X` advertise `text/uri-list`, UTF-8 text and the GNOME
 `x-special/gnome-copied-files` and KDE cut markers. They do not read or modify
-file contents. `Ctrl+Shift+C` copies newline-separated absolute paths as text.
+file contents. The four path commands are newline-separated, deduplicate parent
+directories, and never modify or transfer a source file. Invalid bytes appear as
+`\xNN`; embedded newlines remain literal and are therefore ambiguous in a
+multi-path list.
 
 `F5` and `F6` are pane-to-pane operations and do not touch the clipboard.
 Clipboard shortcuts respect focus: in a path or filter field, `Ctrl+C`, `Ctrl+X`,
@@ -140,10 +148,15 @@ inserts a space. `Escape` closes Quick Look first. While Quick Look is open,
 | `Ctrl+B` | Cycle the sidebar |
 | `Ctrl+Plus` | Increase thumbnail size |
 | `Ctrl+Minus` | Decrease thumbnail size |
-| `Ctrl+0` | Reset thumbnail size |
+| `Ctrl+0` | Reset thumbnail size to the configured default preset |
+| `Ctrl+Alt+A` | Toggle ascending/descending sort |
+| `Ctrl+Alt+F` | Toggle folders first |
+| `Ctrl+Mouse wheel` | Continuously resize the pane under the pointer |
 
 `Ctrl+Plus` accepts both the shifted `=` key and the numeric keypad. Thumbnail
-size commands are available in thumbnail view and respect the supported range.
+size commands apply only to the active pane/tab and preserve its aspect ratio.
+The pane-header sort menu chooses Name, Size, Type or Modified; its adjacent
+button reverses direction. Both settings persist per tab.
 
 ### Panes and layouts
 
@@ -184,7 +197,7 @@ a fresh workspace.
 | `Ctrl+,` | Settings |
 | `F1` / `Ctrl+?` | Keyboard shortcuts |
 | `Shift+F10` / Menu key | Context menu |
-| `F9` | Terminal here |
+| `F9` | Open a terminal here |
 | `F10` | Main menu |
 | `Ctrl+Q` | Quit |
 | `Escape` | Dismiss |
@@ -314,7 +327,7 @@ misinterpret. The revised view defaults are:
 |---|---|
 | `Ctrl+1` detailed | `Ctrl+1` thumbnails |
 | `Ctrl+2` thumbnails | `Ctrl+2` details |
-| `Ctrl+Shift+D` diagnostics | no default (still in menu/palette) |
+| `Ctrl+Shift+D` diagnostics | now adds selected folders to bookmarks; diagnostics stays unassigned |
 | `Ctrl+I` properties | retained, now with `Alt+Enter` alias |
 
 `Ctrl+Shift+L` rather than `Ctrl+Equal` synchronizes directories, avoiding a
@@ -330,6 +343,11 @@ conflict with thumbnail zoom.
 | `Shift`+click | Extend selection from the anchor |
 | Right-click | Context menu for the selection or pane |
 | Wheel | Scroll the pane under the pointer |
+| `Ctrl`+wheel | Continuously resize that pane's thumbnails |
+| Click sort field / direction | Choose a sort field / reverse direction |
+| Drag folder rows to Bookmarks | Add those folders (source untouched) |
+| Drag bookmark rows | Reorder bookmarks |
+| Middle-click bookmark | Open it in a new tab |
 | Drag divider | Resize adjacent panes |
 | Click tab / `+` / `×` | Switch, create or close a tab |
 | Click breadcrumb | Navigate; the current segment opens path editing |
@@ -339,7 +357,7 @@ conflict with thumbnail zoom.
 
 ## Text fields
 
-Path, filter, palette, help-search and keyboard-search fields support printable
+Path, filter, palette, help-search, keyboard-search, bookmark-label, thumbnail-preset and terminal fields support printable
 characters, `Backspace`, `Delete`, `←`, `→`, `Home`, `End`, `Enter` and `Escape`,
 plus `Ctrl+A` select-all, `Ctrl+C` copy, `Ctrl+X` cut and `Ctrl+V` paste for the
 field text. Text paste uses Millscale's own text clipboard; external text

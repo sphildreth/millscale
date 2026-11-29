@@ -1125,4 +1125,91 @@ mod tests {
         assert!(names.contains(&"b".to_string()));
         assert!(names.contains(&"c".to_string()));
     }
+
+    #[test]
+    fn sorting_matrix_covers_fields_directions_and_unknown_metadata() {
+        use millscale_io::dirent::Ent;
+        let mut t = Tab::new(1, PathBuf::from("/"), false, ThumbSize::Medium);
+        let mut table = NameTable::default();
+        let mut off = 0u32;
+        let entries = [
+            ("b.txt", millscale_io::DT_REG),
+            ("a", millscale_io::DT_DIR),
+            ("c.jpg", millscale_io::DT_REG),
+            ("z", millscale_io::DT_DIR),
+        ];
+        for (name, dtype) in entries {
+            table.names.extend_from_slice(name.as_bytes());
+            table.names.push(0);
+            table.ents.push(Ent {
+                off,
+                len: name.len() as u32,
+                dtype,
+            });
+            off += name.len() as u32 + 1;
+        }
+        t.install(table, vec![0, 1, 2, 3]);
+        t.meta = vec![Meta::default(); 4];
+        t.meta[0] = Meta {
+            loaded: true,
+            size: 30,
+            mtime: 3,
+            ..Meta::default()
+        };
+        t.meta[2] = Meta {
+            loaded: true,
+            size: 10,
+            mtime: 1,
+            ..Meta::default()
+        };
+        // b.txt (entry 0) and c.jpg (entry 2) load; a/z metadata unknown.
+        for field in [SortKey::Name, SortKey::Size, SortKey::Type, SortKey::Mtime] {
+            for desc in [false, true] {
+                for folders_first in [false, true] {
+                    t.sort = field;
+                    t.desc = desc;
+                    t.folders_first = folders_first;
+                    t.resort();
+                    assert_eq!(t.view.len(), 4);
+                    if folders_first {
+                        assert_eq!(t.dtype(0), millscale_io::DT_DIR);
+                        // Directories precede files regardless of direction.
+                        let first_file = (0..t.len()).find(|&i| !t.is_dir(i)).unwrap();
+                        assert!((0..first_file).all(|i| t.is_dir(i)));
+                        assert!((first_file..t.len()).all(|i| !t.is_dir(i)));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn sorts_one_hundred_thousand_synthetic_entries() {
+        use millscale_io::dirent::Ent;
+        let mut t = Tab::new(1, PathBuf::from("/"), false, ThumbSize::Medium);
+        let mut table = NameTable::with_capacity(100_000);
+        let mut off = 0u32;
+        for i in 0..100_000u32 {
+            let name = format!("file{i:06}.txt");
+            table.names.extend_from_slice(name.as_bytes());
+            table.names.push(0);
+            table.ents.push(Ent {
+                off,
+                len: name.len() as u32,
+                dtype: millscale_io::DT_REG,
+            });
+            off += name.len() as u32 + 1;
+        }
+        let order: Vec<u32> = (0..100_000).collect();
+        t.install(table, order);
+        t.meta = vec![Meta::default(); 100_000];
+        // Force metadata-independent sorting over the entire listing.
+        for field in [SortKey::Name, SortKey::Size, SortKey::Type, SortKey::Mtime] {
+            t.sort = field;
+            t.desc = field == SortKey::Size;
+            t.folders_first = field != SortKey::Type;
+            t.resort();
+            assert_eq!(t.view.len(), 100_000);
+        }
+    }
 }

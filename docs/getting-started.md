@@ -10,7 +10,7 @@ now but transfer commands remain disabled until M3.
 | Region | What it does |
 |---|---|
 | Toolbar | Back/forward/up/home, breadcrumb/path, filter, list/grid, layout, palette, settings, menu |
-| Sidebar | Places, bookmarks and mounted local devices; collapse with `Ctrl+B` |
+| Sidebar | Places, labelled bookmarks and mounted local devices; collapse with `Ctrl+B` |
 | Pane tab strip | Independent tabs per pane; `+` creates a tab; `×` closes one |
 | Pane breadcrumb | Click a segment to navigate; click the current segment or empty tail for path entry |
 | Pane footer | Item count, filter state, selected count/size, current thumbnail size |
@@ -29,15 +29,45 @@ now but transfer commands remain disabled until M3.
 - `Ctrl+F` filters the active listing by filename. `Escape` clears the filter.
 - `Ctrl+H` toggles dotfiles for every open tab.
 
+## Bookmarks
+
+`Ctrl+D` adds the active directory. The **Bookmarks** section sits between Places
+and Devices. Right-click a bookmark to rename its label, reorder it, remove it
+without visiting it, or open it in a new tab. Drag folder rows from a pane onto
+the Bookmarks section to add them; drag bookmark rows to reorder. **Add current
+folder** is always visible at the end of the section, and
+**Add selected folders to bookmarks** (`Ctrl+Shift+D`) works from the context
+menu or palette. Labels are display text only: renaming or removing a bookmark
+never changes the directory.
+
+Missing or unmounted targets stay listed but dimmed. Availability is probed on a
+worker and cached, so a disconnected network bookmark cannot freeze the window.
+**Import bookmarks** (`Ctrl+K`) reads GTK 3/4 and Nemo bookmark files once, on
+request, and adds new paths without touching the source files.
+
+## Sorting
+
+The sort control in each pane header is a field menu plus an adjacent
+ascending/descending button. Choose Name, Size, Type or Modified; toggle
+**Folders first** in the same menu or with `Ctrl+Alt+F`. The current field and
+direction are always shown, and detailed column headers sort or reverse the
+active column. Sorting covers the whole listing, not just visible rows, and is
+remembered per tab.
+
 ## Views
 
 - `Ctrl+2` detailed list: Name, Size, Type, Modified. Click a column header to
   sort; click again to reverse. Symlinks keep their own type; unknown metadata is
   shown as `…`, never as zero bytes.
 - `Ctrl+1` thumbnail gallery: real image/video thumbnails with duration badges.
-  `Ctrl+Plus`/`Ctrl+Minus` adjust the size; `Ctrl+0` resets it.
-- Each pane keeps its own mode. A second pane can stay in detailed mode while the
-  first browses a gallery.
+- Thumbnail size is continuous. Drag the per-pane footer slider, use
+  `Ctrl+mouse-wheel` over a pane, or press `Ctrl+Plus`/`Ctrl+Minus`; `Ctrl+0`
+  resets to the configured preset. Sizes are independent per tab and persisted.
+- Settings → Thumbnails edits the Small, Medium, Large, Extra-large and XXL
+  logical dimensions. Settings → Appearance selects the default preset and the
+  display-scale multiplier used for physical thumbnail requests.
+- Each pane keeps its own mode and size. Four panes can show four different
+  thumbnail sizes and sort orders at once.
 
 ## Preview
 
@@ -66,6 +96,29 @@ availability and reason when disabled. Type to filter, use `↑`/`↓`, `Enter` 
 run, `Escape` to close. Many commands are also reachable from the F-key strip,
 the menu and the right-click context menu where a surface lists them.
 
+## Clipboard and terminal
+
+`Ctrl+Shift+C` copies the selected absolute paths. `Ctrl+Alt+C` copies filenames,
+`Ctrl+Alt+P` copies their containing directories (distinct parents for a
+multi-selection) and `Ctrl+Alt+D` copies the active pane's directory. All four are
+in the context menu and palette. Multi-selection produces newline-separated text;
+invalid UTF-8 bytes are shown as `\xNN` and embedded newlines stay literal, so a
+filename containing a newline is inherently ambiguous in a multi-path list.
+
+`F9` or **Open in Terminal** opens the configured/desktop terminal in the active
+directory, or in the single selected directory. The working directory is passed as
+process state, never through a shell. If no terminal is found, the status bar says
+so; Settings → Desktop can pin an absolute terminal executable.
+
+## Window placement
+
+Millscale saves the monitor identity, position, size, maximized/fullscreen state
+and the normal geometry from before maximizing. Settings → Desktop chooses
+**Restore previous**, **Primary display** or **Window manager**. A disconnected
+monitor or changed arrangement is corrected on launch so the window cannot appear
+entirely off-screen. Wayland compositors may choose position themselves; size and
+state are still restored.
+
 ## Settings and session
 
 `Ctrl+,` opens Settings. Changes are validated and saved automatically to
@@ -77,8 +130,9 @@ session** and “Restore session” is enabled. See [workspaces.md](workspaces.m
 ## Safety
 
 - Browsing is read-only. No source file is modified.
-- Rename, Edit, Copy, Move, New folder, Trash, Terminal, permanent delete, paste and
-  undo/redo are disabled and say why.
+- Rename, Edit, Copy, Move, New folder, Trash, permanent delete, paste and
+  undo/redo are disabled and say why. Open in Terminal is enabled but never
+  modifies files.
 - The thumbnail cache is application-owned; a foreign or unwritable cache directory
   is never cleared and browsing continues without it.
 - Malformed media returns a bounded error. Every decode runs in an isolated worker

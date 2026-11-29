@@ -14,14 +14,15 @@ rewrite decisions when evidence changes.
 | [0005](0005-renderer.md) | Retain proven renderer; portable backend boundary |
 | [0006](0006-decoder-worker-isolation.md) | Decoder isolation in Millscale-owned worker processes |
 | [0007](0007-command-registry-and-keyboard-profiles.md) | One command registry and profile-driven keyboard resolution |
-| [0008](0008-window-placement-persistence.md) | Persist window placement in a separate record and clamp against current monitors |
+| [0008](0008-window-placement-persistence.md) | Persist window placement in a separate record and clamp against current monitors (accepted X11) |
 | [0009](0009-trash-and-deletion-policy.md) | freedesktop.org Trash; deletion policy separate from the safety engine |
 | [0010](0010-native-archive-engine.md) | Pure-Rust archive engine inside the MS-201 write pipeline |
-| [0011](0011-adaptive-thumbnail-sizing.md) | Per-pane logical thumbnail boxes with scale-aware native-size requests |
+| [0011](0011-adaptive-thumbnail-sizing.md) | Per-pane logical thumbnail boxes with scale-aware native-size requests (accepted) |
 | [0012](0012-network-storage-integration.md) | OS-mounted network storage first; bounded discovery later; no credential store |
 
-ADRs 0008–0012 are proposed by the 2026-11-28 requirements reconciliation and are
-not implementation approval. Open decisions: precise minimum supported Rust/kernel
+ADRs 0008 (X11 placement) and 0011 (thumbnail sizing) were implemented in
+Session 04. ADRs 0009, 0010 and 0012 remain proposed because they cover M3 write
+operations, archives or network connection management, which are not approved. Open decisions: precise minimum supported Rust/kernel
 versions; dependency provenance and packaging; final UI/branding review; Wayland
 backend; future standalone media release; archive dependency approval; network
 discovery mechanism. No speculative framework or dependency selection.

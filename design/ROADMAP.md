@@ -393,3 +393,24 @@ the gap matrix, observed baseline and open decisions.
 
 Do not treat this table as permission to publish a release, tag, or enable write
 operations.
+
+## Status after Session 04 (everyday usability implementation)
+
+Implementation evidence is in [`development/SESSION-04.md`](development/SESSION-04.md),
+screenshots under `design/ui/implementation/session-04/`, and measurements in
+[`PERFORMANCE.md`](PERFORMANCE.md). Write operations remain unapproved.
+
+| Item | Status | Evidence / remaining work |
+|---|---|---|
+| MS-109 — bookmarks | passed | Config v3 labels/order migration, async cached availability, add/rename/remove/reorder/open-tab/import, internal drag-and-drop; external XDND not implemented |
+| MS-110 — sort controls | passed | Working field menu, adjacent direction button, folders-first, matrix and 100k-entry tests, per-tab session persistence |
+| MS-111 — thumbnail sizing | passed (UI scaling partial) | Five editable presets, continuous slider, Ctrl+wheel, keyboard reset, per-tab boxes, scale-aware requests; 4K measurements recorded; full UI HiDPI remains MS-203 |
+| MS-112 — clipboard paths | passed | Four commands, context/palette/shortcuts, multi-selection preservation and `xclip` interoperability; newline ambiguity documented |
+| MS-113 — window placement | passed for X11 | Versioned window record, restore/primary/manager, maximize/fullscreen and off-screen tests; Wayland positioning remains MS-203 |
+| MS-107 — clipboard actions | partial (extended) | Six text commands and URI copy/cut verified; paste remains M3 |
+| MS-031 — navigation/sorting | partial (improved) | Multi-selection survives refresh/re-sort; remaining metadata/slow-mount evidence unchanged |
+| MS-108 — aggregate memory ceiling | open | 4K XXL cold aggregate 339.1 MiB; MS-108 still required |
+| MS-204..MS-210 — archives/trash/network/custom actions | not started | M3/M4 gates unchanged |
+
+Do not treat this table as permission to publish a release, tag, or enable write
+operations.
