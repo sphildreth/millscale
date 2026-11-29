@@ -59,14 +59,19 @@ XWayland:
 - Keyboard keysyms and modifier state from xkbcommon are routed into the existing
   `App::key` handler; Ctrl+K opened the real command palette under Weston
   (`wayland-app-palette.png`).
-- wl_pointer press/release/motion/axis are translated to the existing click,
-  end-drag, motion and wheel handlers. Enter delivery is verified; synthetic
-  pointer injection through the nested X11 Weston backend did not arrive, so
-  click/drag remain unverified in this environment.
+- wl_pointer press/release/motion/axis are translated to the clicked, end-drag,
+  motion and wheel handlers. Enter and Motion are verified (hover state and
+  tooltips update). Synthetic XTest press/release through nested Weston did not
+  move the compositor pointer reliably, so click/drag remain implemented but
+  unverified in this environment.
 - `wl_output` monitor information, integer buffer scale events, maximized/
-  fullscreen state and logical-size session records are wired. A scale-2 run
-  exposed a tiling defect (configure size vs buffer scale), recorded as a defect
-  to fix before claiming HiDPI on Wayland. Scale 1 is correct.
+  fullscreen state and logical-size session records are wired.
+- Integer scale 2 is verified after fixing a defect: presentation used the
+  logical damage width as the source stride of an already-physical canvas,
+  which duplicated rows/columns. The source stride is now the scaled width;
+  `weston --scale=2` renders one correct 2x UI
+  (`wayland-app-scale-2.png`). Fractional scale still requires
+  wp_fractional_scale_v1/wp_viewporter.
 - X11 regression checked with `--backend x11` on `:0`.
 
 Screenshots: `design/ui/implementation/session-09/wayland-app-auto.png`,
@@ -74,8 +79,8 @@ Screenshots: `design/ui/implementation/session-09/wayland-app-auto.png`,
 
 ## Remaining phases
 
-1. Fix the integer-scale tiling defect and add fractional scaling
-   (`wp_fractional_scale_v1`/`wp_viewporter`); validate 100–250% under Wayland.
+1. Add fractional scaling (`wp_fractional_scale_v1`/`wp_viewporter`); validate
+   125/150/250% under Wayland (integer 1x/2x already verified).
 2. Pointer verification: add an injectable Wayland input harness (or run under a
    compositor with virtual-pointer support) and exercise click, drag, wheel,
    resize and focus changes.

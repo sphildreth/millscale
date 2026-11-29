@@ -233,17 +233,28 @@ impl Wayland {
 
     pub fn put_image(&mut self, x: i32, y: i32, w: u32, h: u32, px: &[Px]) {
         let s = self.state.scale.max(1);
-        let (fx, fy) = (x * s, y * s);
-        let (fw, fh) = (w as i32 * s, h as i32 * s);
-        let fw = fw.min(self.state.fb_w as i32 - fx).max(0);
-        let fh = fh.min(self.state.fb_h as i32 - fy).max(0);
+        // The source canvas is already physical: its width is the logical damage
+        // width multiplied by the display scale, rounded the same way the
+        // presenter rounded it. Using the logical width as the source stride here
+        // duplicated rows/columns at scale > 1.
+        let src_w = ((w as f32) * s as f32).round() as i32;
+        let src_h = ((h as f32) * s as f32).round() as i32;
+        let (fx, fy) = (
+            ((x as f32) * s as f32).round() as i32,
+            ((y as f32) * s as f32).round() as i32,
+        );
+        if src_w <= 0 || src_h <= 0 {
+            return;
+        }
+        let fw = src_w.min(self.state.fb_w as i32 - fx).max(0);
+        let fh = src_h.min(self.state.fb_h as i32 - fy).max(0);
         if fw <= 0 || fh <= 0 {
             return;
         }
-        let stride = self.state.fb_w as usize;
+        let dst_stride = self.state.fb_w as usize;
         for row in 0..fh as usize {
-            let src = row * w as usize;
-            let dst = (fy as usize + row) * stride + fx as usize;
+            let src = row * src_w as usize;
+            let dst = (fy as usize + row) * dst_stride + fx as usize;
             let n = fw as usize;
             if src + n <= px.len() && dst + n <= self.state.fb.len() {
                 for i in 0..n {
@@ -325,6 +336,7 @@ impl State {
     fn present(&mut self, qh: &QueueHandle<Self>) {
         let w = self.fb_w.max(1);
         let h = self.fb_h.max(1);
+
         let stride = w as i32 * 4;
         if self.buffer.is_none() {
             let size = (w as usize * h as usize * 8).max(4096);

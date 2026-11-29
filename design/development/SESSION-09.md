@@ -92,9 +92,10 @@ reference host in this session. NOT STARTED is explicit.
    natively). `platform::Window` has X11 and Wayland backends; `--backend` and
    auto-preference for `WAYLAND_DISPLAY`; the real dual-pane UI renders under
    Weston through wl_shm, Ctrl+K works through wl_keyboard/xkbcommon, and X11
-   still works via `--backend x11`. Known gaps: wayland scale-2 tiling defect,
-   pointer click/drag unverified under synthetic injection, clipboard and DnD
-   not implemented. Evidence: `design/WAYLAND.md`,
+   still works via `--backend x11`. Fixed the scale-2 tiling defect (physical
+   source stride) and verified a correct 2x UI; pointer Enter/Motion verified,
+   click/drag still unverified under synthetic injection, clipboard and DnD not
+   implemented, fractional scaling pending. Evidence: `design/WAYLAND.md`,
    `design/development/evidence/wayland-app.txt`, screenshots.
    Phase 1 detail:
    Added Smithay client toolkit + wayland-client; `examples/wayland-smoke.rs`
