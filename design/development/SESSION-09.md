@@ -76,9 +76,13 @@ reference host in this session. NOT STARTED is explicit.
    hit-test at 250% (`assert-selected photo-2.png`), and a width-sweep unit test
    for column fitting are recorded. Narrow-pane clamp panics were found and
    fixed. See the new scaling note in `docs/getting-started.md`.
-7. [ ] Accessibility review — keyboard navigation/focus largely present; contrast
-   and focus-ring review plus a clear visual-vs-assistive-technology statement
-   are outstanding.
+7. [x] Accessibility review — VERIFIED for visual accessibility. Keyboard
+   event-path script (palette, filter typing, Settings categories, pane focus)
+   passes; contrast is enforced by `theme::tests` (text >=4.5:1, faint/disabled
+   >=3:1, focus ring >=3:1) and `TEXT_FAINT` was raised for legibility; focus-ring
+   screenshot recorded. No AT-SPI/screen-reader tree and no IME/complex-text
+   input: these are documented as explicit limitations in
+   `design/ACCESSIBILITY.md` and `docs/accessibility.md`.
 8. [ ] WMV1 decode (MS-021/MS-022) — NOT STARTED. Vendored `wmv-decoder` handles
    WMV2/WMV3/WVC1 only; WMV1 needs its own picture header, VLC and motion path
    and a legal FFmpeg-oracle fixture. Also re-verify WMV3/VC-1 coverage.

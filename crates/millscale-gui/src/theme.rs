@@ -24,7 +24,10 @@ pub const TEXT: Px = rgb(0xe8, 0xec, 0xf0);
 /// Approved logo-pack silver, used for the compact wordmark.
 pub const BRAND_SILVER: Px = rgb(0xd8, 0xde, 0xe3);
 pub const TEXT_DIM: Px = rgb(0xa6, 0xb0, 0xbc);
-pub const TEXT_FAINT: Px = rgb(0x6e, 0x78, 0x85);
+/// Decorative/disabled-only text. Raised from `0x6e7885` during the
+/// accessibility review so it stays at or above 3:1 on every surface, including
+/// selected rows; essential secondary text uses `TEXT_DIM` (>= 4.5:1).
+pub const TEXT_FAINT: Px = rgb(0x8b, 0x95, 0xa2);
 pub const ORANGE: Px = rgb(0xf2, 0x8c, 0x28);
 pub const ORANGE_HOVER: Px = rgb(0xff, 0xa3, 0x4a);
 pub const ORANGE_SOFT: Px = rgb(0x33, 0x26, 0x1a);
@@ -283,6 +286,95 @@ impl Metrics {
         Self {
             row_h: density.row_h(),
             type_: Type::new(scale),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn linear(v: u8) -> f64 {
+        let c = v as f64 / 255.0;
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    }
+
+    fn luminance(c: Px) -> f64 {
+        let r = ((c >> 16) & 0xff) as u8;
+        let g = ((c >> 8) & 0xff) as u8;
+        let b = (c & 0xff) as u8;
+        0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
+    }
+
+    fn contrast(a: Px, b: Px) -> f64 {
+        let (la, lb) = (luminance(a), luminance(b));
+        let (hi, lo) = if la >= lb { (la, lb) } else { (lb, la) };
+        (hi + 0.05) / (lo + 0.05)
+    }
+
+    const SURFACES: &[(&str, Px)] = &[
+        ("window", WINDOW),
+        ("pane", PANE),
+        ("pane-alt", PANE_ALT),
+        ("elevated", ELEVATED),
+        ("hover", HOVER),
+        ("selected", SEL_ROW),
+        ("selected-muted", SEL_MUTED),
+        ("orange-soft", ORANGE_SOFT),
+    ];
+
+    #[test]
+    fn essential_text_meets_wcag_aa_contrast() {
+        for &(fg_name, fg) in &[
+            ("text", TEXT),
+            ("dim", TEXT_DIM),
+            ("orange-text", ORANGE_TEXT),
+            ("warn", WARN),
+            ("dir", C_DIR),
+            ("image", C_IMAGE),
+            ("video", C_VIDEO),
+            ("audio", C_AUDIO),
+            ("archive", C_ARCHIVE),
+            ("doc", C_DOC),
+            ("link", C_LINK),
+        ] {
+            for &(bg_name, bg) in SURFACES {
+                let ratio = contrast(fg, bg);
+                assert!(
+                    ratio >= 4.5,
+                    "{fg_name} on {bg_name} is {ratio:.2}:1, below the 4.5:1 AA target"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn faint_text_meets_non_text_and_large_text_contrast() {
+        // TEXT_FAINT is restricted to disabled controls and decorative text; it
+        // must still reach 3:1 so it remains perceivable on every surface.
+        for &(bg_name, bg) in SURFACES {
+            let ratio = contrast(TEXT_FAINT, bg);
+            assert!(
+                ratio >= 3.0,
+                "faint text on {bg_name} is {ratio:.2}:1, below 3:1"
+            );
+        }
+    }
+
+    #[test]
+    fn focus_and_selection_indicators_are_visible() {
+        // The orange focus ring and selection bar must stand out from the
+        // surfaces they are drawn on (WCAG 1.4.11 non-text contrast).
+        for &(bg_name, bg) in SURFACES {
+            assert!(
+                contrast(ORANGE, bg) >= 3.0,
+                "focus ring on {bg_name} is {:.2}:1",
+                contrast(ORANGE, bg)
+            );
         }
     }
 }

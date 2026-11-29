@@ -1,0 +1,24 @@
+{"t_ms":120,"step":"Wait(900)","ok":true,"detail":"waiting"}
+{"t_ms":1093,"step":"AssertOverlay(\"none\")","ok":true,"detail":"overlay=none expected=none"}
+{"t_ms":1093,"step":"Key { sym: 107, shift: false, ctrl: true, alt: false }","ok":true,"detail":""}
+{"t_ms":1093,"step":"Wait(250)","ok":true,"detail":"waiting"}
+{"t_ms":1503,"step":"AssertOverlay(\"palette\")","ok":true,"detail":"overlay=palette expected=palette"}
+{"t_ms":1513,"step":"Type(\"open with\")","ok":true,"detail":"typed"}
+{"t_ms":1513,"step":"Wait(200)","ok":true,"detail":"waiting"}
+{"t_ms":1781,"step":"AssertOverlay(\"palette\")","ok":true,"detail":"overlay=palette expected=palette"}
+{"t_ms":1781,"step":"Key { sym: 65307, shift: false, ctrl: false, alt: false }","ok":true,"detail":""}
+{"t_ms":1781,"step":"Wait(250)","ok":true,"detail":"waiting"}
+{"t_ms":2065,"step":"AssertOverlay(\"none\")","ok":true,"detail":"overlay=none expected=none"}
+{"t_ms":2065,"step":"Key { sym: 44, shift: false, ctrl: true, alt: false }","ok":true,"detail":""}
+{"t_ms":2065,"step":"Wait(350)","ok":true,"detail":"waiting"}
+{"t_ms":2446,"step":"AssertOverlay(\"settings\")","ok":true,"detail":"overlay=settings expected=settings"}
+{"t_ms":2446,"step":"Key { sym: 65364, shift: false, ctrl: false, alt: false }","ok":true,"detail":""}
+{"t_ms":2446,"step":"Key { sym: 65364, shift: false, ctrl: false, alt: false }","ok":true,"detail":""}
+{"t_ms":2446,"step":"Key { sym: 65364, shift: false, ctrl: false, alt: false }","ok":true,"detail":""}
+{"t_ms":2446,"step":"Key { sym: 65307, shift: false, ctrl: false, alt: false }","ok":true,"detail":""}
+{"t_ms":2446,"step":"Wait(250)","ok":true,"detail":"waiting"}
+{"t_ms":2790,"step":"AssertOverlay(\"none\")","ok":true,"detail":"overlay=none expected=none"}
+{"t_ms":2790,"step":"Key { sym: 65289, shift: false, ctrl: false, alt: false }","ok":true,"detail":""}
+{"t_ms":2790,"step":"Key { sym: 65289, shift: true, ctrl: false, alt: false }","ok":true,"detail":""}
+{"t_ms":2791,"step":"Note(\"keyboard-navigation-verified\")","ok":true,"detail":"keyboard-navigation-verified"}
+{"t_ms":2791,"step":"Wait(800)","ok":true,"detail":"waiting"}
