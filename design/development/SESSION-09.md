@@ -29,6 +29,7 @@ is the durable continuation record.
   rootless clean-room Fedora root script, desktop-entry category fix, install/
   uninstall verification, evidence and user/engineering docs. |
 | `cb85eab` | Wayland scaled-presentation fix: physical source stride; integer 2x verified. |
+| `e505ae3` | Wayland drag-and-drop: compositor-managed DragSource on row-drag threshold and URI-list drop target with confirmation path; implemented, end-to-end verification pending a positioned two-client harness. |
 | `0a1c2f3` | Wayland clipboard: wl_data_device source (URI list/text) and asynchronous paste into the confirmation path; verified with wl-copy/wl-paste. |
 | `dbc7df3` | Final packaging evidence: source `158c417`, three byte-identical
   RPMs; clean-room install/remove log. |
