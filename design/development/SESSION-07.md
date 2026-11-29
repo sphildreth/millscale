@@ -2,9 +2,10 @@
 
 Date: 2026-11-29. Reference host: Fedora 45, X11, rustc/cargo 1.100.1.
 M3 write operations were explicitly approved by the maintainer for this session.
-Implementation commit: `70a4b76`. CI run:
+Implementation commits: `70a4b76` (initial M3 slice), `d3e4eb3` (visibility and
+Delete-key policy), `c2da0f5` (Trash restore-to and final wiring). CI run:
 
-https://github.com/sphildreth/millscale/actions/runs/46280538202 — success.
+https://github.com/sphildreth/millscale/actions/runs/46282185923 — success.
 
 ## Implemented
 
