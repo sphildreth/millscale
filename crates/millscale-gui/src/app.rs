@@ -112,6 +112,8 @@ pub enum ScriptStep {
     /// exactly as a real button event is.
     ClickPhysical(i32, i32),
     AssertSelected(String),
+    AssertEntries(usize),
+    AssertEdit(bool),
     AssertOverlay(String),
     AssertMessage(String),
     AssertOpenWithMin(usize),
@@ -425,6 +427,15 @@ fn parse_script(text: &str) -> Result<Vec<ScriptStep>, String> {
                 ScriptStep::ClickPhysical(x, y)
             }
             "assert-selected" => ScriptStep::AssertSelected(rest.to_string()),
+            "assert-entries" => ScriptStep::AssertEntries(
+                rest.parse()
+                    .map_err(|_| format!("line {at}: expected an entry count"))?,
+            ),
+            "assert-edit" => ScriptStep::AssertEdit(match rest {
+                "some" | "open" | "true" => true,
+                "none" | "closed" | "false" => false,
+                _ => return Err(format!("line {at}: assert-edit some|none")),
+            }),
             "click" => {
                 let mut it = rest.split_whitespace();
                 let x = it
@@ -6171,6 +6182,14 @@ impl App {
                     let (x, y) = self.logical_point(px, py);
                     self.click(x, y, false, false);
                     self.script_log(&label, true, &format!("logical={x},{y}"));
+                }
+                ScriptStep::AssertEntries(n) => {
+                    let actual = self.active_tab().map(|t| t.len()).unwrap_or(0);
+                    self.script_assert(actual == n, &label, &format!("entries={actual}"));
+                }
+                ScriptStep::AssertEdit(want) => {
+                    let actual = self.edit.is_some();
+                    self.script_assert(actual == want, &label, &format!("edit={actual}"));
                 }
                 ScriptStep::AssertSelected(name) => {
                     let actual = self

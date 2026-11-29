@@ -1317,6 +1317,13 @@ fn trash_roots() -> Vec<PathBuf> {
     if let Ok(home) = trash_root() {
         roots.push(home);
     }
+    // Test/automation isolation: never enumerate per-mount Trash roots, which
+    // may contain another user's or the maintainer's real items. Destructive
+    // tests already use home-only Empty Trash; this gates the read-only listing
+    // too.
+    if std::env::var_os("MILLSCALE_TRASH_HOME_ONLY").is_some() {
+        return roots;
+    }
     // Without a real uid the mount branch is refused instead of probing
     // root-owned `.Trash-0`/`.Trash/0` directories (operations audit F-A2).
     let Some(uid) = current_uid() else {

@@ -1,0 +1,49 @@
+{"t_ms":125,"step":"Wait(900)","ok":true,"detail":"waiting"}
+{"t_ms":1100,"step":"AssertOverlay(\"none\")","ok":true,"detail":"overlay=none expected=none"}
+{"t_ms":1101,"step":"Key { sym: 107, shift: false, ctrl: true, alt: false }","ok":true,"detail":""}
+{"t_ms":1101,"step":"Wait(200)","ok":true,"detail":"waiting"}
+{"t_ms":1355,"step":"AssertOverlay(\"palette\")","ok":true,"detail":"overlay=palette expected=palette"}
+{"t_ms":1358,"step":"Type(\"inspect archive\")","ok":true,"detail":"typed"}
+{"t_ms":1358,"step":"Wait(250)","ok":true,"detail":"waiting"}
+{"t_ms":1695,"step":"Key { sym: 65293, shift: false, ctrl: false, alt: false }","ok":true,"detail":""}
+{"t_ms":1695,"step":"Wait(900)","ok":true,"detail":"waiting"}
+{"t_ms":2679,"step":"AssertOverlay(\"archive-list\")","ok":true,"detail":"overlay=archive-list expected=archive-list"}
+{"t_ms":2679,"step":"Key { sym: 65307, shift: false, ctrl: false, alt: false }","ok":true,"detail":""}
+{"t_ms":2679,"step":"Wait(250)","ok":true,"detail":"waiting"}
+{"t_ms":2981,"step":"AssertOverlay(\"none\")","ok":true,"detail":"overlay=none expected=none"}
+{"t_ms":2982,"step":"Key { sym: 107, shift: false, ctrl: true, alt: false }","ok":true,"detail":""}
+{"t_ms":2982,"step":"Wait(200)","ok":true,"detail":"waiting"}
+{"t_ms":3227,"step":"Type(\"run custom\")","ok":true,"detail":"typed"}
+{"t_ms":3227,"step":"Wait(250)","ok":true,"detail":"waiting"}
+{"t_ms":3560,"step":"Key { sym: 65293, shift: false, ctrl: false, alt: false }","ok":true,"detail":""}
+{"t_ms":3560,"step":"Wait(350)","ok":true,"detail":"waiting"}
+{"t_ms":4005,"step":"AssertOverlay(\"action-pick\")","ok":true,"detail":"overlay=action-pick expected=action-pick"}
+{"t_ms":4005,"step":"Key { sym: 65307, shift: false, ctrl: false, alt: false }","ok":true,"detail":""}
+{"t_ms":4005,"step":"Wait(250)","ok":true,"detail":"waiting"}
+{"t_ms":4302,"step":"Key { sym: 107, shift: false, ctrl: true, alt: false }","ok":true,"detail":""}
+{"t_ms":4302,"step":"Wait(200)","ok":true,"detail":"waiting"}
+{"t_ms":4540,"step":"Type(\"open with\")","ok":true,"detail":"typed"}
+{"t_ms":4540,"step":"Wait(250)","ok":true,"detail":"waiting"}
+{"t_ms":4876,"step":"Key { sym: 65293, shift: false, ctrl: false, alt: false }","ok":true,"detail":""}
+{"t_ms":4876,"step":"Wait(1100)","ok":true,"detail":"waiting"}
+{"t_ms":5992,"step":"AssertOverlay(\"open-with\")","ok":true,"detail":"overlay=open-with expected=open-with"}
+{"t_ms":5992,"step":"AssertOpenWithMin(1)","ok":true,"detail":"matches=117"}
+{"t_ms":5993,"step":"Key { sym: 65307, shift: false, ctrl: false, alt: false }","ok":true,"detail":""}
+{"t_ms":5993,"step":"Wait(250)","ok":true,"detail":"waiting"}
+{"t_ms":6292,"step":"Key { sym: 107, shift: false, ctrl: true, alt: false }","ok":true,"detail":""}
+{"t_ms":6292,"step":"Wait(200)","ok":true,"detail":"waiting"}
+{"t_ms":6539,"step":"Type(\"add network\")","ok":true,"detail":"typed"}
+{"t_ms":6539,"step":"Wait(250)","ok":true,"detail":"waiting"}
+{"t_ms":6879,"step":"Key { sym: 65293, shift: false, ctrl: false, alt: false }","ok":true,"detail":""}
+{"t_ms":6879,"step":"Wait(350)","ok":true,"detail":"waiting"}
+{"t_ms":7285,"step":"AssertEdit(true)","ok":true,"detail":"edit=true"}
+{"t_ms":7285,"step":"Type(\"/mnt/ms-test\")","ok":true,"detail":"typed"}
+{"t_ms":7287,"step":"Key { sym: 65293, shift: false, ctrl: false, alt: false }","ok":true,"detail":""}
+{"t_ms":7287,"step":"Wait(400)","ok":true,"detail":"waiting"}
+{"t_ms":7786,"step":"AssertMessage(\"Added\")","ok":true,"detail":"message=\"Added /mnt/ms-test to Network\" needle=\"Added\""}
+{"t_ms":7786,"step":"Key { sym: 65474, shift: false, ctrl: false, alt: false }","ok":true,"detail":""}
+{"t_ms":7786,"step":"Wait(400)","ok":true,"detail":"waiting"}
+{"t_ms":8236,"step":"AssertOverlay(\"confirm\")","ok":true,"detail":"overlay=confirm expected=confirm"}
+{"t_ms":8236,"step":"Key { sym: 65307, shift: false, ctrl: false, alt: false }","ok":true,"detail":""}
+{"t_ms":8236,"step":"Wait(300)","ok":true,"detail":"waiting"}
+{"t_ms":8537,"step":"Quit","ok":true,"detail":"quit"}

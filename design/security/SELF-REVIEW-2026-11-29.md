@@ -74,3 +74,19 @@ hardlinks, devices and FIFOs are skipped and counted, never reproduced.
 - Review of the Wayland data-device/clipboard code added in Sessions 09 (new
   attack surface; not part of the original X11 audit).
 - Signoff must not cite this document as independent verification.
+
+### F-S4 — test automation listed real per-mount Trash contents
+
+- **Severity:** low for confidentiality, high for test hygiene and the project's
+  safety rules. Confirmed during this review: a synthetic Trash UI test set
+  `HOME`/`XDG_DATA_HOME` but the read-only listing also enumerates per-mount
+  Trash roots from `/proc/self/mounts`, so the screenshot captured unrelated
+  real items from mounted volumes.
+- **Fix:** added the `MILLSCALE_TRASH_HOME_ONLY=1` isolation gate for the listing
+  path (destructive Empty Trash was already home-only). Synthetic Trash tests run
+  with it. The screenshot containing unrelated items was deleted before any
+  commit; the replacement screenshot and JSONL evidence contain only the
+  synthetic `old.txt` fixture.
+- **Residual:** normal (non-test) operation still lists mounted Trash by design
+  (MS-206); that is read-only and never deletes. The gate is documented as a test
+  isolation mechanism, not a user-facing safety switch.

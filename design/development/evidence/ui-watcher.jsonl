@@ -1,0 +1,5 @@
+{"t_ms":120,"step":"Wait(1200)","ok":true,"detail":"waiting"}
+{"t_ms":1412,"step":"AssertEntries(1)","ok":true,"detail":"entries=1"}
+{"t_ms":1412,"step":"Wait(3000)","ok":true,"detail":"waiting"}
+{"t_ms":4494,"step":"AssertEntries(2)","ok":true,"detail":"entries=2"}
+{"t_ms":4494,"step":"Quit","ok":true,"detail":"quit"}

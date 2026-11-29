@@ -1,0 +1,4 @@
+{"t_ms":298,"step":"Wait(900)","ok":true,"detail":"waiting"}
+{"t_ms":1229,"step":"AssertOverlay(\"trash\")","ok":true,"detail":"overlay=trash expected=trash"}
+{"t_ms":1229,"step":"Wait(4000)","ok":true,"detail":"waiting"}
+{"t_ms":5239,"step":"Quit","ok":true,"detail":"quit"}
