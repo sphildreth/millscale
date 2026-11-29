@@ -114,6 +114,32 @@ directory, or in the single selected directory. The working directory is passed 
 process state, never through a shell. If no terminal is found, the status bar says
 so; Settings → Desktop can pin an absolute terminal executable.
 
+## File operations
+
+`F2` renames, `F7` creates a folder, `F5`/`F6` copy or move to the `TARGET →`
+pane, `Ctrl+C`/`Ctrl+X`/`Ctrl+V` use the clipboard (including file URIs copied
+from another application), and drag-and-drop between panes copies (hold `Shift`
+to move). Every destructive plan asks for confirmation
+and shows item count/size. Existing destinations produce a conflict dialog:
+Replace, Skip, Keep both or Cancel. Work runs in the background with progress and
+cancel; see [file-operations.md](file-operations.md).
+
+`F8`/`Delete` moves to Trash; `Shift+Delete` permanently deletes. The sidebar
+**Trash** view shows name, original location, deletion date and size, and offers
+Restore, Delete permanently and Empty Trash. `Ctrl+Z` reverses the last eligible
+rename/move/Trash/copy operation.
+
+**Compress to ZIP**, **tar.gz** and **tar.zst**, and **Extract archive** are in the
+context menu and palette. Extraction rejects path traversal, links and unsafe
+entries and uses a temporary destination.
+
+## Network storage
+
+The Network sidebar lists already-mounted SMB/CIFS, NFS, SSHFS, rclone and GVFS
+locations. Millscale does not mount shares, store credentials or scan the network
+in the background; use the desktop/OS mount UI for authentication. Existing mounts
+can be bookmarked and navigated like local paths.
+
 ## Window placement
 
 Millscale saves the monitor identity, position, size, maximized/fullscreen state
@@ -133,10 +159,16 @@ session** and “Restore session” is enabled. See [workspaces.md](workspaces.m
 
 ## Safety
 
-- Browsing is read-only. No source file is modified.
-- Rename, Edit, Copy, Move, New folder, Trash, permanent delete, paste and
-  undo/redo are disabled and say why. Open in Terminal is enabled but never
-  modifies files.
+- File-changing commands are enabled only after a confirmation. Temporary outputs
+  are renamed into place, and a move never deletes its source before the
+  destination has been committed.
+- Trash is preferred. If a filesystem cannot provide a usable Trash, Millscale
+  explains why and requires explicit approval before permanent deletion.
+- Symlinks are handled as links; recursive deletion never follows a target.
+- Ownership, ACLs, xattrs and hardlink identity are not preserved by copy in
+  this build. Archive extraction skips links and refuses traversal.
+- Open in Terminal is enabled but never modifies files. External editor opens the
+  file with the desktop default application.
 - The thumbnail cache is application-owned; a foreign or unwritable cache directory
   is never cleared and browsing continues without it.
 - Malformed media returns a bounded error. Every decode runs in an isolated worker

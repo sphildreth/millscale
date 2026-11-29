@@ -73,10 +73,13 @@ Advanced and scripted-run options (not needed for normal browsing):
 --worker-mem-mb N        hard aggregate decoder-worker address-space cap (default 1536 MiB)
 ```
 
-## Desktop entry (optional)
+## Desktop entry and packaging (optional)
 
-Millscale is not packaged yet. For a local launcher, create
-`~/.local/share/applications/millscale.desktop` pointing at the built binary:
+`contrib/millscale.desktop` is a ready local launcher; install it into
+`~/.local/share/applications/` and adjust `Exec` if the binary is not on `PATH`.
+`contrib/millscale.spec` is an untested source-RPM template for a clean
+mock/chroot build; it builds with `cargo build --locked --release --bins` and
+installs the bundled application icon.
 
 ```ini
 [Desktop Entry]

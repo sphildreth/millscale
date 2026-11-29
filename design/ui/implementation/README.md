@@ -41,5 +41,6 @@ divider drag test and uses the live session state (no retouching).
 
 Known visual differences from the approved references (also listed in
 `DESIGN-SYSTEM.md`): the host font is DejaVu Sans rather than Inter; Quick Look has
-no playback controls by design; write commands appear disabled; the screenshots
-show the sidebar expanded rather than the master mockup's icon rail.
+no playback controls by design; the screenshots show the sidebar expanded rather
+than the master mockup's icon rail. Session 07 file-operation dialogs are under
+`session-07/`.

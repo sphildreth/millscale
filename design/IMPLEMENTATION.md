@@ -234,6 +234,25 @@ Residual limits are explicit: WMV1 unsupported, WMV3/VC-1 unverified for lack of
 legal samples, and the old <200 MiB integrated memory/4K frame targets remain
 measured misses. These are not silently included as passes.
 
+## Session 07 — M3 file-manager alpha
+
+M3 write operations were approved. Status and evidence are in
+[`development/SESSION-07.md`](development/SESSION-07.md).
+
+| Package | Status | Evidence |
+|---|---|---|
+| FO-01 operation plan/worker | complete | dedicated background worker, progress, cancellation, conflict responder, no UI-thread filesystem work |
+| FO-02 copy/move/rename/new folder/paste/delete | complete | temp+rename commit, source preservation, merge/skip/keep-both/replace, symlink and read-only tests |
+| FO-03 Trash | complete for home/local mounts | freedesktop info, home and `.Trash-uid`, list/restore/delete/empty, network roots not probed |
+| FO-04 archives | complete for ZIP/TAR/tar.gz/tar.zst create/extract | pure-Rust deps, traversal/link/size guards, atomic staging |
+| FO-05 clipboard/desktop | partial | foreign URI-list paste, internal drag/drop, desktop open; external DnD/watches and restore-to remain |
+| FO-06 undo | partial | reverse rename/move/Trash/new-folder/copy/extract; redo absent |
+| FO-07 packaging | template only | contrib desktop/spec; no mock build or release acceptance |
+| FO-08 network mounts | partial | mounted-network sidebar; discovery/connection UI absent |
+
+Remaining M3/M4 gaps are explicit: Wayland/HiDPI, external DnD, watches,
+restore-to, network discovery, packaging acceptance.
+
 ## How to work
 
 Each coding task begins with an issue and explicit acceptance criteria. Architect

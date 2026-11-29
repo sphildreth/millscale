@@ -1,8 +1,9 @@
 # Millscale UX specification — multi-pane shell
 
-Status: v0.1.0 implementation contract. The current development build is 0.0.1,
-read-only with respect to browsed files. File operations are specified but
-unavailable until M3; every disabled command says why.
+Status: implementation contract. The current development build is a file-manager
+alpha: M3 write operations, Trash, archives and mounted-network browsing are
+implemented on X11. Wayland and the remaining M4 work are listed in the final
+section.
 
 ## 1. Window anatomy
 
@@ -251,7 +252,7 @@ High contrast is inherent in the palette. Thumbnail decode requests honour
 1× geometry; full HiDPI/fractional UI scaling is MS-203. The manual text-size
 setting remains available. Tab is never stolen from text inputs.
 
-## 14. Implementation status (Session 04)
+## 14. Implementation status (Session 07)
 
 Implemented and exercised: multipane layouts and draggable dividers, tabs and
 history, detailed and gallery views, selection modifiers, breadcrumb/path editor,
@@ -270,14 +271,22 @@ off-screen clamping and restore/primary/manager policies; the full path-text
 clipboard command set; and argv-safe Open in Terminal. Config version 3 and session
 version 3 migrate version 1/2 records and tolerate malformed lines.
 
+Session 07 added safe copy/move/rename/new-folder/paste/delete, conflict policy
+dialogs, progress and cancellation, freedesktop Trash and the Trash view, ZIP/TAR/
+tar.gz/tar.zst archive create/extract, foreign `text/uri-list` paste, internal
+drag/drop, an undo path for eligible operations, mounted-network sidebar entries
+and package templates. File operations use background workers and never block the
+UI thread.
+
 Known visual deviations: DejaVu Sans instead of the reference Inter-like face;
-Quick Look has no playback controls by design. Session 04 evidence is under
-`design/ui/implementation/session-04/`; Session 03 and 02 captures remain.
+Quick Look has no playback controls by design. Session 07 captures are under
+`design/ui/implementation/session-07/`; Session 04/03/02 captures remain.
 
-## 15. Out of scope for v0.1.0
+## 15. Remaining out-of-scope for this alpha
 
-Write operations, external editor launch, archive operations, trash management,
-playback/audio, external drag-and-drop transfers, network connection management,
-recursive content search, plugin/extension surface, automatic indexing,
-named-workspace editing, update checks and telemetry uploads. Native Wayland and
-full HiDPI UI scaling remain MS-203.
+Native Wayland and full HiDPI UI scaling, external drag-and-drop from other
+applications, live filesystem change notifications, foreign clipboard discovery
+beyond `text/uri-list`, Trash restore-to an alternative location, network
+connection/discovery UI, archive browsing without extraction, recursive content
+search, plugin/extension surface, automatic indexing, update checks and telemetry
+uploads. Playback/audio remains a non-goal.

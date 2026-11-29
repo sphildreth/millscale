@@ -37,6 +37,7 @@ pub struct ClipboardAtoms {
     pub utf8: Atom,
     pub text_plain: Atom,
     pub uri_list: Atom,
+    pub paste_prop: Atom,
     pub gnome_copied: Atom,
     pub kde_cut: Atom,
 }
@@ -180,6 +181,7 @@ impl X11 {
         let clipboard_targets = atom("TARGETS")?;
         let text_plain = atom("text/plain;charset=utf-8")?;
         let uri_list = atom("text/uri-list")?;
+        let paste_prop = atom("_MILLSCALE_PASTE")?;
         let gnome_copied = atom("x-special/gnome-copied-files")?;
         let kde_cut = atom("application/x-kde-cutselection")?;
 
@@ -291,6 +293,7 @@ impl X11 {
                 utf8,
                 text_plain,
                 uri_list,
+                paste_prop,
                 gnome_copied,
                 kde_cut,
             },
@@ -381,6 +384,38 @@ impl X11 {
             x11rb::CURRENT_TIME,
         );
         self.flush();
+    }
+
+    /// Ask the current CLIPBOARD owner for a `text/uri-list`. The response is
+    /// delivered as a SelectionNotify event; the UI never blocks on another
+    /// application.
+    pub fn request_uri_list(&self) {
+        let _ = self.conn.convert_selection(
+            self.win,
+            self.clipboard_atoms.clipboard,
+            self.clipboard_atoms.uri_list,
+            self.clipboard_atoms.paste_prop,
+            x11rb::CURRENT_TIME,
+        );
+        self.flush();
+    }
+
+    /// Read the property populated by a SelectionNotify. Returns UTF-8 text.
+    pub fn read_paste_property(&self) -> Option<String> {
+        let reply = self
+            .conn
+            .get_property(
+                false,
+                self.win,
+                self.clipboard_atoms.paste_prop,
+                AtomEnum::ANY,
+                0,
+                1 << 20,
+            )
+            .ok()?
+            .reply()
+            .ok()?;
+        Some(String::from_utf8_lossy(&reply.value).to_string())
     }
 
     /// Answer a SelectionRequest with text, `text/uri-list` and the GNOME/KDE

@@ -33,8 +33,12 @@ millscale-media = { path = "crates/millscale-media" }
 x11rb = { version = "0.14", default-features = false, features = ["randr"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "bmp", "tiff", "webp"] }
 jpeg-decoder = { version = "0.3", default-features = false }
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+tar = "0.4"
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 fast_image_resize = "5"
 fontdue = "0.9"
+ruzstd = "0.9"
 
 [workspace]
 resolver = "3"

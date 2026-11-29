@@ -77,6 +77,7 @@ pub struct Args {
     pub workspace_restore: Option<String>,
     pub workspace_rename: Option<(String, String)>,
     pub workspace_delete: Option<String>,
+    pub open_trash_once: bool,
 }
 
 impl Default for Args {
@@ -121,6 +122,7 @@ impl Default for Args {
             workspace_restore: None,
             workspace_rename: None,
             workspace_delete: None,
+            open_trash_once: false,
         }
     }
 }
@@ -217,6 +219,7 @@ pub fn parse_args() -> Args {
                 })
             }
             "--workspace-delete" => a.workspace_delete = val(),
+            "--open-trash" => a.open_trash_once = true,
             "--endurance-dirs" => {
                 a.endurance_dirs = val()
                     .map(|v| {
@@ -272,6 +275,7 @@ usage: millscale [options]
   --workspace-restore NAME restore a named workspace once (test harness)
   --workspace-rename A=B   rename a named workspace once (test harness)
   --workspace-delete NAME  delete a named workspace once (test harness)
+  --open-trash             open the Trash view once (test harness)
   --scroll-bench SECS      scripted continuous-scroll benchmark
   --rescan-every MS        rescan the active pane periodically (benchmark harness)
   --endurance SECS         scripted navigation/scroll/settings soak (test harness)
@@ -302,6 +306,10 @@ pub enum Overlay {
     Menu,
     Help,
     Diagnostics,
+    Confirm,
+    Conflict,
+    Operation,
+    Trash,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -314,6 +322,12 @@ pub enum EditTarget {
     BookmarkLabel(usize),
     ThumbPreset(crate::theme::ThumbSize),
     TerminalPath,
+    Rename,
+    NewFolder,
+    CompressZip,
+    CompressTarGz,
+    CompressTarZst,
+    ExtractName,
     WorkspaceSave,
     WorkspaceRestore,
     WorkspaceRename,
@@ -427,6 +441,13 @@ pub fn mouse_navigation(button: u8, back: u8, forward: u8) -> Option<MouseNav> {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum ArchiveFormat {
+    Zip,
+    TarGz,
+    TarZst,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum CopyKind {
     Full,
     Filename,
@@ -455,6 +476,34 @@ pub enum MenuKind {
     Context,
     Sort,
     Bookmark(usize),
+}
+
+pub struct ConfirmState {
+    pub title: String,
+    pub detail: String,
+    pub confirm_label: &'static str,
+    pub plan: Option<crate::ops::Plan>,
+    pub empty_trash: bool,
+    pub delete_trash: bool,
+}
+
+pub struct ConflictState {
+    pub conflicts: Vec<PathBuf>,
+    pub responder: std::sync::mpsc::Sender<crate::ops::Policy>,
+}
+
+pub struct TrashState {
+    pub entries: Vec<crate::ops::TrashEntry>,
+    pub sel: usize,
+    pub scroll: usize,
+    pub error: Option<String>,
+}
+
+pub struct OpProgress {
+    pub done: u32,
+    pub total: u32,
+    pub current: String,
+    pub handle: crate::ops::Handle,
 }
 
 #[derive(Default)]
@@ -490,6 +539,8 @@ pub enum Hover {
     QuickButton(u8),
     CloseDialog,
     Diagnostics,
+    DialogButton(u8),
+    TrashRow(usize),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -605,6 +656,15 @@ pub struct App {
     pub quick: Option<QuickState>,
     pub props: Option<PropsState>,
     pub menu: MenuState,
+    pub confirm: Option<ConfirmState>,
+    pub conflict: Option<ConflictState>,
+    pub progress: Option<OpProgress>,
+    pub trash: Option<TrashState>,
+    pub trash_loading: bool,
+    foreign_paste_pending: bool,
+    pub op_tx: std::sync::mpsc::Sender<crate::ops::Msg>,
+    pub op_rx: std::sync::mpsc::Receiver<crate::ops::Msg>,
+    pub undo_stack: Vec<crate::ops::Undo>,
     pub hover: Hover,
     pub clipboard: Option<String>,
     /// File clipboard payload advertised alongside the text path clipboard.
@@ -626,6 +686,7 @@ pub struct App {
     pub running: bool,
     pub show_metrics: bool,
     pub devices: Vec<SidebarItem>,
+    pub networks: Vec<SidebarItem>,
     pub places: Vec<SidebarItem>,
     /// Availability aligned with `cfg.bookmarks`; `None` while probing.
     pub bookmark_avail: Vec<Option<bool>>,
@@ -762,6 +823,7 @@ impl App {
             keymap.reset_all();
             cfg.set_keymap(&keymap);
         }
+        let (op_tx, op_rx) = std::sync::mpsc::channel();
         let mut app = App {
             x,
             fonts: Some(fonts),
@@ -793,6 +855,15 @@ impl App {
             quick: None,
             props: None,
             menu: MenuState::default(),
+            confirm: None,
+            conflict: None,
+            progress: None,
+            trash: None,
+            trash_loading: false,
+            foreign_paste_pending: false,
+            op_tx,
+            op_rx,
+            undo_stack: Vec::new(),
             hover: Hover::None,
             clipboard: None,
             clipboard_files: None,
@@ -810,6 +881,7 @@ impl App {
             running: true,
             show_metrics,
             devices: Vec::new(),
+            networks: Vec::new(),
             places: Vec::new(),
             bookmark_avail: Vec::new(),
             workspaces: if isolated {
@@ -857,6 +929,7 @@ impl App {
 
         app.places = build_places(&home);
         app.devices = build_devices();
+        app.networks = build_network_mounts();
         app.bookmark_avail = vec![None; app.cfg.bookmarks.len()];
         app.bookmark_refresh = !app.cfg.bookmarks.is_empty();
         if let Some(c) = &app.cache
@@ -1127,16 +1200,87 @@ impl App {
             // Write operations remain gated behind the project's M3 safety
             // milestone. The commands, shortcuts and UI exist and report an
             // honest reason instead of pretending to work.
-            Cmd::Rename
-            | Cmd::NewFolder
-            | Cmd::Copy
-            | Cmd::Move
-            | Cmd::Trash
-            | Cmd::PermanentDelete
-            | Cmd::PasteFiles => Some("File operations are disabled until the M3 safety milestone"),
-            Cmd::Undo => Some("No supported file operation is available to undo"),
-            Cmd::Redo => Some("Nothing to redo"),
-            Cmd::Edit => Some("External editor launch is not enabled in this build"),
+            Cmd::Undo => {
+                if self.undo_stack.is_empty() {
+                    Some("No reversible operation is available")
+                } else {
+                    None
+                }
+            }
+            Cmd::Redo => Some("Redo is not implemented for filesystem operations"),
+            Cmd::Edit => {
+                let t = self.active_tab()?;
+                if t.len() == 0 {
+                    Some("Nothing is selected")
+                } else if t.is_dir(t.sel.min(t.len() - 1)) {
+                    Some("Edit is available for files only")
+                } else {
+                    None
+                }
+            }
+            Cmd::Copy | Cmd::Move => {
+                let t = self.active_tab()?;
+                if t.len() == 0 {
+                    return Some("This folder is empty");
+                }
+                let target = self.active_tab_for(self.target)?;
+                if target.cwd == t.cwd && self.visible_panes().len() == 1 {
+                    Some("No separate destination directory in this layout")
+                } else {
+                    None
+                }
+            }
+            Cmd::PasteFiles => None,
+            Cmd::EmptyTrash => {
+                if self.trash.is_some() || self.trash_loading {
+                    None
+                } else {
+                    Some("Open Trash first")
+                }
+            }
+            Cmd::CompressZip | Cmd::CompressTarGz | Cmd::CompressTarZst => {
+                let t = self.active_tab()?;
+                if t.len() == 0 {
+                    Some("This folder is empty")
+                } else {
+                    None
+                }
+            }
+            Cmd::ExtractArchive => {
+                let t = self.active_tab()?;
+                if t.len() == 0 {
+                    return Some("This folder is empty");
+                }
+                let item = t.sel.min(t.len() - 1);
+                let name = t.name(item).to_ascii_lowercase();
+                if name.ends_with(".zip")
+                    || name.ends_with(".tar")
+                    || name.ends_with(".tar.gz")
+                    || name.ends_with(".tgz")
+                    || name.ends_with(".tar.zst")
+                    || name.ends_with(".tzst")
+                {
+                    None
+                } else {
+                    Some("Select a ZIP or TAR archive")
+                }
+            }
+            Cmd::Trash | Cmd::PermanentDelete => {
+                let t = self.active_tab()?;
+                if t.len() == 0 {
+                    Some("This folder is empty")
+                } else {
+                    None
+                }
+            }
+            Cmd::Rename | Cmd::NewFolder => {
+                let t = self.active_tab()?;
+                if t.len() == 0 && cmd == Cmd::Rename {
+                    Some("This folder is empty")
+                } else {
+                    None
+                }
+            }
             Cmd::CopyFiles | Cmd::CutFiles => {
                 let t = self.active_tab()?;
                 if t.len() == 0 {
@@ -1277,6 +1421,19 @@ impl App {
             Cmd::ToggleHidden => self.toggle_hidden(),
             Cmd::Refresh => self.refresh(),
             Cmd::Properties => self.open_props(),
+            Cmd::Rename => self.prompt_rename(),
+            Cmd::NewFolder => self.start_edit_with_text(EditTarget::NewFolder, String::new()),
+            Cmd::Copy => self.prompt_transfer(false),
+            Cmd::Move => self.prompt_transfer(true),
+            Cmd::PasteFiles => self.paste_clipboard(),
+            Cmd::Trash => self.prompt_delete(false),
+            Cmd::PermanentDelete => self.prompt_delete(true),
+            Cmd::CompressZip => self.prompt_compress(ArchiveFormat::Zip),
+            Cmd::CompressTarGz => self.prompt_compress(ArchiveFormat::TarGz),
+            Cmd::CompressTarZst => self.prompt_compress(ArchiveFormat::TarZst),
+            Cmd::ExtractArchive => self.prompt_extract(),
+            Cmd::Undo => self.undo_last(),
+            Cmd::Edit => self.open_external(),
             Cmd::CopyPath => self.copy_paths_text(CopyKind::Full),
             Cmd::CopyFilename => self.copy_paths_text(CopyKind::Filename),
             Cmd::CopyParent => self.copy_paths_text(CopyKind::Parent),
@@ -1313,6 +1470,8 @@ impl App {
                 self.invalidate_all();
             }
             Cmd::AddBookmark => self.add_current_bookmark(),
+            Cmd::OpenTrash => self.open_trash(),
+            Cmd::EmptyTrash => self.empty_trash(),
             Cmd::BookmarkSelection => self.add_selected_bookmarks(),
             Cmd::BookmarkRename => self.bookmark_rename_prompt(),
             Cmd::BookmarkRemove => {
@@ -1387,16 +1546,7 @@ impl App {
                 self.menu = MenuState::default();
                 self.open_overlay(Overlay::Menu);
             }
-            Cmd::Rename
-            | Cmd::Edit
-            | Cmd::Copy
-            | Cmd::Move
-            | Cmd::NewFolder
-            | Cmd::Trash
-            | Cmd::PermanentDelete
-            | Cmd::PasteFiles
-            | Cmd::Undo
-            | Cmd::Redo => {}
+            Cmd::Redo => {}
         }
     }
 
@@ -2030,6 +2180,41 @@ impl App {
                 .as_ref()
                 .map(|p| p.display().to_string())
                 .unwrap_or_default(),
+            EditTarget::Rename => self
+                .active_tab()
+                .filter(|t| t.len() > 0)
+                .map(|t| t.display_name(t.sel.min(t.len() - 1)))
+                .unwrap_or_default(),
+            EditTarget::NewFolder => String::new(),
+            EditTarget::CompressZip | EditTarget::CompressTarGz | EditTarget::CompressTarZst => {
+                let suffix = match target {
+                    EditTarget::CompressZip => ".zip",
+                    EditTarget::CompressTarGz => ".tar.gz",
+                    _ => ".tar.zst",
+                };
+                let stem = self
+                    .operation_paths()
+                    .first()
+                    .and_then(|p| p.file_stem())
+                    .map(|s| s.to_string_lossy().to_string())
+                    .unwrap_or_else(|| "archive".into());
+                format!("{stem}{suffix}")
+            }
+            EditTarget::ExtractName => self
+                .operation_paths()
+                .first()
+                .and_then(|p| p.file_name())
+                .map(|s| {
+                    let s = s.to_string_lossy();
+                    s.trim_end_matches(".zip")
+                        .trim_end_matches(".tar.gz")
+                        .trim_end_matches(".tgz")
+                        .trim_end_matches(".tar.zst")
+                        .trim_end_matches(".tzst")
+                        .trim_end_matches(".tar")
+                        .to_string()
+                })
+                .unwrap_or_else(|| "extracted".into()),
             EditTarget::WorkspaceSave
             | EditTarget::WorkspaceRestore
             | EditTarget::WorkspaceRename
@@ -2040,7 +2225,14 @@ impl App {
             cursor: saved.chars().count(),
             text: saved.clone(),
             saved,
-            select_all: target == EditTarget::Path,
+            select_all: matches!(
+                target,
+                EditTarget::Path
+                    | EditTarget::CompressZip
+                    | EditTarget::CompressTarGz
+                    | EditTarget::CompressTarZst
+                    | EditTarget::ExtractName
+            ),
         });
         if target == EditTarget::Filter {
             self.overlay = Overlay::None;
@@ -2146,6 +2338,98 @@ impl App {
                         self.set_msg("Enter an absolute path to the terminal executable", true);
                     }
                 }
+            }
+            EditTarget::Rename => {
+                let Some(path) = self.operation_paths().into_iter().next() else {
+                    self.set_msg("Nothing to rename", true);
+                    self.invalidate_all();
+                    return;
+                };
+                let name = edit.text.trim().to_string();
+                match crate::ops::Plan::rename(path, name) {
+                    Some(plan) => self.request_confirm(
+                        plan,
+                        "Rename",
+                        "Rename the selected item. The name is the only change.",
+                        "Rename",
+                    ),
+                    None => self.set_msg("Cannot rename this item", true),
+                }
+            }
+            EditTarget::NewFolder => {
+                let Some(dir) = self.active_tab().map(|t| t.cwd.clone()) else {
+                    return;
+                };
+                let name = edit.text.trim().to_string();
+                if name.is_empty() {
+                    self.set_msg("Folder name is empty", true);
+                    self.invalidate_all();
+                    return;
+                }
+                let plan = crate::ops::Plan::new_folder(dir, name);
+                self.request_confirm(
+                    plan,
+                    "New folder",
+                    "Create a new directory in the active pane.",
+                    "Create",
+                );
+            }
+            EditTarget::CompressZip | EditTarget::CompressTarGz | EditTarget::CompressTarZst => {
+                let zip = edit.target == EditTarget::CompressZip;
+                let zst = edit.target == EditTarget::CompressTarZst;
+                let sources = self.operation_paths();
+                let Some(dir) = self.active_tab().map(|t| t.cwd.clone()) else {
+                    return;
+                };
+                let name = edit.text.trim().to_string();
+                if name.is_empty() {
+                    self.set_msg("Archive name is empty", true);
+                    self.invalidate_all();
+                    return;
+                }
+                let plan = if zip {
+                    crate::ops::Plan::compress_zip(sources, dir, name)
+                } else if zst {
+                    crate::ops::Plan::compress_tar_zst(sources, dir, name)
+                } else {
+                    crate::ops::Plan::compress_tar_gz(sources, dir, name)
+                };
+                self.request_confirm(
+                    plan,
+                    if zip {
+                        "Create ZIP"
+                    } else if zst {
+                        "Create tar.zst"
+                    } else {
+                        "Create tar.gz"
+                    },
+                    "Create the archive from the selected items. Existing files are never overwritten without a conflict decision.",
+                    "Create",
+                );
+            }
+            EditTarget::ExtractName => {
+                let Some(archive) = self.operation_paths().into_iter().next() else {
+                    self.set_msg("No archive selected", true);
+                    self.invalidate_all();
+                    return;
+                };
+                let Some(dir) = archive.parent().map(|p| p.to_path_buf()) else {
+                    self.set_msg("Cannot determine destination", true);
+                    self.invalidate_all();
+                    return;
+                };
+                let name = edit.text.trim().to_string();
+                if name.is_empty() || name.contains('/') {
+                    self.set_msg("Enter a single folder name", true);
+                    self.invalidate_all();
+                    return;
+                }
+                self.request_confirm(
+                    crate::ops::Plan::extract(archive, dir, name),
+                    "Extract archive",
+                    "Extract into a new folder. Path traversal, symlinks and unsafe entries are refused.",
+                    "Extract",
+                );
             }
             EditTarget::WorkspaceSave => {
                 let Some(name) = crate::workspaces::normalize_name(&edit.text) else {
@@ -2785,6 +3069,386 @@ impl App {
         self.set_msg(&format!("Opening terminal in {}…", dir.display()), false);
     }
 
+    fn open_trash(&mut self) {
+        self.overlay = Overlay::Trash;
+        self.trash_loading = true;
+        self.trash = Some(TrashState {
+            entries: Vec::new(),
+            sel: 0,
+            scroll: 0,
+            error: None,
+        });
+        crate::ops::start_trash_list(self.op_tx.clone());
+        self.invalidate_all();
+    }
+
+    fn reload_trash(&mut self) {
+        if self.trash.is_some() {
+            self.trash_loading = true;
+            crate::ops::start_trash_list(self.op_tx.clone());
+        }
+    }
+
+    fn empty_trash(&mut self) {
+        self.confirm = Some(ConfirmState {
+            title: "Empty Trash".into(),
+            detail: "Permanently delete every item in the home and reachable mounted Trash locations. This cannot be undone."
+                .into(),
+            confirm_label: "Empty Trash",
+            plan: None,
+            empty_trash: true,
+            delete_trash: false,
+        });
+        self.overlay = Overlay::Confirm;
+        self.invalidate_all();
+    }
+
+    fn confirm_delete_trash(&mut self) {
+        self.confirm = Some(ConfirmState {
+            title: "Delete permanently".into(),
+            detail: "Permanently delete the selected Trash item. This cannot be undone.".into(),
+            confirm_label: "Delete",
+            plan: None,
+            empty_trash: false,
+            delete_trash: true,
+        });
+        self.overlay = Overlay::Confirm;
+        self.invalidate_all();
+    }
+
+    fn restore_trash_selected(&mut self) {
+        let Some(state) = &self.trash else { return };
+        let Some(entry) = state.entries.get(state.sel).cloned() else {
+            return;
+        };
+        let handle = crate::ops::start_trash_restore(vec![entry], self.op_tx.clone());
+        self.progress = Some(OpProgress {
+            done: 0,
+            total: 1,
+            current: "Restoring…".into(),
+            handle,
+        });
+        self.overlay = Overlay::Operation;
+        self.invalidate_all();
+    }
+
+    fn delete_trash_selected(&mut self) {
+        let Some(state) = &self.trash else { return };
+        let Some(entry) = state.entries.get(state.sel).cloned() else {
+            return;
+        };
+        let handle = crate::ops::start_trash_delete(vec![entry], self.op_tx.clone());
+        self.progress = Some(OpProgress {
+            done: 0,
+            total: 1,
+            current: "Deleting…".into(),
+            handle,
+        });
+        self.overlay = Overlay::Operation;
+        self.invalidate_all();
+    }
+
+    fn operation_paths(&self) -> Vec<PathBuf> {
+        let Some(t) = self.active_tab() else {
+            return Vec::new();
+        };
+        if t.len() == 0 {
+            return Vec::new();
+        }
+        let mut entries: Vec<u32> = t.selected.iter().copied().collect();
+        if entries.is_empty() {
+            entries.push(t.entry(t.sel.min(t.len() - 1)));
+        }
+        entries.sort_unstable();
+        entries.dedup();
+        entries
+            .into_iter()
+            .filter(|&e| (e as usize) < t.table.ents.len())
+            .map(|e| t.path_of_entry(e))
+            .filter(|p| p != &t.cwd)
+            .collect()
+    }
+
+    fn operation_bytes(&self) -> u64 {
+        let Some(t) = self.active_tab() else { return 0 };
+        t.selected
+            .iter()
+            .filter_map(|&e| t.meta.get(e as usize).map(|m| m.size))
+            .sum()
+    }
+
+    fn prompt_rename(&mut self) {
+        let Some(t) = self.active_tab() else { return };
+        if t.len() == 0 {
+            return;
+        }
+        let name = t.display_name(t.sel.min(t.len() - 1));
+        self.start_edit_with_text(EditTarget::Rename, name);
+    }
+
+    fn prompt_compress(&mut self, format: ArchiveFormat) {
+        if self.operation_paths().is_empty() {
+            self.set_msg("Nothing selected", true);
+            return;
+        }
+        self.start_edit(match format {
+            ArchiveFormat::Zip => EditTarget::CompressZip,
+            ArchiveFormat::TarGz => EditTarget::CompressTarGz,
+            ArchiveFormat::TarZst => EditTarget::CompressTarZst,
+        });
+    }
+
+    fn prompt_extract(&mut self) {
+        self.start_edit(EditTarget::ExtractName);
+    }
+
+    fn prompt_transfer(&mut self, move_: bool) {
+        let sources = self.operation_paths();
+        if sources.is_empty() {
+            self.set_msg("Nothing selected", true);
+            return;
+        }
+        let dest = self
+            .active_tab_for(self.target)
+            .or_else(|| self.active_tab())
+            .map(|t| t.cwd.clone());
+        let Some(dest) = dest else {
+            self.set_msg("No destination pane", true);
+            return;
+        };
+        let plan = if move_ {
+            crate::ops::Plan::move_to(sources, dest.clone())
+        } else {
+            crate::ops::Plan::copy(sources, dest.clone())
+        };
+        let noun = if move_ { "Move" } else { "Copy" };
+        self.request_confirm(
+            plan,
+            noun,
+            &format!(
+                "{noun} {} item(s) ({}) to {}. Conflicts are resolved as encountered; cancel stops further work.",
+                self.operation_paths().len(),
+                format_size(self.operation_bytes()),
+                dest.display()
+            ),
+            noun,
+        );
+    }
+
+    fn paste_clipboard(&mut self) {
+        let Some(files) = self.clipboard_files.clone() else {
+            self.foreign_paste_pending = true;
+            self.set_msg("Reading the system clipboard…", false);
+            self.x.request_uri_list();
+            return;
+        };
+        let Some(dest) = self.active_tab().map(|t| t.cwd.clone()) else {
+            return;
+        };
+        let plan = if files.cut {
+            crate::ops::Plan::move_to(files.paths, dest.clone())
+        } else {
+            crate::ops::Plan::copy(files.paths, dest.clone())
+        };
+        self.request_confirm(
+            plan,
+            if files.cut { "Move here" } else { "Paste here" },
+            &format!(
+                "{} pasted into {}.",
+                if files.cut { "Move" } else { "Copy" },
+                dest.display()
+            ),
+            if files.cut { "Move" } else { "Paste" },
+        );
+    }
+
+    fn prompt_delete(&mut self, permanent: bool) {
+        let sources = self.operation_paths();
+        if sources.is_empty() {
+            self.set_msg("Nothing selected", true);
+            return;
+        }
+        let plan = if permanent {
+            crate::ops::Plan::delete(sources)
+        } else {
+            crate::ops::Plan::trash(sources)
+        };
+        self.request_confirm(
+            plan,
+            if permanent {
+                "Delete permanently"
+            } else {
+                "Move to Trash"
+            },
+            &format!(
+                "{} selected item(s) ({}). {}",
+                self.operation_paths().len(),
+                format_size(self.operation_bytes()),
+                if permanent {
+                    "This is irreversible and bypasses Trash."
+                } else {
+                    "Trash is recoverable while the filesystem supports it."
+                }
+            ),
+            if permanent { "Delete" } else { "Trash" },
+        );
+    }
+
+    fn request_confirm(
+        &mut self,
+        plan: crate::ops::Plan,
+        title: &str,
+        detail: &str,
+        confirm_label: &'static str,
+    ) {
+        self.confirm = Some(ConfirmState {
+            title: title.to_string(),
+            detail: detail.to_string(),
+            confirm_label,
+            plan: Some(plan),
+            empty_trash: false,
+            delete_trash: false,
+        });
+        self.overlay = Overlay::Confirm;
+        self.invalidate_all();
+    }
+
+    fn start_plan(&mut self, plan: crate::ops::Plan) {
+        let handle = crate::ops::start(plan, self.op_tx.clone());
+        self.progress = Some(OpProgress {
+            done: 0,
+            total: 0,
+            current: "Preparing…".into(),
+            handle,
+        });
+        self.confirm = None;
+        self.conflict = None;
+        self.overlay = Overlay::Operation;
+        self.invalidate_all();
+    }
+
+    fn answer_conflict(&mut self, policy: crate::ops::Policy) {
+        if let Some(c) = self.conflict.take() {
+            let _ = c.responder.send(policy);
+        }
+        self.overlay = if self.progress.is_some() {
+            Overlay::Operation
+        } else {
+            Overlay::None
+        };
+        self.invalidate_all();
+    }
+
+    fn refresh_all(&mut self) {
+        let mut reqs = Vec::new();
+        for pane in &mut self.panes {
+            for tab in &mut pane.tabs {
+                tab.generation = self.work.gens.bump(tab.key);
+                tab.scanning = true;
+                reqs.push((tab.key, tab.generation, tab.cwd.clone()));
+            }
+        }
+        for (key, generation, path) in reqs {
+            self.scan_now(key, generation, path);
+        }
+        self.content.bump_generation();
+        self.invalidate_all();
+    }
+
+    fn handle_op_msg(&mut self, msg: crate::ops::Msg) {
+        match msg {
+            crate::ops::Msg::Progress {
+                done,
+                total,
+                current,
+            } => {
+                if let Some(p) = &mut self.progress {
+                    p.done = done;
+                    p.total = total;
+                    p.current = current;
+                }
+                self.invalidate_all();
+            }
+            crate::ops::Msg::TrashEntries { entries, error } => {
+                self.trash_loading = false;
+                if self.trash.is_some() {
+                    let sel = self.trash.as_ref().map(|t| t.sel).unwrap_or(0);
+                    self.trash = Some(TrashState {
+                        sel: sel.min(entries.len().saturating_sub(1)),
+                        scroll: 0,
+                        entries,
+                        error,
+                    });
+                    self.overlay = Overlay::Trash;
+                    self.invalidate_all();
+                }
+            }
+            crate::ops::Msg::NeedPolicy {
+                conflicts,
+                responder,
+            } => {
+                self.conflict = Some(ConflictState {
+                    conflicts,
+                    responder,
+                });
+                self.overlay = Overlay::Conflict;
+                self.invalidate_all();
+            }
+            crate::ops::Msg::Done { summary, undo } => {
+                self.undo_stack.extend(undo);
+                self.progress = None;
+                self.conflict = None;
+                self.refresh_all();
+                if self.trash.is_some() {
+                    self.reload_trash();
+                    self.overlay = Overlay::Trash;
+                } else {
+                    self.overlay = Overlay::None;
+                }
+                self.set_msg(
+                    &format!(
+                        "Completed {} item(s), {} skipped, {} bytes",
+                        summary.completed, summary.skipped, summary.bytes
+                    ),
+                    false,
+                );
+            }
+            crate::ops::Msg::Failed { error, undo } => {
+                self.undo_stack.extend(undo);
+                self.progress = None;
+                self.conflict = None;
+                self.overlay = Overlay::None;
+                self.refresh_all();
+                self.set_msg(&format!("File operation failed: {error}"), true);
+            }
+            crate::ops::Msg::Cancelled { undo } => {
+                self.undo_stack.extend(undo);
+                self.progress = None;
+                self.conflict = None;
+                self.overlay = Overlay::None;
+                self.refresh_all();
+                self.set_msg("File operation cancelled", false);
+            }
+        }
+    }
+
+    fn undo_last(&mut self) {
+        if self.undo_stack.is_empty() {
+            self.set_msg("No reversible operation is available", false);
+            return;
+        }
+        let actions = std::mem::take(&mut self.undo_stack);
+        let handle = crate::ops::start_undo(actions, self.op_tx.clone());
+        self.progress = Some(OpProgress {
+            done: 0,
+            total: 1,
+            current: "Undoing…".into(),
+            handle,
+        });
+        self.overlay = Overlay::Operation;
+        self.invalidate_all();
+    }
+
     fn open_external(&mut self) {
         let Some(tab) = self.active_tab() else { return };
         if tab.len() == 0 {
@@ -3329,6 +3993,39 @@ impl App {
                     self.running = false;
                 }
             }
+            Event::SelectionNotify(ev) => {
+                if !self.foreign_paste_pending {
+                    return;
+                }
+                self.foreign_paste_pending = false;
+                if ev.property == x11rb::NONE {
+                    self.set_msg("The system clipboard has no file list", true);
+                    return;
+                }
+                let text = self.x.read_paste_property().unwrap_or_default();
+                let paths: Vec<PathBuf> = text
+                    .lines()
+                    .filter(|l| !l.is_empty() && !l.starts_with('#'))
+                    .filter_map(crate::x11::uri_to_path)
+                    .collect();
+                if paths.is_empty() {
+                    self.set_msg("The system clipboard has no file URI list", true);
+                    return;
+                }
+                self.clipboard_files = Some(ClipboardFiles {
+                    paths: paths.clone(),
+                    cut: false,
+                });
+                let Some(dest) = self.active_tab().map(|t| t.cwd.clone()) else {
+                    return;
+                };
+                self.request_confirm(
+                    crate::ops::Plan::copy(paths, dest.clone()),
+                    "Paste here",
+                    &format!("Copy the system clipboard files into {}.", dest.display()),
+                    "Paste",
+                );
+            }
             Event::SelectionRequest(ev) => {
                 let text = self.clipboard.clone();
                 let files = self.clipboard_files.as_ref();
@@ -3402,7 +4099,11 @@ impl App {
                 }
             }
             Event::ButtonRelease(b) => {
-                self.end_drag(b.event_x as i32, b.event_y as i32);
+                self.end_drag(
+                    b.event_x as i32,
+                    b.event_y as i32,
+                    b.state.contains(KeyButMask::SHIFT),
+                );
             }
             Event::MotionNotify(m) => self.motion(m.event_x as i32, m.event_y as i32),
             _ => {}
@@ -3656,6 +4357,45 @@ impl App {
                 for (i, rr) in self.menu_rows(r).iter().enumerate() {
                     if rr.contains(x, y) {
                         return Hover::MenuRow(i);
+                    }
+                }
+                Hover::None
+            }
+            Overlay::Confirm => {
+                let r = self.confirm_rect();
+                for (i, rr) in self.confirm_buttons(r).iter().enumerate() {
+                    if rr.contains(x, y) {
+                        return Hover::DialogButton(i as u8);
+                    }
+                }
+                Hover::None
+            }
+            Overlay::Conflict => {
+                let r = self.conflict_rect();
+                for (i, rr) in self.conflict_buttons(r).iter().enumerate() {
+                    if rr.contains(x, y) {
+                        return Hover::DialogButton(i as u8);
+                    }
+                }
+                Hover::None
+            }
+            Overlay::Operation => {
+                let r = self.operation_rect();
+                if self.operation_cancel_rect(r).contains(x, y) {
+                    return Hover::DialogButton(0);
+                }
+                Hover::None
+            }
+            Overlay::Trash => {
+                let r = self.trash_rect();
+                for (i, rr) in self.trash_rows(r).iter().enumerate() {
+                    if rr.contains(x, y) {
+                        return Hover::TrashRow(i);
+                    }
+                }
+                for (i, rr) in self.trash_buttons(r).iter().enumerate() {
+                    if rr.contains(x, y) {
+                        return Hover::DialogButton(i as u8);
                     }
                 }
                 Hover::None
@@ -3958,20 +4698,11 @@ impl App {
         };
         let mut entries: Vec<u32> = t.selected.iter().copied().collect();
         if entries.is_empty() {
-            if t.dtype(item) != millscale_io::DT_DIR {
-                return;
-            }
             entries.push(t.entry(item));
         }
         let paths: Vec<PathBuf> = entries
             .into_iter()
-            .filter(|&e| {
-                t.table
-                    .ents
-                    .get(e as usize)
-                    .map(|ent| ent.dtype == millscale_io::DT_DIR)
-                    .unwrap_or(false)
-            })
+            .filter(|&e| (e as usize) < t.table.ents.len())
             .map(|e| t.path_of_entry(e))
             .collect();
         if paths.is_empty() {
@@ -4020,17 +4751,21 @@ impl App {
         Some(index.min(self.cfg.bookmarks.len()))
     }
 
-    fn end_drag(&mut self, x: i32, y: i32) {
+    fn end_drag(&mut self, x: i32, y: i32, shift: bool) {
         let Some(drag) = self.drag.take() else {
             return;
         };
         match drag {
             Drag::Rows { moved, paths, .. } => {
-                if moved && let Some(index) = self.bookmark_drop_index(x, y) {
+                if !moved {
+                    self.invalidate_all();
+                    return;
+                }
+                if let Some(index) = self.bookmark_drop_index(x, y) {
                     let mut at = index;
                     let mut added = 0usize;
                     for p in paths {
-                        if self.add_bookmark_inner(p, None, Some(at), false) {
+                        if p.is_dir() && self.add_bookmark_inner(p, None, Some(at), false) {
                             at += 1;
                             added += 1;
                         }
@@ -4039,8 +4774,39 @@ impl App {
                         self.finish_bookmark_change();
                         self.set_msg(&format!("{added} folder(s) added to bookmarks"), false);
                     } else {
-                        self.set_msg("Those folders are already bookmarked", false);
+                        self.set_msg("Only directories can be bookmarked", false);
                     }
+                } else {
+                    let Some((id, _)) = self
+                        .pane_rects()
+                        .0
+                        .into_iter()
+                        .find(|(_, pr)| pr.contains(x, y))
+                    else {
+                        self.invalidate_all();
+                        return;
+                    };
+                    let Some(dest) = self.pane(id).map(|p| p.tab().cwd.clone()) else {
+                        return;
+                    };
+                    if paths.is_empty() {
+                        return;
+                    }
+                    let plan = if shift {
+                        crate::ops::Plan::move_to(paths, dest.clone())
+                    } else {
+                        crate::ops::Plan::copy(paths, dest.clone())
+                    };
+                    self.request_confirm(
+                        plan,
+                        if shift { "Move here" } else { "Copy here" },
+                        &format!(
+                            "{} dropped item(s) to {}.",
+                            if shift { "Move" } else { "Copy" },
+                            dest.display()
+                        ),
+                        if shift { "Move" } else { "Copy" },
+                    );
                 }
             }
             Drag::Bookmark { index, moved, .. } => {
@@ -4613,6 +5379,12 @@ impl App {
             | EditTarget::BookmarkLabel(_)
             | EditTarget::ThumbPreset(_)
             | EditTarget::TerminalPath
+            | EditTarget::Rename
+            | EditTarget::NewFolder
+            | EditTarget::CompressZip
+            | EditTarget::CompressTarGz
+            | EditTarget::CompressTarZst
+            | EditTarget::ExtractName
             | EditTarget::WorkspaceSave
             | EditTarget::WorkspaceRestore
             | EditTarget::WorkspaceRename
@@ -4683,6 +5455,79 @@ impl App {
                     self.props = None;
                 }
             }
+            Overlay::Confirm => match sym {
+                KEY_ESCAPE => {
+                    self.confirm = None;
+                    self.overlay = Overlay::None;
+                }
+                KEY_RETURN => {
+                    if let Some(c) = self.confirm.take() {
+                        if c.empty_trash {
+                            let handle = crate::ops::start_empty_trash(self.op_tx.clone());
+                            self.progress = Some(OpProgress {
+                                done: 0,
+                                total: 1,
+                                current: "Emptying Trash…".into(),
+                                handle,
+                            });
+                            self.overlay = Overlay::Operation;
+                        } else if c.delete_trash {
+                            self.delete_trash_selected();
+                        } else if let Some(plan) = c.plan {
+                            self.start_plan(plan);
+                        }
+                    }
+                }
+                _ => {}
+            },
+            Overlay::Conflict => match sym {
+                KEY_ESCAPE => self.answer_conflict(crate::ops::Policy::Cancel),
+                _ => {
+                    let ch = char::from_u32(sym).map(|c| c.to_ascii_lowercase());
+                    match ch {
+                        Some('r') => self.answer_conflict(crate::ops::Policy::Replace),
+                        Some('s') => self.answer_conflict(crate::ops::Policy::Skip),
+                        Some('k') => self.answer_conflict(crate::ops::Policy::KeepBoth),
+                        _ => {}
+                    }
+                }
+            },
+            Overlay::Operation => {
+                if sym == KEY_ESCAPE
+                    && let Some(p) = &self.progress
+                {
+                    p.handle
+                        .cancel
+                        .store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+            }
+            Overlay::Trash => match sym {
+                KEY_ESCAPE => {
+                    self.overlay = Overlay::None;
+                    self.trash = None;
+                }
+                KEY_UP => {
+                    if let Some(t) = &mut self.trash {
+                        t.sel = t.sel.saturating_sub(1);
+                        if t.sel < t.scroll {
+                            t.scroll = t.sel;
+                        }
+                    }
+                }
+                KEY_DOWN => {
+                    if let Some(t) = &mut self.trash {
+                        if t.sel + 1 < t.entries.len() {
+                            t.sel += 1;
+                        }
+                        if t.sel >= t.scroll + 10 {
+                            t.scroll = t.sel + 1 - 10;
+                        }
+                    }
+                }
+                KEY_RETURN => self.restore_trash_selected(),
+                KEY_DELETE => self.confirm_delete_trash(),
+                _ => {}
+            },
             Overlay::Menu => match sym {
                 KEY_ESCAPE | KEY_F10 => self.overlay = Overlay::None,
                 KEY_UP => self.menu.sel = self.menu.sel.saturating_sub(1),
@@ -5284,6 +6129,96 @@ impl App {
                     self.invalidate_all();
                 }
             }
+            Overlay::Confirm => {
+                let r = self.confirm_rect();
+                let buttons = self.confirm_buttons(r);
+                if buttons[0].contains(x, y) || buttons[1].contains(x, y) {
+                    if buttons[1].contains(x, y) {
+                        if let Some(c) = self.confirm.take() {
+                            if c.empty_trash {
+                                let handle = crate::ops::start_empty_trash(self.op_tx.clone());
+                                self.progress = Some(OpProgress {
+                                    done: 0,
+                                    total: 1,
+                                    current: "Emptying Trash…".into(),
+                                    handle,
+                                });
+                                self.overlay = Overlay::Operation;
+                            } else if c.delete_trash {
+                                self.delete_trash_selected();
+                            } else if let Some(plan) = c.plan {
+                                self.start_plan(plan);
+                            }
+                        }
+                    } else {
+                        self.confirm = None;
+                        self.overlay = Overlay::None;
+                    }
+                    self.invalidate_all();
+                }
+            }
+            Overlay::Conflict => {
+                let r = self.conflict_rect();
+                let buttons = self.conflict_buttons(r);
+                let choice = [
+                    crate::ops::Policy::Replace,
+                    crate::ops::Policy::Skip,
+                    crate::ops::Policy::KeepBoth,
+                    crate::ops::Policy::Cancel,
+                ];
+                for (i, rr) in buttons.iter().enumerate() {
+                    if rr.contains(x, y) {
+                        self.answer_conflict(choice[i]);
+                        return;
+                    }
+                }
+            }
+            Overlay::Operation => {
+                let r = self.operation_rect();
+                if self.operation_cancel_rect(r).contains(x, y)
+                    && let Some(p) = &self.progress
+                {
+                    p.handle
+                        .cancel
+                        .store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+            }
+            Overlay::Trash => {
+                let r = self.trash_rect();
+                for (i, rr) in self.trash_rows(r).iter().enumerate() {
+                    if rr.contains(x, y) {
+                        if let Some(t) = &mut self.trash {
+                            let idx = t.scroll + i;
+                            if idx < t.entries.len() {
+                                t.sel = idx;
+                            }
+                        }
+                        self.invalidate_all();
+                        return;
+                    }
+                }
+                let b = self.trash_buttons(r);
+                for (i, rr) in b.iter().enumerate() {
+                    if rr.contains(x, y) {
+                        match i {
+                            0 => self.restore_trash_selected(),
+                            1 => self.confirm_delete_trash(),
+                            2 => self.empty_trash(),
+                            _ => {
+                                self.overlay = Overlay::None;
+                                self.trash = None;
+                            }
+                        }
+                        self.invalidate_all();
+                        return;
+                    }
+                }
+                if !r.contains(x, y) {
+                    self.overlay = Overlay::None;
+                    self.trash = None;
+                    self.invalidate_all();
+                }
+            }
             Overlay::Menu => {
                 let r = self.menu_rect();
                 let entries = self.menu_entries();
@@ -5313,6 +6248,10 @@ impl App {
             Overlay::Props => self.props_rect(),
             Overlay::Help => self.help_rect(),
             Overlay::Diagnostics => self.diagnostics_rect(),
+            Overlay::Confirm => self.confirm_rect(),
+            Overlay::Conflict => self.conflict_rect(),
+            Overlay::Operation => self.operation_rect(),
+            Overlay::Trash => self.trash_rect(),
             Overlay::Menu => return false,
             Overlay::None => return false,
         };
@@ -5597,6 +6536,61 @@ impl App {
         self.dialog_rect(0.42, 0.5)
     }
 
+    pub fn confirm_rect(&self) -> Rect {
+        self.dialog_rect(0.46, 0.36)
+    }
+
+    pub fn conflict_rect(&self) -> Rect {
+        self.dialog_rect(0.52, 0.42)
+    }
+
+    pub fn operation_rect(&self) -> Rect {
+        self.dialog_rect(0.4, 0.3)
+    }
+
+    pub fn confirm_buttons(&self, r: Rect) -> [Rect; 2] {
+        let w = (r.w - 56) / 2;
+        [
+            Rect::new(r.x + 20, r.bottom() - 48, w, 30),
+            Rect::new(r.x + 36 + w, r.bottom() - 48, w, 30),
+        ]
+    }
+
+    pub fn conflict_buttons(&self, r: Rect) -> [Rect; 4] {
+        let w = (r.w - 64) / 4;
+        [
+            Rect::new(r.x + 16, r.bottom() - 48, w, 30),
+            Rect::new(r.x + 24 + w, r.bottom() - 48, w, 30),
+            Rect::new(r.x + 32 + w * 2, r.bottom() - 48, w, 30),
+            Rect::new(r.x + 40 + w * 3, r.bottom() - 48, w, 30),
+        ]
+    }
+
+    pub fn operation_cancel_rect(&self, r: Rect) -> Rect {
+        Rect::new(r.right() - 132, r.bottom() - 48, 112, 30)
+    }
+
+    pub fn trash_rect(&self) -> Rect {
+        self.dialog_rect(0.72, 0.74)
+    }
+
+    pub fn trash_rows(&self, r: Rect) -> Vec<Rect> {
+        let top = r.y + 92;
+        (0..10)
+            .map(|i| Rect::new(r.x + 16, top + i * 30, r.w - 32, 28))
+            .collect()
+    }
+
+    pub fn trash_buttons(&self, r: Rect) -> [Rect; 4] {
+        let w = (r.w - 64) / 4;
+        [
+            Rect::new(r.x + 16, r.bottom() - 48, w, 30),
+            Rect::new(r.x + 24 + w, r.bottom() - 48, w, 30),
+            Rect::new(r.x + 32 + w * 2, r.bottom() - 48, w, 30),
+            Rect::new(r.x + 40 + w * 3, r.bottom() - 48, w, 30),
+        ]
+    }
+
     pub fn quick_rect(&self) -> Rect {
         if self.quick.as_ref().map(|q| q.viewer).unwrap_or(false) {
             self.dialog_rect(0.94, 0.9)
@@ -5837,10 +6831,28 @@ impl App {
             },
             &mut y,
         );
+        push(
+            SidebarItem {
+                label: "Trash".into(),
+                path: PathBuf::new(),
+                icon: Icon::Trash,
+                header: false,
+                exists: true,
+                bookmark: None,
+                action: Some(Cmd::OpenTrash),
+            },
+            &mut y,
+        );
         if !self.devices.is_empty() {
             push(SidebarItem::header("DEVICES", Icon::Drive), &mut y);
             for d in self.devices.clone() {
                 push(d, &mut y);
+            }
+        }
+        if !self.networks.is_empty() {
+            push(SidebarItem::header("NETWORK", Icon::Drive), &mut y);
+            for n in self.networks.clone() {
+                push(n, &mut y);
             }
         }
         if !c.sidebar.contains(0, 0) {
@@ -6756,6 +7768,9 @@ impl App {
                 self.start_edit_with_text(EditTarget::WorkspaceDelete, name);
                 self.commit_edit();
             }
+            if self.args.open_trash_once {
+                self.open_trash();
+            }
             if self.args.import_bookmarks_once {
                 self.import_bookmarks();
             }
@@ -7110,6 +8125,15 @@ impl App {
                     break;
                 }
             }
+            let mut n = 0;
+            while let Ok(m) = self.op_rx.try_recv() {
+                self.handle_op_msg(m);
+                busy = true;
+                n += 1;
+                if n > 200 {
+                    break;
+                }
+            }
             if self.schedule_work() {
                 busy = true;
             }
@@ -7167,6 +8191,18 @@ fn bytes_text(raw: &[u8]) -> String {
         }
     }
     out
+}
+
+fn format_size(bytes: u64) -> String {
+    if bytes >= 1 << 30 {
+        format!("{:.1} GiB", bytes as f64 / (1u64 << 30) as f64)
+    } else if bytes >= 1 << 20 {
+        format!("{:.1} MiB", bytes as f64 / (1u64 << 20) as f64)
+    } else if bytes >= 1 << 10 {
+        format!("{:.1} KiB", bytes as f64 / 1024.0)
+    } else {
+        format!("{bytes} B")
+    }
 }
 
 fn preset_text((w, h): (i32, i32)) -> String {
@@ -7379,6 +8415,8 @@ pub fn menu_items() -> &'static [(Cmd, &'static str)] {
         (Cmd::SyncDir, "Synchronize directory"),
         (Cmd::WorkspaceSave, "Save workspace…"),
         (Cmd::WorkspaceRestore, "Restore workspace…"),
+        (Cmd::CompressZip, "Compress to ZIP…"),
+        (Cmd::ExtractArchive, "Extract archive…"),
         (Cmd::Properties, "Properties"),
         (Cmd::Settings, "Settings"),
         (Cmd::ToggleDiagnostics, "Diagnostics"),
@@ -7462,6 +8500,78 @@ fn build_places(home: &Path) -> Vec<SidebarItem> {
         ("Videos", "Videos", Icon::Video),
     ] {
         add(label, home.join(name), icon);
+    }
+    out
+}
+
+fn build_network_mounts() -> Vec<SidebarItem> {
+    let mut out = Vec::new();
+    let Ok(mounts) = std::fs::read_to_string("/proc/self/mounts") else {
+        return out;
+    };
+    let mut seen = std::collections::HashSet::new();
+    for line in mounts.lines() {
+        let mut it = line.split_whitespace();
+        let Some(_dev) = it.next() else { continue };
+        let Some(mount) = it.next() else { continue };
+        let Some(fs) = it.next() else { continue };
+        if !matches!(
+            fs,
+            "cifs" | "smb3" | "smb" | "nfs" | "nfs4" | "fuse.sshfs" | "fuse.rclone"
+        ) {
+            continue;
+        }
+        let path = PathBuf::from(unescape_mount(mount));
+        if !seen.insert(path.clone()) {
+            continue;
+        }
+        let label = path
+            .file_name()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_else(|| path.display().to_string());
+        out.push(SidebarItem {
+            label,
+            exists: path.is_dir(),
+            path,
+            icon: Icon::Drive,
+            header: false,
+            bookmark: None,
+            action: None,
+        });
+        if out.len() >= 8 {
+            break;
+        }
+    }
+    if let Some(uid) = std::env::var_os("UID").or_else(|| {
+        std::env::var_os("HOME").map(|_| {
+            std::ffi::OsString::from(
+                std::fs::read_to_string("/proc/self/loginuid")
+                    .unwrap_or_default()
+                    .trim(),
+            )
+        })
+    }) {
+        let gvfs = PathBuf::from("/run/user").join(uid).join("gvfs");
+        if let Ok(rd) = std::fs::read_dir(&gvfs) {
+            for entry in rd.flatten().take(8) {
+                let path = entry.path();
+                if path.is_dir() {
+                    let label = path
+                        .file_name()
+                        .map(|s| s.to_string_lossy().to_string())
+                        .unwrap_or_else(|| path.display().to_string());
+                    out.push(SidebarItem {
+                        label,
+                        exists: true,
+                        path,
+                        icon: Icon::Drive,
+                        header: false,
+                        bookmark: None,
+                        action: None,
+                    });
+                }
+            }
+        }
     }
     out
 }

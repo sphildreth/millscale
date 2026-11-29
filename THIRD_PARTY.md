@@ -98,3 +98,20 @@ synthetic seed; do not substitute user files.
   counts are recorded in `design/development/SESSION-05.md`; no personal media is
   used. WMV1 remains explicitly unsupported; WMV3/VC-1 remain unverified because
   no legally distributable sample was available.
+
+## Session 07 archive dependencies
+
+These crates were added for first-party ZIP/TAR/tar.gz/tar.zst operations. They are
+pure Rust at the application boundary; no external `zip`, `tar`, `gzip`, `zstd`,
+FFmpeg or native archive library is invoked at runtime.
+
+| Crate | Use | License/feature note |
+|---|---|---|
+| `zip` | ZIP read/write | MIT; default features disabled; `deflate-flate2-zlib-rs` selected to avoid native zlib |
+| `tar` | TAR reader/writer | MIT/Apache-2.0; pure Rust |
+| `flate2` | gzip/deflate | MIT/Apache-2.0; `rust_backend` only |
+| `ruzstd` | Zstandard read/write | MIT; pure Rust |
+
+`cargo deny check` passes after the addition. The archive implementation enforces
+traversal, link, entry-count, per-entry and total-size bounds; see
+`design/development/SESSION-07.md`.

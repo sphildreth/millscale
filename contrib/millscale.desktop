@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Millscale
+GenericName=File Manager
+Comment=Browse and manage files with native thumbnails
+Exec=millscale %F
+Icon=millscale
+Terminal=false
+Categories=System;FileManager;Utility;
+MimeType=inode/directory;x-scheme-handler/file;
+StartupNotify=true

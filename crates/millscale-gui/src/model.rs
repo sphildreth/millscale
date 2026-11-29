@@ -389,6 +389,8 @@ impl Tab {
         self.src_dims.resize(n, (0, 0));
         self.selected.clear();
         self.anchor = None;
+        self.view.clear();
+        self.sel = 0;
         self.scanning = false;
         self.rebuild_view();
         self.selected.clear();
@@ -1104,6 +1106,16 @@ mod tests {
         t.desc = true;
         t.resort();
         assert_eq!(t.name(0), "file");
+    }
+
+    #[test]
+    fn install_to_empty_directory_clears_stale_view_without_panicking() {
+        let mut t = Tab::new(1, PathBuf::from("/"), false, ThumbSize::Medium);
+        t.install(table_of(&["a", "b"]), vec![0, 1]);
+        t.sel = 1;
+        t.install(NameTable::default(), Vec::new());
+        assert_eq!(t.len(), 0);
+        assert!(t.order.is_empty());
     }
 
     #[test]

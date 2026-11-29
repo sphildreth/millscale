@@ -457,3 +457,25 @@ the <200 MiB integrated process target; both residuals remain visible above.
       value, and duplicate hand-edited config is corrected with a warning.
 - [x] Pure mapping tests cover defaults, custom pairs and wheel buttons;
       documentation covers capture, reserved clicks and deliberate 4/5 remapping.
+
+## Status after Session 07 (M3 file-manager alpha)
+
+Write operations were explicitly approved. Evidence, limitations and manual
+commands are in [`development/SESSION-07.md`](development/SESSION-07.md).
+
+| Item | Status | Evidence / remaining work |
+|---|---|---|
+| MS-201 — safe file operations | passed for core operations | copy/move/rename/new-folder/paste/delete; temp+atomic commit; conflict policy; cancellation; source-preservation, symlink, ENOSPC/read-only and stale-view tests |
+| MS-202 — desktop integration | partial | foreign `text/uri-list` paste, internal pane drag/drop, terminal and desktop open; external DnD, associations and change watches remain |
+| MS-203 — Linux window backend | not started | native Wayland and full HiDPI scaling remain |
+| MS-204 — archives | passed for ZIP/TAR/tar.gz/tar.zst create/extract | pure-Rust crates; traversal/link/size guards; archive browsing without extraction remains |
+| MS-205 — Open in Terminal | passed | argv-safe cwd and terminal detection |
+| MS-206 — Trash view | partial/passed | home + local mounted Trash list, restore, delete, empty, empty state; restore-to/alternative path remains |
+| MS-207 — deletion policy | partial | Trash default, permanent Shift+Delete, confirmations and no-trash refusal; configurable Delete key remains |
+| MS-208 — network locations | partial | mounted SMB/CIFS/NFS/SSHFS/rclone/GVFS sidebar; manual connection/discovery and credential UI remain |
+| MS-103/104/105/107/109–114 | passed | earlier Session 02–06 evidence retained |
+| M4 — daily-driver beta | not started (templates only) | `contrib/millscale.desktop` and untested `contrib/millscale.spec`; no package build |
+
+The application is now usable for local file management, Trash, archives and
+mounted NAS browsing on X11. M3/M4 are not claimed fully complete while Wayland,
+external DnD/watches, restore-to, network discovery and packaging acceptance remain.

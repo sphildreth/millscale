@@ -1,6 +1,6 @@
 # ADR 0010 — Native archive engine and dependency boundary
 
-- Status: proposed (M3; requires MS-201 approval and a dependency audit)
+- Status: accepted for ZIP/TAR/tar.gz/tar.zst create/extract (Session 07); browsing without extraction remains
 - Date: 2026-11-28
 - Related: R18, MS-201, MS-204, THIRD_PARTY.md, ADR 0001, ADR 0004
 - Supersedes: none

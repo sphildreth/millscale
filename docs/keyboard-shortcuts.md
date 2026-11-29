@@ -8,13 +8,12 @@ Press `F1` at any time for the searchable **Keyboard shortcuts** reference.
 Open **Settings → Keyboard Shortcuts** (`Ctrl+,`) to choose a profile, search
 commands and assign or remove shortcuts.
 
-On this build, file-changing commands (`F2`, `F5`, `F6`, `F7`, `F8`,
-`Ctrl+Shift+N`, `Shift+Delete`, `Ctrl+V`, undo/redo) are present, discoverable
-and honestly disabled until the M3 safety milestone. Their shortcuts are
-reserved, not silently ignored. Browsing, previews, selection, clipboard
-copy/cut, bookmarks, sorting, thumbnail zoom, panes, tabs, layouts, window
-placement and terminal launch are enabled. External editor (`F4`) remains
-disabled with its own reason.
+File-changing commands are enabled with confirmation, conflict handling and
+background progress. `F2` rename, `F4` open with the desktop application, `F5`
+copy, `F6` move, `F7` new folder, `F8`/`Delete` Trash, `Shift+Delete` permanent
+delete, `Ctrl+V` paste and `Ctrl+Z` undo are active. Archive compress/extract
+commands are in the palette/menu. Native Wayland, external drag-and-drop and
+foreign clipboard paste remain unimplemented.
 
 ## Profiles
 
@@ -41,7 +40,7 @@ clickable.
 | `F1` | Keyboard shortcuts / help |
 | `F2` | Rename (M3-gated) |
 | `F3` | Viewer |
-| `F4` | Edit (external editor launch not enabled) |
+| `F4` | Open the selected file with the desktop application |
 | `F5` | Copy to destination pane (M3-gated) |
 | `F6` | Move to destination pane (M3-gated) |
 | `F7` | New folder (M3-gated) |
@@ -80,8 +79,9 @@ currently ship a recursive search; the filter does not pretend to be one.
 | `F5` | Copy to destination pane |
 | `F6` | Move to destination pane |
 | `F7` / `Ctrl+Shift+N` | New folder |
-| `F8` / `Delete` | Move to trash |
+| `F8` / `Delete` | Move to Trash |
 | `Shift+Delete` | Delete permanently |
+| `Ctrl+Z` | Undo the last eligible operation |
 | `Alt+Enter` / `Ctrl+I` | Properties |
 | `Ctrl+Z` / `Ctrl+Shift+Z` | Undo / redo a supported file operation |
 
@@ -89,13 +89,25 @@ Aliases invoke the same command. `Delete` and `F8` are the same trash command;
 `Shift+Delete` is never treated as ordinary trash. Confirmation and safety
 policies are unchanged.
 
+### Archives
+
+Archive commands have no default shortcuts; use the command palette or context
+menu:
+
+| Command | Behaviour |
+|---|---|
+| Compress to ZIP… | Create a ZIP from the selection |
+| Compress to tar.gz… | Create a gzip TAR |
+| Compress to tar.zst… | Create a Zstandard TAR |
+| Extract archive… | Extract a ZIP/TAR/tar.gz/tar.zst into a new folder |
+
 ### Clipboard
 
 | Shortcut | Command |
 |---|---|
 | `Ctrl+C` | Put selected file URIs on the system clipboard |
 | `Ctrl+X` | Put selected file URIs on the clipboard with move intent |
-| `Ctrl+V` | Paste clipboard items into the active directory |
+| `Ctrl+V` | Paste Millscale files or a `text/uri-list` from another application |
 | `Ctrl+Shift+C` | Copy full paths as text |
 | `Ctrl+Alt+C` | Copy filenames as text |
 | `Ctrl+Alt+P` | Copy parent paths as text |
@@ -131,7 +143,7 @@ Selection never changes the destination pane.
 |---|---|
 | `Space` | Quick Look |
 | `F3` | Native viewer |
-| `F4` | Edit (external editor launch not enabled in this build) |
+| `F4` | Open with the desktop application |
 | `Alt+Enter` / `Ctrl+I` | Properties |
 
 `Space` opens Quick Look only when the file listing has focus; in a text field it

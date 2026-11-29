@@ -13,6 +13,7 @@ mod gfx;
 mod icons;
 mod keymap;
 mod model;
+mod ops;
 mod render;
 mod telemetry;
 mod terminal;

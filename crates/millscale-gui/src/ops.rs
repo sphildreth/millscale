@@ -1,0 +1,2042 @@
+//! Safe, cancellable file operations.
+//!
+//! The worker performs all filesystem work. The UI only builds a plan, answers
+//! conflict-policy questions and displays results. Copy and cross-device move
+//! write to a unique temporary sibling and rename into place; source deletion
+//! happens only after the destination has been committed. Symlinks are always
+//! operated on as links and never followed.
+
+use std::ffi::OsString;
+use std::fs::{self, File, Metadata, OpenOptions};
+use std::io::{Read, Write};
+use std::os::unix::ffi::OsStringExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt, symlink};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Sender};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use flate2::Compression;
+use flate2::read::GzDecoder;
+use flate2::write::GzEncoder;
+use zip::write::SimpleFileOptions;
+use zip::{ZipArchive, ZipWriter};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Policy {
+    Replace,
+    Skip,
+    KeepBoth,
+    Cancel,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Copy,
+    Move,
+    Rename,
+    NewFolder,
+    Trash,
+    Delete,
+    CompressZip,
+    CompressTarGz,
+    CompressTarZst,
+    Extract,
+}
+
+#[derive(Clone, Debug)]
+pub struct Plan {
+    pub kind: Kind,
+    pub sources: Vec<PathBuf>,
+    /// Destination directory for copy/move/paste.
+    pub dest_dir: Option<PathBuf>,
+    /// New name for rename/new-folder.
+    pub new_name: Option<String>,
+}
+
+impl Plan {
+    pub fn copy(sources: Vec<PathBuf>, dest_dir: PathBuf) -> Self {
+        Self {
+            kind: Kind::Copy,
+            sources,
+            dest_dir: Some(dest_dir),
+            new_name: None,
+        }
+    }
+    pub fn move_to(sources: Vec<PathBuf>, dest_dir: PathBuf) -> Self {
+        Self {
+            kind: Kind::Move,
+            sources,
+            dest_dir: Some(dest_dir),
+            new_name: None,
+        }
+    }
+    pub fn rename(source: PathBuf, new_name: String) -> Option<Self> {
+        let parent = source.parent()?.to_path_buf();
+        Some(Self {
+            kind: Kind::Rename,
+            sources: vec![source],
+            dest_dir: Some(parent),
+            new_name: Some(new_name),
+        })
+    }
+    pub fn new_folder(dest_dir: PathBuf, name: String) -> Self {
+        Self {
+            kind: Kind::NewFolder,
+            sources: Vec::new(),
+            dest_dir: Some(dest_dir),
+            new_name: Some(name),
+        }
+    }
+    pub fn compress_zip(sources: Vec<PathBuf>, dest_dir: PathBuf, name: String) -> Self {
+        Self {
+            kind: Kind::CompressZip,
+            sources,
+            dest_dir: Some(dest_dir),
+            new_name: Some(name),
+        }
+    }
+    pub fn compress_tar_gz(sources: Vec<PathBuf>, dest_dir: PathBuf, name: String) -> Self {
+        Self {
+            kind: Kind::CompressTarGz,
+            sources,
+            dest_dir: Some(dest_dir),
+            new_name: Some(name),
+        }
+    }
+    pub fn compress_tar_zst(sources: Vec<PathBuf>, dest_dir: PathBuf, name: String) -> Self {
+        Self {
+            kind: Kind::CompressTarZst,
+            sources,
+            dest_dir: Some(dest_dir),
+            new_name: Some(name),
+        }
+    }
+    pub fn extract(archive: PathBuf, dest_dir: PathBuf, new_name: String) -> Self {
+        Self {
+            kind: Kind::Extract,
+            sources: vec![archive],
+            dest_dir: Some(dest_dir),
+            new_name: Some(new_name),
+        }
+    }
+    pub fn trash(sources: Vec<PathBuf>) -> Self {
+        Self {
+            kind: Kind::Trash,
+            sources,
+            dest_dir: None,
+            new_name: None,
+        }
+    }
+    pub fn delete(sources: Vec<PathBuf>) -> Self {
+        Self {
+            kind: Kind::Delete,
+            sources,
+            dest_dir: None,
+            new_name: None,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Summary {
+    pub completed: usize,
+    pub skipped: usize,
+    pub bytes: u64,
+}
+
+#[derive(Clone, Debug)]
+pub struct TrashEntry {
+    pub name: String,
+    pub path: PathBuf,
+    pub info: PathBuf,
+    pub original: PathBuf,
+    pub date: String,
+    pub size: u64,
+}
+
+#[derive(Clone, Debug)]
+pub enum Undo {
+    Rename { from: PathBuf, to: PathBuf },
+    Remove { path: PathBuf, is_dir: bool },
+    Restore { info: PathBuf, path: PathBuf },
+    MoveBack { from: PathBuf, to: PathBuf },
+}
+
+pub enum Msg {
+    Progress {
+        done: u32,
+        total: u32,
+        current: String,
+    },
+    NeedPolicy {
+        conflicts: Vec<PathBuf>,
+        responder: Sender<Policy>,
+    },
+    Done {
+        summary: Summary,
+        undo: Vec<Undo>,
+    },
+    Failed {
+        error: String,
+        undo: Vec<Undo>,
+    },
+    Cancelled {
+        undo: Vec<Undo>,
+    },
+    TrashEntries {
+        entries: Vec<TrashEntry>,
+        error: Option<String>,
+    },
+}
+
+#[derive(Clone)]
+pub struct Handle {
+    pub cancel: Arc<AtomicBool>,
+}
+
+/// Start a plan on a dedicated worker. The caller polls `rx`; a conflict policy
+/// question is answered through the responder carried by `Msg::NeedPolicy`.
+pub fn start(plan: Plan, tx: Sender<Msg>) -> Handle {
+    let cancel = Arc::new(AtomicBool::new(false));
+    let c = cancel.clone();
+    std::thread::Builder::new()
+        .name("ms-file-op".into())
+        .spawn(move || run(plan, tx, c))
+        .expect("spawn file-operation worker");
+    Handle { cancel }
+}
+
+fn run(plan: Plan, tx: Sender<Msg>, cancel: Arc<AtomicBool>) {
+    let mut undo = Vec::new();
+    match execute(&plan, &tx, &cancel, &mut undo) {
+        Ok(summary) => {
+            let _ = tx.send(Msg::Done { summary, undo });
+        }
+        Err(OpError::Cancelled) => {
+            let _ = tx.send(Msg::Cancelled { undo });
+        }
+        Err(OpError::Failed(error)) => {
+            let _ = tx.send(Msg::Failed { error, undo });
+        }
+    }
+}
+
+enum OpError {
+    Cancelled,
+    Failed(String),
+}
+
+impl From<std::io::Error> for OpError {
+    fn from(e: std::io::Error) -> Self {
+        OpError::Failed(e.to_string())
+    }
+}
+
+fn execute(
+    plan: &Plan,
+    tx: &Sender<Msg>,
+    cancel: &AtomicBool,
+    undo: &mut Vec<Undo>,
+) -> Result<Summary, OpError> {
+    check_cancel(cancel)?;
+    match plan.kind {
+        Kind::NewFolder => new_folder(plan, tx, cancel, undo),
+        Kind::Rename => rename(plan, tx, cancel, undo),
+        Kind::Copy | Kind::Move => transfer(plan, tx, cancel, undo),
+        Kind::Trash => trash(plan, tx, cancel, undo),
+        Kind::Delete => delete(plan, tx, cancel, undo),
+        Kind::CompressZip => compress(plan, tx, cancel, undo, true),
+        Kind::CompressTarGz => compress(plan, tx, cancel, undo, false),
+        Kind::CompressTarZst => compress(plan, tx, cancel, undo, false),
+        Kind::Extract => extract(plan, tx, cancel, undo),
+    }
+}
+
+fn check_cancel(cancel: &AtomicBool) -> Result<(), OpError> {
+    if cancel.load(Ordering::Relaxed) {
+        Err(OpError::Cancelled)
+    } else {
+        Ok(())
+    }
+}
+
+fn new_folder(
+    plan: &Plan,
+    _tx: &Sender<Msg>,
+    cancel: &AtomicBool,
+    undo: &mut Vec<Undo>,
+) -> Result<Summary, OpError> {
+    check_cancel(cancel)?;
+    let dir = plan
+        .dest_dir
+        .as_ref()
+        .ok_or_else(|| OpError::Failed("no destination directory".into()))?;
+    let name = plan
+        .new_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| OpError::Failed("Folder name is empty".into()))?;
+    let target = dir.join(name);
+    let target = resolve_conflict(&target, plan, _tx, cancel)?;
+    let Some(target) = target else {
+        return Ok(Summary {
+            completed: 0,
+            skipped: 1,
+            bytes: 0,
+        });
+    };
+    if fs::symlink_metadata(&target).is_ok() {
+        remove_path(&target)?;
+    }
+    fs::create_dir(&target)?;
+    undo.push(Undo::Remove {
+        path: target,
+        is_dir: true,
+    });
+    Ok(Summary {
+        completed: 1,
+        skipped: 0,
+        bytes: 0,
+    })
+}
+
+fn rename(
+    plan: &Plan,
+    tx: &Sender<Msg>,
+    cancel: &AtomicBool,
+    undo: &mut Vec<Undo>,
+) -> Result<Summary, OpError> {
+    check_cancel(cancel)?;
+    let source = plan
+        .sources
+        .first()
+        .ok_or_else(|| OpError::Failed("nothing to rename".into()))?;
+    let parent = source
+        .parent()
+        .ok_or_else(|| OpError::Failed("cannot rename the root".into()))?;
+    let name = plan
+        .new_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| OpError::Failed("Name is empty".into()))?;
+    if name.contains('/') || name == "." || name == ".." {
+        return Err(OpError::Failed("Enter a single file or folder name".into()));
+    }
+    let target = parent.join(name);
+    if &target == source {
+        return Ok(Summary {
+            completed: 0,
+            skipped: 1,
+            bytes: 0,
+        });
+    }
+    let target = resolve_conflict(&target, plan, tx, cancel)?;
+    let Some(target) = target else {
+        return Ok(Summary {
+            completed: 0,
+            skipped: 1,
+            bytes: 0,
+        });
+    };
+    revalidate_source(source)?;
+    if fs::symlink_metadata(&target).is_ok() {
+        remove_path(&target)?;
+    }
+    fs::rename(source, &target)?;
+    undo.push(Undo::Rename {
+        from: target.clone(),
+        to: source.clone(),
+    });
+    Ok(Summary {
+        completed: 1,
+        skipped: 0,
+        bytes: 0,
+    })
+}
+
+fn transfer(
+    plan: &Plan,
+    tx: &Sender<Msg>,
+    cancel: &AtomicBool,
+    undo: &mut Vec<Undo>,
+) -> Result<Summary, OpError> {
+    let dest_dir = plan
+        .dest_dir
+        .as_ref()
+        .ok_or_else(|| OpError::Failed("no destination directory".into()))?;
+    if !dest_dir.is_dir() {
+        return Err(OpError::Failed(format!(
+            "destination is not a directory: {}",
+            dest_dir.display()
+        )));
+    }
+    let total = plan.sources.len().max(1) as u32;
+    let mut summary = Summary {
+        completed: 0,
+        skipped: 0,
+        bytes: 0,
+    };
+    for (i, source) in plan.sources.iter().enumerate() {
+        check_cancel(cancel)?;
+        let _ = tx.send(Msg::Progress {
+            done: i as u32,
+            total,
+            current: source.display().to_string(),
+        });
+        let Some(name) = source.file_name() else {
+            return Err(OpError::Failed(format!(
+                "cannot use {} as a source",
+                source.display()
+            )));
+        };
+        let target = dest_dir.join(name);
+        if dest_dir.starts_with(source) {
+            return Err(OpError::Failed(format!(
+                "cannot copy {} into itself",
+                source.display()
+            )));
+        }
+        let result = transfer_one(source, &target, plan, tx, cancel, undo)?;
+        match result {
+            OneResult::Done(bytes) => {
+                summary.completed += 1;
+                summary.bytes += bytes;
+            }
+            OneResult::Skipped => summary.skipped += 1,
+        }
+    }
+    let _ = tx.send(Msg::Progress {
+        done: total,
+        total,
+        current: String::new(),
+    });
+    Ok(summary)
+}
+
+enum OneResult {
+    Done(u64),
+    Skipped,
+}
+
+fn transfer_one(
+    source: &Path,
+    target: &Path,
+    plan: &Plan,
+    tx: &Sender<Msg>,
+    cancel: &AtomicBool,
+    undo: &mut Vec<Undo>,
+) -> Result<OneResult, OpError> {
+    check_cancel(cancel)?;
+    revalidate_source(source)?;
+    let source_meta = fs::symlink_metadata(source)?;
+    let target_meta = fs::symlink_metadata(target).ok();
+    let is_copy = plan.kind == Kind::Copy;
+
+    if let Some(tm) = &target_meta
+        && source_meta.is_dir()
+        && tm.is_dir()
+    {
+        // Merge directory trees; conflicts inside ask through the same policy.
+        let (bytes, skipped) = merge_tree(source, target, plan, tx, cancel, undo)?;
+        if !is_copy {
+            if skipped > 0 {
+                return Err(OpError::Failed(format!(
+                    "{} was kept because {skipped} child item(s) were skipped",
+                    source.display()
+                )));
+            }
+            // Source is removed only after all children were committed.
+            fs::remove_dir(source)?;
+            undo.push(Undo::Remove {
+                path: source.to_path_buf(),
+                is_dir: true,
+            });
+        }
+        return Ok(OneResult::Done(bytes));
+    }
+
+    let Some(target) = resolve_conflict(target, plan, tx, cancel)? else {
+        return Ok(OneResult::Skipped);
+    };
+
+    if !is_copy && same_device(source, &target) {
+        fs::rename(source, &target)?;
+        undo.push(Undo::MoveBack {
+            from: target,
+            to: source.to_path_buf(),
+        });
+        return Ok(OneResult::Done(source_meta.len()));
+    }
+
+    let bytes = copy_entry(source, &target, plan, tx, cancel)?;
+    if !is_copy {
+        remove_path(source)?;
+        undo.push(Undo::MoveBack {
+            from: target,
+            to: source.to_path_buf(),
+        });
+    } else {
+        undo.push(Undo::Remove {
+            path: target.clone(),
+            is_dir: source_meta.is_dir(),
+        });
+    }
+    Ok(OneResult::Done(bytes))
+}
+
+fn merge_tree(
+    source: &Path,
+    target: &Path,
+    plan: &Plan,
+    tx: &Sender<Msg>,
+    cancel: &AtomicBool,
+    undo: &mut Vec<Undo>,
+) -> Result<(u64, usize), OpError> {
+    let mut bytes = 0u64;
+    let mut skipped = 0usize;
+    for entry in fs::read_dir(source)? {
+        check_cancel(cancel)?;
+        let entry = entry?;
+        let child_source = entry.path();
+        let child_target = target.join(entry.file_name());
+        match transfer_one(&child_source, &child_target, plan, tx, cancel, undo)? {
+            OneResult::Done(n) => bytes += n,
+            OneResult::Skipped => skipped += 1,
+        }
+    }
+    Ok((bytes, skipped))
+}
+
+fn copy_entry(
+    source: &Path,
+    target: &Path,
+    plan: &Plan,
+    tx: &Sender<Msg>,
+    cancel: &AtomicBool,
+) -> Result<u64, OpError> {
+    check_cancel(cancel)?;
+    let meta = fs::symlink_metadata(source)?;
+    if meta.file_type().is_symlink() {
+        let link = fs::read_link(source)?;
+        let temp = temp_path(target);
+        symlink(&link, &temp)?;
+        commit_temp(&temp, target)?;
+        return Ok(0);
+    }
+    if meta.is_dir() {
+        let temp = temp_path(target);
+        fs::create_dir(&temp)?;
+        let mut bytes = 0u64;
+        for entry in fs::read_dir(source)? {
+            check_cancel(cancel)?;
+            let entry = entry?;
+            let child = entry.path();
+            let child_target = temp.join(entry.file_name());
+            bytes += copy_entry(&child, &child_target, plan, tx, cancel)?;
+        }
+        copy_permissions_and_time(&meta, &temp, true);
+        commit_temp(&temp, target)?;
+        return Ok(bytes);
+    }
+    if !meta.is_file() {
+        return Err(OpError::Failed(format!(
+            "unsupported file type: {}",
+            source.display()
+        )));
+    }
+    let mut input = File::open(source)?;
+    let temp = temp_path(target);
+    let mut output = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(meta.permissions().mode() & 0o7777)
+        .open(&temp)?;
+    let n = copy_stream(&mut input, &mut output)?;
+    output.sync_all()?;
+    drop(output);
+    copy_permissions_and_time(&meta, &temp, false);
+    commit_temp(&temp, target)?;
+    let _ = (plan, tx);
+    Ok(n)
+}
+
+fn copy_stream(input: &mut File, output: &mut File) -> std::io::Result<u64> {
+    let mut buf = vec![0u8; 1 << 20];
+    let mut total = 0u64;
+    loop {
+        let n = input.read(&mut buf)?;
+        if n == 0 {
+            return Ok(total);
+        }
+        output.write_all(&buf[..n])?;
+        total += n as u64;
+    }
+}
+
+fn copy_permissions_and_time(meta: &Metadata, path: &Path, is_dir: bool) {
+    let _ = fs::set_permissions(path, fs::Permissions::from_mode(meta.permissions().mode()));
+    if is_dir {
+        if let Ok(file) = File::open(path)
+            && let Ok(modified) = meta.modified()
+        {
+            let _ = file.set_times(fs::FileTimes::new().set_modified(modified));
+        }
+    } else if let Ok(file) = OpenOptions::new().write(true).open(path)
+        && let Ok(modified) = meta.modified()
+    {
+        let _ = file.set_times(fs::FileTimes::new().set_modified(modified));
+    }
+}
+
+fn commit_temp(temp: &Path, target: &Path) -> Result<(), OpError> {
+    if fs::symlink_metadata(target).is_ok() {
+        remove_path(target)?;
+    }
+    fs::rename(temp, target)?;
+    Ok(())
+}
+
+fn resolve_conflict(
+    target: &Path,
+    _plan: &Plan,
+    tx: &Sender<Msg>,
+    cancel: &AtomicBool,
+) -> Result<Option<PathBuf>, OpError> {
+    check_cancel(cancel)?;
+    if fs::symlink_metadata(target).is_err() {
+        return Ok(Some(target.to_path_buf()));
+    }
+    let (ptx, prx) = mpsc::channel();
+    if tx
+        .send(Msg::NeedPolicy {
+            conflicts: vec![target.to_path_buf()],
+            responder: ptx,
+        })
+        .is_err()
+    {
+        return Err(OpError::Cancelled);
+    }
+    let policy = prx.recv().map_err(|_| OpError::Cancelled)?;
+    match policy {
+        Policy::Cancel => Err(OpError::Cancelled),
+        Policy::Skip => Ok(None),
+        Policy::KeepBoth => Ok(Some(unique_path(target))),
+        Policy::Replace => Ok(Some(target.to_path_buf())),
+    }
+}
+
+fn unique_path(path: &Path) -> PathBuf {
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let stem = path
+        .file_stem()
+        .map(|s| s.to_os_string())
+        .unwrap_or_else(|| OsString::from("item"));
+    let ext = path.extension().map(|s| s.to_os_string());
+    for n in 1..=9999u32 {
+        let mut candidate = stem.clone();
+        candidate.push(format!(" ({n})"));
+        if let Some(ext) = &ext {
+            candidate.push(".");
+            candidate.push(ext);
+        }
+        let p = parent.join(candidate);
+        if fs::symlink_metadata(&p).is_err() {
+            return p;
+        }
+    }
+    parent.join(format!("{}.replacement", path.display()))
+}
+
+fn temp_path(target: &Path) -> PathBuf {
+    let parent = target.parent().unwrap_or_else(|| Path::new("."));
+    let name = target
+        .file_name()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| "item".into());
+    let pid = std::process::id();
+    for n in 0..10000u32 {
+        let p = parent.join(format!(".{name}.millscale-{pid}-{n}.tmp"));
+        if fs::symlink_metadata(&p).is_err() {
+            return p;
+        }
+    }
+    parent.join(format!(".{name}.millscale-{pid}.tmp"))
+}
+
+fn same_device(a: &Path, b: &Path) -> bool {
+    match (
+        fs::symlink_metadata(a),
+        b.parent().and_then(|p| fs::metadata(p).ok()),
+    ) {
+        (Ok(a), Some(b)) => a.dev() == b.dev(),
+        _ => false,
+    }
+}
+
+fn revalidate_source(path: &Path) -> Result<(), OpError> {
+    fs::symlink_metadata(path).map_err(|e| {
+        OpError::Failed(format!(
+            "source is no longer available: {}: {e}",
+            path.display()
+        ))
+    })?;
+    Ok(())
+}
+
+fn remove_path(path: &Path) -> Result<(), OpError> {
+    let md = fs::symlink_metadata(path)?;
+    if md.file_type().is_dir() {
+        fs::remove_dir_all(path)?;
+    } else {
+        fs::remove_file(path)?;
+    }
+    Ok(())
+}
+
+fn delete(
+    plan: &Plan,
+    tx: &Sender<Msg>,
+    cancel: &AtomicBool,
+    _undo: &mut Vec<Undo>,
+) -> Result<Summary, OpError> {
+    let total = plan.sources.len().max(1) as u32;
+    let mut summary = Summary {
+        completed: 0,
+        skipped: 0,
+        bytes: 0,
+    };
+    for (i, source) in plan.sources.iter().enumerate() {
+        check_cancel(cancel)?;
+        let _ = tx.send(Msg::Progress {
+            done: i as u32,
+            total,
+            current: source.display().to_string(),
+        });
+        remove_path(source)?;
+        summary.completed += 1;
+    }
+    Ok(summary)
+}
+
+const ARCHIVE_MAX_ENTRIES: u64 = 100_000;
+const ARCHIVE_MAX_TOTAL: u64 = 64 << 30;
+const ARCHIVE_MAX_ENTRY: u64 = 8 << 30;
+
+fn compress(
+    plan: &Plan,
+    tx: &Sender<Msg>,
+    cancel: &AtomicBool,
+    undo: &mut Vec<Undo>,
+    zip: bool,
+) -> Result<Summary, OpError> {
+    let dir = plan
+        .dest_dir
+        .as_ref()
+        .ok_or_else(|| OpError::Failed("no archive destination".into()))?;
+    let name = plan
+        .new_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| OpError::Failed("Archive name is empty".into()))?;
+    if name.contains('/') || name == "." || name == ".." {
+        return Err(OpError::Failed("Enter a single archive filename".into()));
+    }
+    let target = dir.join(name);
+    let Some(target) = resolve_conflict(&target, plan, tx, cancel)? else {
+        return Ok(Summary {
+            completed: 0,
+            skipped: 1,
+            bytes: 0,
+        });
+    };
+    let temp = temp_path(&target);
+    let mut bytes = 0u64;
+    let zst = plan.kind == Kind::CompressTarZst;
+    if zip {
+        let file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temp)?;
+        let mut z = ZipWriter::new(std::io::BufWriter::new(file));
+        for source in &plan.sources {
+            check_cancel(cancel)?;
+            let Some(base) = source.file_name() else {
+                continue;
+            };
+            bytes += add_zip_tree(&mut z, source, Path::new(base), cancel, tx)?;
+        }
+        let mut out = z.finish().map_err(|e| OpError::Failed(e.to_string()))?;
+        out.flush()?;
+        out.get_ref().sync_all()?;
+    } else {
+        // Build the TAR stream in a temporary file first, then compress it. This
+        // keeps both the TAR builder and the zstd encoder streaming and avoids
+        // holding the archive in memory.
+        let raw = temp.with_extension("tar");
+        {
+            let file = OpenOptions::new().write(true).create_new(true).open(&raw)?;
+            let mut tar = tar::Builder::new(std::io::BufWriter::new(file));
+            for source in &plan.sources {
+                check_cancel(cancel)?;
+                if let Some(base) = source.file_name() {
+                    bytes += add_tar_tree(&mut tar, source, Path::new(base), cancel, tx)?;
+                }
+            }
+            let mut out = tar.into_inner()?;
+            out.flush()?;
+            out.get_ref().sync_all()?;
+        }
+        let input = File::open(&raw)?;
+        let output = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temp)?;
+        if zst {
+            ruzstd::encoding::compress(
+                std::io::BufReader::new(input),
+                std::io::BufWriter::new(output),
+                ruzstd::encoding::CompressionLevel::Fastest,
+            );
+        } else {
+            let enc = GzEncoder::new(std::io::BufWriter::new(output), Compression::default());
+            let mut enc = enc;
+            std::io::copy(&mut std::io::BufReader::new(input), &mut enc)?;
+            let mut out = enc.finish()?;
+            out.flush()?;
+            out.get_ref().sync_all()?;
+        }
+        let _ = fs::remove_file(&raw);
+    }
+    commit_temp(&temp, &target)?;
+    undo.push(Undo::Remove {
+        path: target,
+        is_dir: false,
+    });
+    Ok(Summary {
+        completed: plan.sources.len(),
+        skipped: 0,
+        bytes,
+    })
+}
+
+fn add_zip_tree<W: Write + std::io::Seek>(
+    z: &mut ZipWriter<W>,
+    source: &Path,
+    name: &Path,
+    cancel: &AtomicBool,
+    tx: &Sender<Msg>,
+) -> Result<u64, OpError> {
+    check_cancel(cancel)?;
+    let md = fs::symlink_metadata(source)?;
+    if md.file_type().is_symlink() {
+        tx.send(Msg::Progress {
+            done: 0,
+            total: 0,
+            current: format!("skipping symlink {}", source.display()),
+        })
+        .ok();
+        return Ok(0);
+    }
+    let name_s = name.to_string_lossy().replace('\\', "/");
+    let opts = SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated)
+        .unix_permissions(md.permissions().mode());
+    if md.is_dir() {
+        z.add_directory(format!("{name_s}/"), opts)
+            .map_err(|e| OpError::Failed(e.to_string()))?;
+        let mut bytes = 0u64;
+        for entry in fs::read_dir(source)? {
+            let entry = entry?;
+            bytes += add_zip_tree(z, &entry.path(), &name.join(entry.file_name()), cancel, tx)?;
+        }
+        Ok(bytes)
+    } else if md.is_file() {
+        z.start_file(name_s, opts)
+            .map_err(|e| OpError::Failed(e.to_string()))?;
+        let mut f = File::open(source)?;
+        let n = std::io::copy(&mut f, z).map_err(|e| OpError::Failed(e.to_string()))?;
+        let _ = tx.send(Msg::Progress {
+            done: 0,
+            total: 0,
+            current: source.display().to_string(),
+        });
+        Ok(n)
+    } else {
+        Ok(0)
+    }
+}
+
+fn add_tar_tree<W: Write>(
+    tar: &mut tar::Builder<W>,
+    source: &Path,
+    name: &Path,
+    cancel: &AtomicBool,
+    tx: &Sender<Msg>,
+) -> Result<u64, OpError> {
+    check_cancel(cancel)?;
+    let md = fs::symlink_metadata(source)?;
+    if md.file_type().is_symlink() {
+        tx.send(Msg::Progress {
+            done: 0,
+            total: 0,
+            current: format!("skipping symlink {}", source.display()),
+        })
+        .ok();
+        return Ok(0);
+    }
+    if md.is_dir() {
+        let mut h = tar::Header::new_gnu();
+        h.set_metadata(&md);
+        h.set_entry_type(tar::EntryType::Directory);
+        h.set_path(name)
+            .map_err(|e| OpError::Failed(e.to_string()))?;
+        h.set_size(0);
+        h.set_cksum();
+        tar.append_data(&mut h, name, std::io::empty())
+            .map_err(|e| OpError::Failed(e.to_string()))?;
+        let mut bytes = 0u64;
+        for entry in fs::read_dir(source)? {
+            let entry = entry?;
+            bytes += add_tar_tree(
+                tar,
+                &entry.path(),
+                &name.join(entry.file_name()),
+                cancel,
+                tx,
+            )?;
+        }
+        Ok(bytes)
+    } else if md.is_file() {
+        let mut h = tar::Header::new_gnu();
+        h.set_metadata(&md);
+        h.set_path(name)
+            .map_err(|e| OpError::Failed(e.to_string()))?;
+        h.set_cksum();
+        let mut f = File::open(source)?;
+        let n = h.size().map_err(|e| OpError::Failed(e.to_string()))?;
+        tar.append_data(&mut h, name, &mut f)
+            .map_err(|e| OpError::Failed(e.to_string()))?;
+        let _ = tx.send(Msg::Progress {
+            done: 0,
+            total: 0,
+            current: source.display().to_string(),
+        });
+        Ok(n)
+    } else {
+        Ok(0)
+    }
+}
+
+fn safe_archive_path(path: &Path) -> Option<PathBuf> {
+    let mut out = PathBuf::new();
+    for c in path.components() {
+        match c {
+            std::path::Component::Normal(s) => out.push(s),
+            std::path::Component::CurDir => {}
+            _ => return None,
+        }
+    }
+    if out.as_os_str().is_empty() {
+        None
+    } else {
+        Some(out)
+    }
+}
+
+fn extract(
+    plan: &Plan,
+    tx: &Sender<Msg>,
+    cancel: &AtomicBool,
+    undo: &mut Vec<Undo>,
+) -> Result<Summary, OpError> {
+    let archive = plan
+        .sources
+        .first()
+        .ok_or_else(|| OpError::Failed("no archive selected".into()))?;
+    let dir = plan
+        .dest_dir
+        .as_ref()
+        .ok_or_else(|| OpError::Failed("no extraction destination".into()))?;
+    let name = plan
+        .new_name
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .unwrap_or("extracted");
+    let target = dir.join(name);
+    let Some(target) = resolve_conflict(&target, plan, tx, cancel)? else {
+        return Ok(Summary {
+            completed: 0,
+            skipped: 1,
+            bytes: 0,
+        });
+    };
+    let temp = temp_path(&target);
+    fs::create_dir(&temp)?;
+    let result = (|| -> Result<u64, OpError> {
+        let ext = archive
+            .file_name()
+            .map(|s| s.to_string_lossy().to_ascii_lowercase())
+            .unwrap_or_default();
+        if ext.ends_with(".zip") {
+            extract_zip(archive, &temp, cancel, tx)
+        } else if ext.ends_with(".tar.gz") || ext.ends_with(".tgz") {
+            let f = File::open(archive)?;
+            let gz = GzDecoder::new(f);
+            extract_tar(gz, &temp, cancel, tx)
+        } else if ext.ends_with(".tar.zst") || ext.ends_with(".tzst") {
+            let f = File::open(archive)?;
+            let dec = ruzstd::decoding::StreamingDecoder::new(f)
+                .map_err(|e| OpError::Failed(format!("tar.zst: {e}")))?;
+            extract_tar(dec, &temp, cancel, tx)
+        } else if ext.ends_with(".tar") {
+            let f = File::open(archive)?;
+            extract_tar(f, &temp, cancel, tx)
+        } else {
+            Err(OpError::Failed(format!(
+                "unsupported archive type: {}",
+                archive.display()
+            )))
+        }
+    })();
+    let bytes = match result {
+        Ok(n) => n,
+        Err(e) => {
+            let _ = fs::remove_dir_all(&temp);
+            return Err(e);
+        }
+    };
+    commit_temp(&temp, &target)?;
+    undo.push(Undo::Remove {
+        path: target,
+        is_dir: true,
+    });
+    Ok(Summary {
+        completed: 1,
+        skipped: 0,
+        bytes,
+    })
+}
+
+fn extract_zip(
+    archive: &Path,
+    dest: &Path,
+    cancel: &AtomicBool,
+    tx: &Sender<Msg>,
+) -> Result<u64, OpError> {
+    let file = File::open(archive)?;
+    let mut z = ZipArchive::new(file).map_err(|e| OpError::Failed(e.to_string()))?;
+    let entries = z.len();
+    let mut total = 0u64;
+    for i in 0..entries {
+        check_cancel(cancel)?;
+        let mut entry = z.by_index(i).map_err(|e| OpError::Failed(e.to_string()))?;
+        let Some(rel) = entry.enclosed_name() else {
+            return Err(OpError::Failed("archive entry escapes destination".into()));
+        };
+        let Some(rel) = safe_archive_path(&rel) else {
+            return Err(OpError::Failed("archive entry escapes destination".into()));
+        };
+        let out = dest.join(&rel);
+        if entry.is_dir() {
+            fs::create_dir_all(&out)?;
+            continue;
+        }
+        if entry.size() > ARCHIVE_MAX_ENTRY || total + entry.size() > ARCHIVE_MAX_TOTAL {
+            return Err(OpError::Failed("archive exceeds extraction limits".into()));
+        }
+        if let Some(parent) = out.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let mut f = OpenOptions::new().write(true).create_new(true).open(&out)?;
+        let n = std::io::copy(&mut entry, &mut f)?;
+        total += n;
+        if n > ARCHIVE_MAX_ENTRY {
+            return Err(OpError::Failed("archive entry exceeds size limit".into()));
+        }
+        let _ = tx.send(Msg::Progress {
+            done: i as u32,
+            total: entries as u32,
+            current: rel.display().to_string(),
+        });
+        if total > ARCHIVE_MAX_TOTAL {
+            return Err(OpError::Failed("archive exceeds extraction limits".into()));
+        }
+    }
+    Ok(total)
+}
+
+fn extract_tar<R: Read>(
+    reader: R,
+    dest: &Path,
+    cancel: &AtomicBool,
+    tx: &Sender<Msg>,
+) -> Result<u64, OpError> {
+    let mut archive = tar::Archive::new(reader);
+    let mut total = 0u64;
+    let mut count = 0u64;
+    for entry in archive
+        .entries()
+        .map_err(|e| OpError::Failed(e.to_string()))?
+    {
+        check_cancel(cancel)?;
+        count += 1;
+        if count > ARCHIVE_MAX_ENTRIES {
+            return Err(OpError::Failed("archive has too many entries".into()));
+        }
+        let mut entry = entry.map_err(|e| OpError::Failed(e.to_string()))?;
+        let rel = entry.path().map_err(|e| OpError::Failed(e.to_string()))?;
+        let Some(rel) = safe_archive_path(&rel) else {
+            return Err(OpError::Failed("archive entry escapes destination".into()));
+        };
+        let out = dest.join(&rel);
+        let kind = entry.header().entry_type();
+        if kind.is_dir() {
+            fs::create_dir_all(&out)?;
+            continue;
+        }
+        if !kind.is_file() {
+            // Symlinks, hardlinks, devices and FIFOs are refused by default.
+            continue;
+        }
+        let size = entry.header().size().unwrap_or(0);
+        if size > ARCHIVE_MAX_ENTRY || total + size > ARCHIVE_MAX_TOTAL {
+            return Err(OpError::Failed("archive exceeds extraction limits".into()));
+        }
+        if let Some(parent) = out.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let mut f = OpenOptions::new().write(true).create_new(true).open(&out)?;
+        total += std::io::copy(&mut entry, &mut f)?;
+        let _ = tx.send(Msg::Progress {
+            done: count as u32,
+            total: 0,
+            current: rel.display().to_string(),
+        });
+    }
+    Ok(total)
+}
+
+fn trash(
+    plan: &Plan,
+    tx: &Sender<Msg>,
+    cancel: &AtomicBool,
+    undo: &mut Vec<Undo>,
+) -> Result<Summary, OpError> {
+    let total = plan.sources.len().max(1) as u32;
+    let mut summary = Summary {
+        completed: 0,
+        skipped: 0,
+        bytes: 0,
+    };
+    for (i, source) in plan.sources.iter().enumerate() {
+        check_cancel(cancel)?;
+        let root = trash_root_for(source)?;
+        let files = root.join("files");
+        let info = root.join("info");
+        fs::create_dir_all(&files)?;
+        fs::create_dir_all(&info)?;
+        let _ = tx.send(Msg::Progress {
+            done: i as u32,
+            total,
+            current: source.display().to_string(),
+        });
+        let name = unique_trash_name(&files, &info, source.file_name());
+        let dest = files.join(&name);
+        let info_path = info.join(format!("{name}.trashinfo"));
+        let body = format!(
+            "[Trash Info]\nPath={}\nDeletionDate={}\n",
+            percent_encode_path(source),
+            utc_timestamp()
+        );
+        let temp_info = info.join(format!(".{name}.{}.tmp", std::process::id()));
+        fs::write(&temp_info, body)?;
+        fs::rename(source, &dest).map_err(|e| {
+            let _ = fs::remove_file(&temp_info);
+            OpError::Failed(format!(
+                "cannot move {} to Trash: {e}. No permanent deletion was attempted.",
+                source.display()
+            ))
+        })?;
+        if let Err(e) = fs::rename(&temp_info, &info_path) {
+            let _ = fs::rename(&dest, source);
+            let _ = fs::remove_file(&temp_info);
+            return Err(OpError::Failed(format!(
+                "cannot write Trash metadata for {}: {e}; source restored",
+                source.display()
+            )));
+        }
+        undo.push(Undo::Restore {
+            info: info_path,
+            path: dest,
+        });
+        summary.completed += 1;
+    }
+    Ok(summary)
+}
+
+fn trash_root() -> Result<PathBuf, OpError> {
+    let base = std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
+        .ok_or_else(|| OpError::Failed("HOME/XDG_DATA_HOME are unavailable".into()))?;
+    Ok(base.join("Trash"))
+}
+
+fn trash_roots() -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    if let Ok(home) = trash_root() {
+        roots.push(home);
+    }
+    let Ok(mounts) = fs::read_to_string("/proc/self/mounts") else {
+        return roots;
+    };
+    let uid = current_uid().unwrap_or_else(|| "0".into());
+    let mut seen = std::collections::HashSet::new();
+    for line in mounts.lines() {
+        let mut it = line.split_whitespace();
+        let _dev = it.next();
+        let Some(mount) = it.next() else { continue };
+        let Some(fs_type) = it.next() else { continue };
+        // Never probe network mounts while building the Trash view: a timed-out
+        // hard mount must not hold the list worker.
+        if matches!(
+            fs_type,
+            "cifs" | "smb3" | "smb" | "nfs" | "nfs4" | "fuse.sshfs" | "fuse.rclone"
+        ) {
+            continue;
+        }
+        let top = PathBuf::from(unescape_mount(mount));
+        if !seen.insert(top.clone()) {
+            continue;
+        }
+        for candidate in [
+            top.join(format!(".Trash-{uid}")),
+            top.join(".Trash").join(&uid),
+        ] {
+            if candidate.join("files").is_dir() && candidate.join("info").is_dir() {
+                roots.push(candidate);
+                break;
+            }
+        }
+    }
+    roots
+}
+
+fn current_uid() -> Option<String> {
+    let status = fs::read_to_string("/proc/self/status").ok()?;
+    let line = status.lines().find(|l| l.starts_with("Uid:"))?;
+    line.split_whitespace().nth(1).map(|s| s.to_string())
+}
+
+fn trash_root_for(source: &Path) -> Result<PathBuf, OpError> {
+    let home_root = trash_root()?;
+    let _ = fs::create_dir_all(home_root.join("files"));
+    let source_dev = fs::symlink_metadata(source)
+        .map(|m| m.dev())
+        .map_err(|e| OpError::Failed(e.to_string()))?;
+    let home_dev = fs::metadata(home_root.join("files"))
+        .or_else(|_| fs::metadata(home_root.parent().unwrap_or(Path::new("/"))))
+        .map(|m| m.dev())
+        .ok();
+    if home_dev == Some(source_dev) {
+        return Ok(home_root);
+    }
+    // Non-home filesystem: use the spec's per-mount trash directory on the
+    // source filesystem. Refuse rather than copying across filesystems.
+    let mounts = fs::read_to_string("/proc/self/mounts")
+        .map_err(|e| OpError::Failed(format!("cannot read mounts: {e}")))?;
+    let source_c = source.to_string_lossy();
+    let mut best: Option<(usize, PathBuf)> = None;
+    for line in mounts.lines() {
+        let mut it = line.split_whitespace();
+        let _dev = it.next();
+        let Some(mount) = it.next() else { continue };
+        let mount = PathBuf::from(unescape_mount(mount));
+        let ms = mount.to_string_lossy();
+        let prefix = if ms == "/" {
+            source_c.starts_with('/')
+        } else {
+            source_c == ms || source_c.starts_with(&format!("{ms}/"))
+        };
+        if prefix && best.as_ref().is_none_or(|(n, _)| ms.len() > *n) {
+            best = Some((ms.len(), mount));
+        }
+    }
+    let top = best
+        .map(|(_, p)| p)
+        .ok_or_else(|| OpError::Failed("no mount point for source".into()))?;
+    let uid = current_uid().unwrap_or_else(|| "0".into());
+    let root = top.join(format!(".Trash-{uid}"));
+    fs::create_dir_all(root.join("files"))?;
+    fs::create_dir_all(root.join("info"))?;
+    Ok(root)
+}
+
+fn unescape_mount(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = String::new();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'\\' && i + 3 < b.len() {
+            let d = |c: u8| (c as char).to_digit(8);
+            if let (Some(a), Some(c), Some(e)) = (d(b[i + 1]), d(b[i + 2]), d(b[i + 3])) {
+                out.push((a * 64 + c * 8 + e) as u8 as char);
+                i += 4;
+                continue;
+            }
+        }
+        out.push(b[i] as char);
+        i += 1;
+    }
+    out
+}
+
+fn unique_trash_name(files: &Path, info: &Path, name: Option<&std::ffi::OsStr>) -> String {
+    let base = name
+        .map(|s| s.to_string_lossy().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "item".into());
+    for n in 1..=9999u32 {
+        let candidate = if n == 1 {
+            base.clone()
+        } else {
+            format!("{base}.{n}")
+        };
+        if fs::symlink_metadata(files.join(&candidate)).is_err()
+            && !info.join(format!("{candidate}.trashinfo")).exists()
+        {
+            return candidate;
+        }
+    }
+    format!("{base}.{}", std::process::id())
+}
+
+fn percent_encode_path(path: &Path) -> String {
+    let mut out = String::new();
+    for &b in path.as_os_str().as_encoded_bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~' | b'/') {
+            out.push(b as char);
+        } else {
+            out.push('%');
+            out.push_str(&format!("{b:02X}"));
+        }
+    }
+    out
+}
+
+fn utc_timestamp() -> String {
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or(Duration::ZERO)
+        .as_secs() as i64;
+    let days = secs.div_euclid(86_400);
+    let sod = secs.rem_euclid(86_400);
+    let (y, m, d) = civil_from_days(days);
+    format!(
+        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}",
+        sod / 3600,
+        (sod % 3600) / 60,
+        sod % 60
+    )
+}
+
+/// Howard Hinnant's civil-from-days algorithm.
+fn civil_from_days(z: i64) -> (i64, u32, u32) {
+    let z = z + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    (if m <= 2 { y + 1 } else { y }, m, d)
+}
+
+/// List home trash entries on a worker. The UI never reads `.trashinfo` or stats
+/// a trashed file.
+pub fn start_trash_list(tx: Sender<Msg>) -> Handle {
+    let cancel = Arc::new(AtomicBool::new(false));
+    std::thread::Builder::new()
+        .name("ms-trash-list".into())
+        .spawn(move || {
+            let result: Result<Vec<TrashEntry>, String> = {
+                let mut out = Vec::new();
+                for root in trash_roots() {
+                    let files = root.join("files");
+                    let info = root.join("info");
+                    let Ok(rd) = fs::read_dir(&files) else {
+                        continue;
+                    };
+                    for entry in rd.flatten() {
+                        if out.len() >= 10_000 {
+                            break;
+                        }
+                        let name = entry.file_name().to_string_lossy().to_string();
+                        let info_path = info.join(format!("{name}.trashinfo"));
+                        let Some(original) = read_trash_original(&info_path) else {
+                            continue;
+                        };
+                        let date = fs::read_to_string(&info_path)
+                            .ok()
+                            .and_then(|t| {
+                                t.lines()
+                                    .find(|l| l.starts_with("DeletionDate="))
+                                    .map(|l| l[13..].to_string())
+                            })
+                            .unwrap_or_default();
+                        let size = fs::symlink_metadata(entry.path())
+                            .map(|m| if m.is_dir() { 0 } else { m.len() })
+                            .unwrap_or(0);
+                        out.push(TrashEntry {
+                            name,
+                            path: entry.path(),
+                            info: info_path,
+                            original,
+                            date,
+                            size,
+                        });
+                    }
+                }
+                out.sort_by(|a, b| b.date.cmp(&a.date).then_with(|| a.name.cmp(&b.name)));
+                Ok(out)
+            };
+            let (entries, error) = match result {
+                Ok(v) => (v, None),
+                Err(e) => (Vec::new(), Some(e)),
+            };
+            let _ = tx.send(Msg::TrashEntries { entries, error });
+        })
+        .expect("spawn trash-list worker");
+    Handle { cancel }
+}
+
+/// Restore selected trash entries to their recorded original paths.
+pub fn start_trash_restore(entries: Vec<TrashEntry>, tx: Sender<Msg>) -> Handle {
+    let cancel = Arc::new(AtomicBool::new(false));
+    let c = cancel.clone();
+    std::thread::Builder::new()
+        .name("ms-trash-restore".into())
+        .spawn(move || {
+            let mut done = 0usize;
+            for (i, entry) in entries.into_iter().enumerate() {
+                if c.load(Ordering::Relaxed) {
+                    let _ = tx.send(Msg::Cancelled { undo: Vec::new() });
+                    return;
+                }
+                let _ = tx.send(Msg::Progress {
+                    done: i as u32,
+                    total: 1,
+                    current: entry.original.display().to_string(),
+                });
+                let parent = entry.original.parent().unwrap_or_else(|| Path::new("/"));
+                let conflict = fs::symlink_metadata(&entry.original).is_ok();
+                let mut target = entry.original.clone();
+                if conflict {
+                    let (ptx, prx) = mpsc::channel();
+                    if tx
+                        .send(Msg::NeedPolicy {
+                            conflicts: vec![entry.original.clone()],
+                            responder: ptx,
+                        })
+                        .is_err()
+                    {
+                        let _ = tx.send(Msg::Cancelled { undo: Vec::new() });
+                        return;
+                    }
+                    match prx.recv() {
+                        Ok(Policy::Cancel) | Err(_) => {
+                            let _ = tx.send(Msg::Cancelled { undo: Vec::new() });
+                            return;
+                        }
+                        Ok(Policy::Skip) => continue,
+                        Ok(Policy::KeepBoth) => target = unique_path(&entry.original),
+                        Ok(Policy::Replace) => {}
+                    }
+                }
+                if let Err(e) = fs::create_dir_all(parent) {
+                    let _ = tx.send(Msg::Failed {
+                        error: e.to_string(),
+                        undo: Vec::new(),
+                    });
+                    return;
+                }
+                if fs::symlink_metadata(&target).is_ok()
+                    && let Err(e) = remove_path(&target)
+                {
+                    let _ = tx.send(Msg::Failed {
+                        error: match e {
+                            OpError::Failed(s) => s,
+                            OpError::Cancelled => "cancelled".into(),
+                        },
+                        undo: Vec::new(),
+                    });
+                    return;
+                }
+                match fs::rename(&entry.path, &target) {
+                    Ok(()) => {
+                        let _ = fs::remove_file(&entry.info);
+                        done += 1;
+                    }
+                    Err(e) => {
+                        // Cross-device fallback is deliberately not used: the
+                        // source is already in the trash and a partial copy must
+                        // not look like a successful restore.
+                        let _ = tx.send(Msg::Failed {
+                            error: format!("cannot restore {}: {e}", entry.original.display()),
+                            undo: Vec::new(),
+                        });
+                        return;
+                    }
+                }
+            }
+            let _ = tx.send(Msg::Done {
+                summary: Summary {
+                    completed: done,
+                    skipped: 0,
+                    bytes: 0,
+                },
+                undo: Vec::new(),
+            });
+        })
+        .expect("spawn trash-restore worker");
+    Handle { cancel }
+}
+
+/// Permanently delete selected trash entries and their metadata.
+pub fn start_trash_delete(entries: Vec<TrashEntry>, tx: Sender<Msg>) -> Handle {
+    let cancel = Arc::new(AtomicBool::new(false));
+    let c = cancel.clone();
+    std::thread::Builder::new()
+        .name("ms-trash-delete".into())
+        .spawn(move || {
+            let mut done = 0usize;
+            for (i, entry) in entries.into_iter().enumerate() {
+                if c.load(Ordering::Relaxed) {
+                    let _ = tx.send(Msg::Cancelled { undo: Vec::new() });
+                    return;
+                }
+                let _ = tx.send(Msg::Progress {
+                    done: i as u32,
+                    total: 1,
+                    current: entry.name.clone(),
+                });
+                if let Err(e) = remove_path(&entry.path) {
+                    let _ = tx.send(Msg::Failed {
+                        error: match e {
+                            OpError::Failed(s) => s,
+                            OpError::Cancelled => "cancelled".into(),
+                        },
+                        undo: Vec::new(),
+                    });
+                    return;
+                }
+                let _ = fs::remove_file(&entry.info);
+                done += 1;
+            }
+            let _ = tx.send(Msg::Done {
+                summary: Summary {
+                    completed: done,
+                    skipped: 0,
+                    bytes: 0,
+                },
+                undo: Vec::new(),
+            });
+        })
+        .expect("spawn trash-delete worker");
+    Handle { cancel }
+}
+
+/// Permanently empty the home trash. Only the application-owned `files` and
+/// `info` children of the home trash root are removed; unrelated files under a
+/// foreign directory are never swept.
+pub fn start_empty_trash(tx: Sender<Msg>) -> Handle {
+    let cancel = Arc::new(AtomicBool::new(false));
+    let c = cancel.clone();
+    std::thread::Builder::new()
+        .name("ms-trash-empty".into())
+        .spawn(move || {
+            let result = (|| -> Result<usize, String> {
+                let mut n = 0usize;
+                for root in trash_roots() {
+                    for child in ["files", "info"] {
+                        let dir = root.join(child);
+                        let Ok(rd) = fs::read_dir(&dir) else {
+                            continue;
+                        };
+                        for entry in rd.flatten() {
+                            if c.load(Ordering::Relaxed) {
+                                return Err("cancelled".into());
+                            }
+                            let p = entry.path();
+                            remove_path(&p).map_err(|e| match e {
+                                OpError::Failed(s) => s,
+                                OpError::Cancelled => "cancelled".into(),
+                            })?;
+                            n += 1;
+                        }
+                    }
+                }
+                Ok(n)
+            })();
+            match result {
+                Ok(n) => {
+                    let _ = tx.send(Msg::Done {
+                        summary: Summary {
+                            completed: n,
+                            skipped: 0,
+                            bytes: 0,
+                        },
+                        undo: Vec::new(),
+                    });
+                }
+                Err(e) if e == "cancelled" => {
+                    let _ = tx.send(Msg::Cancelled { undo: Vec::new() });
+                }
+                Err(e) => {
+                    let _ = tx.send(Msg::Failed {
+                        error: e,
+                        undo: Vec::new(),
+                    });
+                }
+            }
+        })
+        .expect("spawn trash-empty worker");
+    Handle { cancel }
+}
+
+/// Start an undo worker. Actions are executed in reverse order.
+pub fn start_undo(actions: Vec<Undo>, tx: Sender<Msg>) -> Handle {
+    let cancel = Arc::new(AtomicBool::new(false));
+    let c = cancel.clone();
+    std::thread::Builder::new()
+        .name("ms-file-undo".into())
+        .spawn(move || {
+            let mut done = 0usize;
+            let bytes = 0u64;
+            for (i, action) in actions.into_iter().rev().enumerate() {
+                if c.load(Ordering::Relaxed) {
+                    let _ = tx.send(Msg::Cancelled { undo: Vec::new() });
+                    return;
+                }
+                let _ = tx.send(Msg::Progress {
+                    done: i as u32,
+                    total: 1,
+                    current: "Undoing…".into(),
+                });
+                if let Err(e) = undo_one(&action) {
+                    let _ = tx.send(Msg::Failed {
+                        error: e,
+                        undo: Vec::new(),
+                    });
+                    return;
+                }
+                done += 1;
+                let _ = action;
+            }
+            let _ = bytes;
+            let _ = tx.send(Msg::Done {
+                summary: Summary {
+                    completed: done,
+                    skipped: 0,
+                    bytes,
+                },
+                undo: Vec::new(),
+            });
+        })
+        .expect("spawn undo worker");
+    Handle { cancel }
+}
+
+fn undo_one(action: &Undo) -> Result<(), String> {
+    match action {
+        Undo::Rename { from, to } => {
+            if fs::symlink_metadata(from).is_err() {
+                return Err(format!("{} is no longer present", from.display()));
+            }
+            if fs::symlink_metadata(to).is_ok() {
+                return Err(format!("{} already exists", to.display()));
+            }
+            fs::rename(from, to).map_err(|e| e.to_string())
+        }
+        Undo::MoveBack { from, to } => {
+            if fs::symlink_metadata(from).is_err() {
+                return Err(format!("{} is no longer present", from.display()));
+            }
+            if fs::symlink_metadata(to).is_ok() {
+                return Err(format!("{} already exists", to.display()));
+            }
+            if let Some(parent) = to.parent() {
+                fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            }
+            match fs::rename(from, to) {
+                Ok(()) => Ok(()),
+                Err(_) => {
+                    // Cross-device undo: copy then remove only after success.
+                    copy_path_fallback(from, to)?;
+                    remove_path(Path::new(from)).map_err(|e| match e {
+                        OpError::Failed(s) => s,
+                        OpError::Cancelled => "cancelled".into(),
+                    })
+                }
+            }
+        }
+        Undo::Remove { path, is_dir } => {
+            if fs::symlink_metadata(path).is_err() {
+                return Ok(());
+            }
+            if *is_dir {
+                // Only remove an empty directory; never delete user additions.
+                fs::remove_dir(path).map_err(|e| e.to_string())
+            } else {
+                fs::remove_file(path).map_err(|e| e.to_string())
+            }
+        }
+        Undo::Restore { info, path } => {
+            let original = read_trash_original(info)
+                .ok_or_else(|| format!("cannot read {}", info.display()))?;
+            if fs::symlink_metadata(&original).is_ok() {
+                return Err(format!("{} already exists", original.display()));
+            }
+            if let Some(parent) = original.parent() {
+                fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            }
+            fs::rename(path, &original).map_err(|e| e.to_string())?;
+            let _ = fs::remove_file(info);
+            Ok(())
+        }
+    }
+}
+
+fn copy_path_fallback(from: &Path, to: &Path) -> Result<(), String> {
+    let meta = fs::symlink_metadata(from).map_err(|e| e.to_string())?;
+    if meta.is_dir() {
+        fs::create_dir_all(to).map_err(|e| e.to_string())?;
+        for entry in fs::read_dir(from).map_err(|e| e.to_string())? {
+            let entry = entry.map_err(|e| e.to_string())?;
+            copy_path_fallback(&entry.path(), &to.join(entry.file_name()))?;
+        }
+        Ok(())
+    } else if meta.file_type().is_symlink() {
+        let link = fs::read_link(from).map_err(|e| e.to_string())?;
+        symlink(link, to).map_err(|e| e.to_string())
+    } else {
+        fs::copy(from, to).map(|_| ()).map_err(|e| e.to_string())
+    }
+}
+
+fn read_trash_original(info: &Path) -> Option<PathBuf> {
+    let text = fs::read_to_string(info).ok()?;
+    let line = text
+        .lines()
+        .find(|l| l.starts_with("Path="))
+        .map(|l| &l[5..])?;
+    percent_decode_path(line)
+}
+
+fn percent_decode_path(s: &str) -> Option<PathBuf> {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' {
+            if i + 2 >= b.len() {
+                return None;
+            }
+            let h = (b[i + 1] as char).to_digit(16)?;
+            let l = (b[i + 2] as char).to_digit(16)?;
+            out.push((h * 16 + l) as u8);
+            i += 3;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    Some(PathBuf::from(std::ffi::OsString::from_vec(out)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp(name: &str) -> PathBuf {
+        let p = std::env::temp_dir().join(format!("ms-ops-{}-{name}", std::process::id()));
+        let _ = fs::remove_dir_all(&p);
+        fs::create_dir_all(&p).unwrap();
+        p
+    }
+
+    fn run_plan(plan: Plan, policy: Policy) -> (Summary, Vec<Undo>) {
+        let (tx, rx) = mpsc::channel();
+        let _h = start(plan, tx);
+        loop {
+            match rx.recv_timeout(Duration::from_secs(5)).unwrap() {
+                Msg::NeedPolicy { responder, .. } => responder.send(policy).unwrap(),
+                Msg::Done { summary, undo } => return (summary, undo),
+                Msg::Failed { error, .. } => panic!("{error}"),
+                Msg::Cancelled { .. } => panic!("cancelled"),
+                Msg::Progress { .. } => {}
+                Msg::TrashEntries { .. } => panic!("unexpected trash listing"),
+            }
+        }
+    }
+
+    #[test]
+    fn copy_and_move_preserve_symlinks_and_content() {
+        let root = temp("copy");
+        let src = root.join("src");
+        fs::create_dir(&src).unwrap();
+        fs::write(src.join("a.txt"), b"hello").unwrap();
+        symlink("a.txt", src.join("link")).unwrap();
+        let dest = root.join("dest");
+        fs::create_dir(&dest).unwrap();
+        let (s, _) = run_plan(Plan::copy(vec![src.clone()], dest.clone()), Policy::Replace);
+        assert_eq!(s.completed, 1);
+        assert_eq!(fs::read(dest.join("src/a.txt")).unwrap(), b"hello");
+        assert!(
+            fs::symlink_metadata(dest.join("src/link"))
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        let moved = root.join("moved");
+        fs::create_dir(&moved).unwrap();
+        let (s, _) = run_plan(
+            Plan::move_to(vec![dest.join("src")], moved.clone()),
+            Policy::Replace,
+        );
+        assert_eq!(s.completed, 1);
+        assert!(!dest.join("src").exists());
+        assert!(moved.join("src/a.txt").exists());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn conflict_policies_skip_keep_both_and_replace() {
+        let root = temp("conflict");
+        let src = root.join("src.txt");
+        fs::write(&src, b"new").unwrap();
+        let dest = root.join("dest");
+        fs::create_dir(&dest).unwrap();
+        fs::write(dest.join("src.txt"), b"old").unwrap();
+        let (s, _) = run_plan(Plan::copy(vec![src.clone()], dest.clone()), Policy::Skip);
+        assert_eq!(s.skipped, 1);
+        assert_eq!(fs::read(dest.join("src.txt")).unwrap(), b"old");
+        let (s, _) = run_plan(
+            Plan::copy(vec![src.clone()], dest.clone()),
+            Policy::KeepBoth,
+        );
+        assert_eq!(s.completed, 1);
+        assert_eq!(fs::read(dest.join("src (1).txt")).unwrap(), b"new");
+        let (s, _) = run_plan(Plan::copy(vec![src.clone()], dest.clone()), Policy::Replace);
+        assert_eq!(s.completed, 1);
+        assert_eq!(fs::read(dest.join("src.txt")).unwrap(), b"new");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn delete_symlink_does_not_touch_target() {
+        let root = temp("link-delete");
+        let target = root.join("target");
+        fs::write(&target, b"keep").unwrap();
+        let link = root.join("link");
+        symlink(&target, &link).unwrap();
+        let (s, _) = run_plan(Plan::delete(vec![link.clone()]), Policy::Replace);
+        assert_eq!(s.completed, 1);
+        assert!(!link.exists());
+        assert_eq!(fs::read(&target).unwrap(), b"keep");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn failed_copy_does_not_remove_the_move_source() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = temp("readonly");
+        let src = root.join("src.txt");
+        fs::write(&src, b"keep").unwrap();
+        let dest = root.join("dest");
+        fs::create_dir(&dest).unwrap();
+        fs::set_permissions(&dest, fs::Permissions::from_mode(0o555)).unwrap();
+        let (tx, rx) = mpsc::channel();
+        let _h = start(Plan::move_to(vec![src.clone()], dest.clone()), tx);
+        let mut failed = false;
+        while let Ok(msg) = rx.recv_timeout(Duration::from_secs(5)) {
+            match msg {
+                Msg::NeedPolicy { responder, .. } => responder.send(Policy::Replace).unwrap(),
+                Msg::Failed { .. } => {
+                    failed = true;
+                    break;
+                }
+                Msg::Done { .. } => break,
+                _ => {}
+            }
+        }
+        assert!(failed);
+        assert_eq!(fs::read(&src).unwrap(), b"keep");
+        let _ = fs::set_permissions(&dest, fs::Permissions::from_mode(0o755));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn zip_and_tar_gz_round_trip_and_extract_safely() {
+        let root = temp("archives");
+        let src = root.join("src");
+        fs::create_dir_all(src.join("sub")).unwrap();
+        fs::write(src.join("a.txt"), b"hello").unwrap();
+        fs::write(src.join("sub/b.txt"), b"world").unwrap();
+        let zip_path = root.join("bundle.zip");
+        let (s, _) = run_plan(
+            Plan::compress_zip(vec![src.clone()], root.clone(), "bundle.zip".into()),
+            Policy::Replace,
+        );
+        assert_eq!(s.completed, 1);
+        assert!(zip_path.exists());
+        let zip_out = root.join("zip-out");
+        let (s, _) = run_plan(
+            Plan::extract(zip_path.clone(), root.clone(), "zip-out".into()),
+            Policy::KeepBoth,
+        );
+        assert_eq!(s.completed, 1);
+        assert_eq!(fs::read(zip_out.join("src/a.txt")).unwrap(), b"hello");
+        assert_eq!(fs::read(zip_out.join("src/sub/b.txt")).unwrap(), b"world");
+
+        let tar_path = root.join("bundle.tar.gz");
+        let (s, _) = run_plan(
+            Plan::compress_tar_gz(vec![src.clone()], root.clone(), "bundle.tar.gz".into()),
+            Policy::Replace,
+        );
+        assert_eq!(s.completed, 1);
+        assert!(tar_path.exists());
+        let tar_out = root.join("tar-out");
+        let (s, _) = run_plan(
+            Plan::extract(tar_path, root.clone(), "tar-out".into()),
+            Policy::KeepBoth,
+        );
+        assert_eq!(s.completed, 1);
+        assert_eq!(fs::read(tar_out.join("src/a.txt")).unwrap(), b"hello");
+
+        let zst_path = root.join("bundle.tar.zst");
+        let (s, _) = run_plan(
+            Plan::compress_tar_zst(vec![src.clone()], root.clone(), "bundle.tar.zst".into()),
+            Policy::Replace,
+        );
+        assert_eq!(s.completed, 1);
+        assert!(zst_path.exists());
+        let zst_out = root.join("zst-out");
+        let (s, _) = run_plan(
+            Plan::extract(zst_path, root.clone(), "zst-out".into()),
+            Policy::KeepBoth,
+        );
+        assert_eq!(s.completed, 1);
+        assert_eq!(fs::read(zst_out.join("src/a.txt")).unwrap(), b"hello");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn zip_extraction_refuses_path_traversal() {
+        let root = temp("zip-traversal");
+        let archive_path = root.join("bad.zip");
+        {
+            let file = File::create(&archive_path).unwrap();
+            let mut z = ZipWriter::new(file);
+            let opts =
+                SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+            z.start_file("../escape.txt", opts).unwrap();
+            z.write_all(b"escape").unwrap();
+            z.finish().unwrap();
+        }
+        let (tx, rx) = mpsc::channel();
+        let _h = start(Plan::extract(archive_path, root.clone(), "out".into()), tx);
+        let mut failed = false;
+        while let Ok(msg) = rx.recv_timeout(Duration::from_secs(5)) {
+            match msg {
+                Msg::NeedPolicy { responder, .. } => responder.send(Policy::Replace).unwrap(),
+                Msg::Failed { .. } => {
+                    failed = true;
+                    break;
+                }
+                Msg::Done { .. } => break,
+                _ => {}
+            }
+        }
+        assert!(failed, "traversal archive must be refused");
+        assert!(!root.join("escape.txt").exists());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn moving_into_an_existing_directory_merges_and_keeps_source_on_skip() {
+        let root = temp("merge-move");
+        let src = root.join("src");
+        let dest = root.join("dest");
+        fs::create_dir_all(src.join("sub")).unwrap();
+        fs::create_dir_all(dest.join("src")).unwrap();
+        fs::write(src.join("sub/new.txt"), b"new").unwrap();
+        fs::write(dest.join("src/existing.txt"), b"old").unwrap();
+        let (s, _) = run_plan(
+            Plan::move_to(vec![src.clone()], dest.clone()),
+            Policy::KeepBoth,
+        );
+        assert_eq!(s.completed, 1);
+        assert!(dest.join("src/sub/new.txt").exists());
+        assert!(!src.exists());
+
+        // Skip leaves the conflicting child in the source and reports failure
+        // rather than deleting data or claiming success.
+        let src2 = root.join("src2");
+        fs::create_dir_all(src2.join("sub")).unwrap();
+        fs::write(src2.join("sub/new.txt"), b"new").unwrap();
+        let dest2 = root.join("dest2");
+        fs::create_dir_all(dest2.join("src2/sub")).unwrap();
+        fs::write(dest2.join("src2/sub/new.txt"), b"old").unwrap();
+        let (tx, rx) = mpsc::channel();
+        let _h = start(Plan::move_to(vec![src2.clone()], dest2.clone()), tx);
+        let mut result = None;
+        while let Ok(msg) = rx.recv_timeout(Duration::from_secs(5)) {
+            match msg {
+                Msg::NeedPolicy { responder, .. } => {
+                    responder.send(Policy::Skip).unwrap();
+                }
+                Msg::Failed { .. } => {
+                    result = Some(false);
+                    break;
+                }
+                Msg::Done { .. } => {
+                    result = Some(true);
+                    break;
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(result, Some(false));
+        assert!(src2.join("sub/new.txt").exists());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn rename_and_new_folder_are_committed() {
+        let root = temp("rename");
+        let src = root.join("old.txt");
+        fs::write(&src, b"x").unwrap();
+        let (s, _) = run_plan(
+            Plan::rename(src.clone(), "new.txt".into()).unwrap(),
+            Policy::Replace,
+        );
+        assert_eq!(s.completed, 1);
+        assert!(root.join("new.txt").exists());
+        let (s, _) = run_plan(
+            Plan::new_folder(root.clone(), "dir".into()),
+            Policy::Replace,
+        );
+        assert_eq!(s.completed, 1);
+        assert!(root.join("dir").is_dir());
+        let _ = fs::remove_dir_all(&root);
+    }
+}

@@ -1,7 +1,9 @@
 # Millscale design system
 
-Status: refined through Session 03 for the read-only alpha: Session 02 established
-the visual system and Session 03 added the keyboard, profile and command surfaces.
+Status: refined through Session 07 for the file-manager alpha: Session 02
+established the visual system, Session 03 added the keyboard/profile/command
+surfaces, Session 04 added bookmarks/sorting/thumbnails/window controls and
+Session 07 added file-operation, conflict, progress and Trash surfaces.
 Derived from the approved design references. When this document and a mockup
 disagree, the reconciliation notes at the end explain which one the implementation
 follows.

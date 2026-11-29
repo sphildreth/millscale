@@ -1,6 +1,6 @@
 # ADR 0012 — Network storage through OS mounts first, bounded discovery later
 
-- Status: proposed (M3 for mounted locations; M4 for discovery)
+- Status: partially accepted (Session 07 mounted locations); discovery and connection UI remain
 - Date: 2026-11-28
 - Related: R24, MS-208, MS-209, MS-032, MS-040, ADR 0001, ADR 0004
 - Supersedes: none

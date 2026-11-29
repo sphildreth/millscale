@@ -1,0 +1,97 @@
+# File operations
+
+Millscale performs file changes on background workers. The UI never blocks on a
+rename, copy, move, Trash move, archive operation or recursive delete.
+
+## Commands
+
+| Shortcut | Command | Notes |
+|---|---|---|
+| `F2` | Rename | Prompts for a new name, then confirms |
+| `F5` | Copy to destination pane | Destination is the `TARGET →` pane |
+| `F6` | Move to destination pane | Source is removed only after the destination is committed |
+| `F7` / `Ctrl+Shift+N` | New folder | Creates in the active directory |
+| `F8` / `Delete` | Move to Trash | Recoverable where the filesystem supports it |
+| `Shift+Delete` | Delete permanently | Explicit irreversible action |
+| `Ctrl+C` / `Ctrl+X` / `Ctrl+V` | Copy / cut / paste | Internal files or a foreign `text/uri-list`; paste targets the active pane |
+| `Ctrl+Z` | Undo | Reverses the last eligible rename/move/Trash/copy operation |
+
+Drag a row onto another pane to copy it; hold `Shift` while dropping to move it.
+Dragging a directory onto the Bookmarks section still adds a bookmark.
+
+The context menu and command palette expose the same commands.
+
+## Confirmations and conflicts
+
+Every destructive plan is summarized before it starts: action, item count, total
+size when known, and the destination. Cancel is always available. Copy/move never
+silently overwrites.
+
+When a destination already exists, Millscale asks for a decision:
+
+- **Replace** — remove the existing destination and commit the new item.
+- **Skip** — leave the destination and skip that item.
+- **Keep both** — create a unique name such as `photo (1).jpg`.
+- **Cancel** — stop further work.
+
+The worker asks as conflicts are encountered. Earlier completed items remain
+completed; the final status reports completed, skipped and failed work. A
+cancelled move does not delete a source that has not been committed.
+
+## Safety rules
+
+- Copy and cross-filesystem move write to a unique temporary sibling and rename
+  into place; a partial file is never published under the final name.
+- Same-filesystem move uses `rename`; a source is removed only after a
+  cross-filesystem copy has been committed.
+- Symlinks are copied/deleted/moved as links. Recursive delete does not follow a
+  symlink target.
+- Non-UTF-8 names are passed through as raw path bytes.
+- Permissions and modification time are preserved for copied files and
+  directories. Ownership, ACLs, xattrs and hardlink identity are not preserved in
+  this build.
+- A copy into the source tree itself is refused.
+- Trash uses the freedesktop layout. Home-filesystem items use
+  `$XDG_DATA_HOME/Trash`; other local mounts use `.Trash-$uid` on the mount. If a
+  filesystem cannot provide a same-filesystem Trash, Millscale explains the
+  limitation and requires an explicit permanent-delete confirmation. It never
+  silently falls back to permanent deletion.
+- Trash records include the original path and deletion timestamp. Millscale
+  refuses to treat a foreign directory as its Trash.
+
+## Undo
+
+Undo reverses the most recent eligible operation:
+
+- rename → rename back
+- move → move back
+- Trash → restore from Trash
+- new folder → remove if still empty
+- copy/archive extraction → remove the copied item if still present
+
+Permanent deletion and merged-directory moves are not claimed as reversible.
+Redo is not implemented.
+
+## Archives
+
+| Command | Behaviour |
+|---|---|
+| Compress to ZIP… | Selected files/directories → `.zip` |
+| Compress to tar.gz… | Selected files/directories → `.tar.gz` |
+| Compress to tar.zst… | Selected files/directories → `.tar.zst` |
+| Extract archive… | Selected ZIP/TAR/tar.gz/tar.zst → new folder |
+
+Extraction refuses absolute paths, `..`, NUL and escaping entries; symlinks,
+hardlinks, devices and FIFOs are skipped/refused. Entry count, per-entry size and
+total output bytes are bounded. Extraction occurs in a temporary directory and is
+renamed into place; cancellation or failure removes the temporary tree. Archive
+creation skips symlinks in this build and reports completion; browsing archive
+contents without extraction is not yet implemented.
+
+## Network storage
+
+The Network sidebar lists already-mounted SMB/CIFS, NFS, SSHFS, rclone and GVFS
+locations. Millscale does not mount shares itself, store credentials, or perform
+background network discovery. Use the desktop/OS mount UI; manual paths remain
+available through `Ctrl+L`. Slow or disconnected mounts run on workers; other
+panes remain usable.

@@ -16,7 +16,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT license"></a>
   <a href="Cargo.toml"><img src="https://img.shields.io/badge/rust-2024%20edition-orange.svg" alt="Rust 2024 edition"></a>
   <a href="docs/installation.md"><img src="https://img.shields.io/badge/platform-Linux%20X11-lightgrey.svg" alt="Platform: Linux X11"></a>
-  <a href="design/ROADMAP.md"><img src="https://img.shields.io/badge/status-read--only%20alpha-orange.svg" alt="Status: read-only alpha"></a>
+  <a href="design/ROADMAP.md"><img src="https://img.shields.io/badge/status-file--manager%20alpha-orange.svg" alt="Status: file-manager alpha"></a>
 </p>
 
 <p align="center">
@@ -43,15 +43,15 @@ The media path is pure Rust: decoders run in isolated worker processes, thumbnai
 are cached under an application-owned XDG directory, and no FFmpeg or desktop
 thumbnailer is used at runtime.
 
-Milestones M0–M2 are closed for the supported format matrix; M3 (safe source
-modifying operations) is not approved. This is a **read-only alpha**. Browsing,
-previews, thumbnails, selection, panes,
+M0–M2 are closed for the supported format matrix. M3 core file operations,
+Trash, archive compression/extraction and mounted-network browsing are now
+implemented; remaining M3/M4 work is Wayland, packaging, external drag-and-drop
+and desktop change notifications. Browsing, previews, thumbnails, selection, panes,
 tabs, bookmarks, independent sorting, continuous thumbnail sizing, URI and path
 clipboard commands, window placement, terminal launch and the
-keyboard/customization system are enabled. Rename, copy/move to pane, new folder,
-trash, permanent delete, paste and undo/redo are deliberately disabled and say why.
-External editor launch is also disabled. M3 (safe file operations) requires
-explicit maintainer approval.
+keyboard/customization system are enabled. M3 write operations were explicitly
+approved and are implemented with confirmations, conflict decisions, background
+progress and cancellation.
 
 ## Features
 
@@ -59,6 +59,13 @@ explicit maintainer approval.
   and four-pane layouts; draggable dividers, per-pane tabs, history, independent
   sort field/direction/folders-first, view, filter, path entry, hidden files and a
   Places/Bookmarks/Devices sidebar.
+- **File management.** Rename, new folder, copy/move between panes or by drag,
+  clipboard cut/copy/paste, recoverable Trash, permanent delete, conflict
+  decisions, progress/cancel and reversible rename/move/trash where safe.
+- **Archives.** ZIP, TAR and tar.gz creation/extraction plus tar.zst, with
+  traversal/symlink/size guards and atomic extraction.
+- **Mounted network storage.** Network sidebar for SMB/CIFS, NFS, SSHFS, rclone
+  and GVFS mounts; no credentials are stored by Millscale.
 - **Managed bookmarks.** Labels, reorder, remove, add selected folders, open in a
   new tab, drag-and-drop ordering, GTK/Nemo import and cached availability for
   disconnected or unmounted targets. Bookmark edits never modify the folder.
@@ -122,9 +129,12 @@ are no published packages or releases yet; build from source.
 
 ## Status and limits
 
-- Read-only by design: write commands are visible, reserved and disabled with a
-  reason until M3. The application never modifies browsed files. External editor
-  launch remains unavailable; Open in Terminal is enabled and never writes files.
+- File operations are enabled with confirmation and conflict handling. Trash is
+  freedesktop-based for the home filesystem and per-mount `.Trash-uid` roots;
+  network filesystems that cannot provide a usable Trash require explicit
+  permanent-deletion approval.
+- Remaining daily-driver gaps: native Wayland, external drag-and-drop from other
+  applications, live change notifications and tested distribution packaging.
 - X11 only in this build; native Wayland is a later milestone. The UI itself does
   not yet auto-scale for HiDPI; thumbnail decode requests honour `Xft.dpi` or an
   explicit display-scale setting. Windows and macOS are not supported.
@@ -135,8 +145,8 @@ are no published packages or releases yet; build from source.
   [supported formats](docs/supported-formats.md) for codec, colour and decoder
   containment details.
 - There is no video playback, audio decode, timeline scrubber or transcoding.
-- Paste, external drag and drop, desktop file associations and archive operations
-  are not implemented.
+- Archive browsing without extraction is not yet provided. Archives are created
+  and extracted natively; WMV1 remains unsupported and WMV3/VC-1 unverified.
 
 ## Screenshots
 
@@ -157,6 +167,7 @@ are no published packages or releases yet; build from source.
 |---|---|
 | [Installation](docs/installation.md) | Build, run and desktop setup |
 | [Getting started](docs/getting-started.md) | First session, panes, navigation |
+| [File operations](docs/file-operations.md) | Copy/move/rename, conflicts, Trash, archives, network mounts |
 | [Configuration](docs/configuration.md) | XDG files, settings, cache |
 | [Keyboard shortcuts](docs/keyboard-shortcuts.md) | Profiles, defaults, customization, panes |
 | [Workspaces](docs/workspaces.md) | Session restore and layout presets |

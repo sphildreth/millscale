@@ -178,6 +178,10 @@ pub fn scene(app: &App, p: &mut Pen) {
         Overlay::Menu => draw_menu(app, p),
         Overlay::Help => draw_help(app, p),
         Overlay::Diagnostics => draw_diagnostics(app, p),
+        Overlay::Confirm => draw_confirm(app, p),
+        Overlay::Conflict => draw_conflict(app, p),
+        Overlay::Operation => draw_operation(app, p),
+        Overlay::Trash => draw_trash(app, p),
     }
     if let Some(action) = app.settings_ui.mouse_capture {
         draw_mouse_capture(app, p, action);
@@ -1917,7 +1921,8 @@ fn command_icon(cmd: commands::Cmd) -> Icon {
         Copy | CopyPath => Icon::Copy,
         Move => Icon::Move,
         NewFolder => Icon::Plus,
-        Trash => Icon::Trash,
+        Trash | OpenTrash | EmptyTrash | ExtractArchive => Icon::Archive,
+        CompressZip | CompressTarGz | CompressTarZst => Icon::Archive,
         Terminal => Icon::Terminal,
         Menu => Icon::Menu,
         Open => Icon::FolderOpen,
@@ -3607,6 +3612,373 @@ fn draw_keyboard_settings(app: &App, p: &mut Pen, body: Rect) {
         p.base(close, p.m.type_.tiny),
         "Close",
         th::TEXT_DIM,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_wrapped(
+    p: &mut Pen,
+    size: f32,
+    bold: bool,
+    x: i32,
+    y: i32,
+    max_w: i32,
+    text: &str,
+    color: Px,
+    max_lines: usize,
+) {
+    let mut line = String::new();
+    let mut lines = 0usize;
+    for word in text.split_whitespace() {
+        let candidate = if line.is_empty() {
+            word.to_string()
+        } else {
+            format!("{line} {word}")
+        };
+        if p.width(size, bold, &candidate) > max_w && !line.is_empty() {
+            p.text(
+                size,
+                bold,
+                x,
+                y + lines as i32 * (size * 1.35) as i32,
+                &line,
+                color,
+            );
+            lines += 1;
+            if lines >= max_lines {
+                return;
+            }
+            line = word.to_string();
+        } else {
+            line = candidate;
+        }
+    }
+    if lines < max_lines && !line.is_empty() {
+        p.text(
+            size,
+            bold,
+            x,
+            y + lines as i32 * (size * 1.35) as i32,
+            &line,
+            color,
+        );
+    }
+}
+
+fn dialog_button(p: &mut Pen, r: Rect, label: &str, hot: bool, primary: bool) {
+    p.round(
+        r,
+        th::RADIUS_SMALL,
+        if primary {
+            if hot { th::ORANGE_HOVER } else { th::ORANGE }
+        } else if hot {
+            th::HOVER
+        } else {
+            th::PANE
+        },
+    );
+    if !primary {
+        p.stroke_round(r, th::RADIUS_SMALL, th::BORDER, 1);
+    }
+    p.text_center(
+        p.m.type_.small,
+        primary,
+        r.x + r.w / 2,
+        p.base(r, p.m.type_.small),
+        label,
+        if primary { th::SEL_TEXT } else { th::TEXT },
+    );
+}
+
+fn draw_confirm(app: &App, p: &mut Pen) {
+    let Some(c) = &app.confirm else { return };
+    scrim(p, app.x.w as i32, app.x.h as i32);
+    let r = app.confirm_rect();
+    dialog_head(app, p, r, Icon::Info, &c.title);
+    draw_wrapped(
+        p,
+        p.m.type_.body,
+        false,
+        r.x + 20,
+        r.y + 60,
+        r.w - 40,
+        &c.detail,
+        th::TEXT_DIM,
+        3,
+    );
+    p.text_right(
+        p.m.type_.tiny,
+        false,
+        r.right() - 20,
+        r.bottom() - 60,
+        "Enter confirms · Esc cancels",
+        th::TEXT_FAINT,
+    );
+    let b = app.confirm_buttons(r);
+    dialog_button(
+        p,
+        b[0],
+        "Cancel",
+        app.hover == Hover::DialogButton(0),
+        false,
+    );
+    dialog_button(
+        p,
+        b[1],
+        c.confirm_label,
+        app.hover == Hover::DialogButton(1),
+        true,
+    );
+}
+
+fn draw_conflict(app: &App, p: &mut Pen) {
+    let Some(c) = &app.conflict else { return };
+    scrim(p, app.x.w as i32, app.x.h as i32);
+    let r = app.conflict_rect();
+    dialog_head(app, p, r, Icon::Copy, "Conflicts need a decision");
+    let n = c.conflicts.len();
+    let sample = c
+        .conflicts
+        .first()
+        .map(|p| p.display().to_string())
+        .unwrap_or_default();
+    draw_wrapped(
+        p,
+        p.m.type_.body,
+        false,
+        r.x + 20,
+        r.y + 58,
+        r.w - 40,
+        &format!("{n} destination item(s) already exist. {sample}"),
+        th::TEXT_DIM,
+        2,
+    );
+    p.text_fit(
+        p.m.type_.tiny,
+        false,
+        r.x + 20,
+        r.y + 82,
+        "R replace · S skip · K keep both · Esc cancel. This choice applies to the current conflict.",
+        r.w - 40,
+        th::TEXT_FAINT,
+    );
+    let b = app.conflict_buttons(r);
+    for (i, (label, primary)) in [
+        ("Replace", false),
+        ("Skip", false),
+        ("Keep both", true),
+        ("Cancel", false),
+    ]
+    .iter()
+    .enumerate()
+    {
+        dialog_button(
+            p,
+            b[i],
+            label,
+            app.hover == Hover::DialogButton(i as u8),
+            *primary,
+        );
+    }
+}
+
+fn draw_operation(app: &App, p: &mut Pen) {
+    let Some(op) = &app.progress else { return };
+    scrim(p, app.x.w as i32, app.x.h as i32);
+    let r = app.operation_rect();
+    dialog_head(app, p, r, Icon::Copy, "File operation");
+    p.text_fit(
+        p.m.type_.body,
+        false,
+        r.x + 20,
+        r.y + 60,
+        if op.current.is_empty() {
+            "Working…"
+        } else {
+            &op.current
+        },
+        r.w - 40,
+        th::TEXT,
+    );
+    let frac = if op.total > 0 {
+        (op.done as f32 / op.total as f32).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let track = Rect::new(r.x + 20, r.y + 88, r.w - 40, 8);
+    p.round(track, th::RADIUS_SMALL, th::WINDOW);
+    p.fill(
+        track.x,
+        track.y,
+        (track.w as f32 * frac) as i32,
+        track.h,
+        th::ORANGE,
+    );
+    p.text(
+        p.m.type_.tiny,
+        false,
+        r.x + 20,
+        r.y + 116,
+        &format!("{} / {}", op.done, op.total.max(1)),
+        th::TEXT_DIM,
+    );
+    let cancel = app.operation_cancel_rect(r);
+    dialog_button(
+        p,
+        cancel,
+        "Cancel",
+        app.hover == Hover::DialogButton(0),
+        false,
+    );
+}
+
+fn draw_trash(app: &App, p: &mut Pen) {
+    scrim(p, app.x.w as i32, app.x.h as i32);
+    let r = app.trash_rect();
+    dialog_head(app, p, r, Icon::Trash, "Trash");
+    p.text(
+        p.m.type_.tiny,
+        false,
+        r.x + 16,
+        r.y + 58,
+        "Name",
+        th::TEXT_FAINT,
+    );
+    p.text(
+        p.m.type_.tiny,
+        false,
+        r.x + 220,
+        r.y + 58,
+        "Original location",
+        th::TEXT_FAINT,
+    );
+    p.text(
+        p.m.type_.tiny,
+        false,
+        r.x + r.w - 270,
+        r.y + 58,
+        "Deleted",
+        th::TEXT_FAINT,
+    );
+    p.text_right(
+        p.m.type_.tiny,
+        false,
+        r.right() - 16,
+        r.y + 58,
+        "Size",
+        th::TEXT_FAINT,
+    );
+    if app.trash_loading {
+        p.text_center(
+            p.m.type_.body,
+            false,
+            r.x + r.w / 2,
+            r.y + 160,
+            "Reading Trash…",
+            th::TEXT_DIM,
+        );
+    } else if let Some(state) = &app.trash {
+        if let Some(err) = &state.error {
+            p.text_fit(
+                p.m.type_.small,
+                false,
+                r.x + 16,
+                r.y + 130,
+                err,
+                r.w - 32,
+                th::ERR,
+            );
+        } else if state.entries.is_empty() {
+            p.text_center(
+                p.m.type_.body,
+                false,
+                r.x + r.w / 2,
+                r.y + 160,
+                "Trash is empty",
+                th::TEXT_DIM,
+            );
+        }
+        for (i, rr) in app.trash_rows(r).iter().enumerate() {
+            let idx = state.scroll + i;
+            let Some(e) = state.entries.get(idx) else {
+                break;
+            };
+            let selected = idx == state.sel;
+            if selected {
+                p.round(*rr, th::RADIUS_SMALL, th::SEL_ROW);
+            } else if app.hover == Hover::TrashRow(i) {
+                p.round(*rr, th::RADIUS_SMALL, th::HOVER);
+            }
+            let fg = if selected { th::SEL_TEXT } else { th::TEXT };
+            p.text_fit(
+                p.m.type_.small,
+                selected,
+                rr.x + 8,
+                p.base(*rr, p.m.type_.small),
+                &e.name,
+                190,
+                fg,
+            );
+            p.text_fit(
+                p.m.type_.small,
+                false,
+                rr.x + 204,
+                p.base(*rr, p.m.type_.small),
+                &e.original.display().to_string(),
+                rr.w - 470,
+                if selected { th::SEL_TEXT } else { th::TEXT_DIM },
+            );
+            p.text(
+                p.m.type_.tiny,
+                false,
+                rr.x + rr.w - 250,
+                p.base(*rr, p.m.type_.tiny),
+                &e.date,
+                if selected {
+                    th::SEL_TEXT
+                } else {
+                    th::TEXT_FAINT
+                },
+            );
+            p.text_right(
+                p.m.type_.tiny,
+                false,
+                rr.right() - 8,
+                p.base(*rr, p.m.type_.tiny),
+                &fmt_size(e.size),
+                if selected {
+                    th::SEL_TEXT
+                } else {
+                    th::TEXT_FAINT
+                },
+            );
+        }
+    }
+    let b = app.trash_buttons(r);
+    for (i, (label, primary)) in [
+        ("Restore", true),
+        ("Delete permanently", false),
+        ("Empty Trash", false),
+        ("Close", false),
+    ]
+    .iter()
+    .enumerate()
+    {
+        dialog_button(
+            p,
+            b[i],
+            label,
+            app.hover == Hover::DialogButton(i as u8),
+            *primary,
+        );
+    }
+    p.text_right(
+        p.m.type_.tiny,
+        false,
+        r.right() - 16,
+        r.bottom() - 60,
+        "↑/↓ select · Enter restore · Delete permanently deletes · Esc closes",
+        th::TEXT_FAINT,
     );
 }
 

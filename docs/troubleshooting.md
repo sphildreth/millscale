@@ -65,13 +65,34 @@ independently configurable under Settings → Thumbnails.
   instead. (Properties still reports the link's own metadata.)
 - If the file is not a regular file (FIFO, socket, device), opening is refused.
 
-## “File operations are disabled until the M3 safety milestone”
+## A file operation was refused or failed
 
-This is intentional. Rename, copy, move, mkdir, trash, permanent delete, paste and
-undo/redo are reserved but disabled in this build. No source file is modified.
-Open in Terminal (`F9`) is enabled and never modifies files; external editor
-(`F4`) remains disabled. Do not work around the write-operation gate with a
-modified build unless you have reviewed and approved the M3 safety model.
+- Read the status line: it contains the OS error and whether the source was
+  preserved. Copy/move never removes a source after a failed destination commit.
+- Conflicts are normal. Choose Replace, Skip, Keep both or Cancel in the dialog.
+  “Keep both” appends a number before the extension.
+- A read-only destination, full filesystem, permission error or vanished source
+  is reported; nothing is silently retried forever.
+- If a directory move was merged and some children were skipped, the source is
+  kept and the operation reports failure rather than deleting remaining data.
+- Trash requires a same-filesystem freedesktop Trash. On an unsupported mount,
+  Millscale explains the limitation and will not permanently delete without
+  explicit approval.
+- Permanent deletion cannot be undone. Undo covers rename, move, Trash, new folder
+  and copy results where still safe; redo is not implemented.
+
+## Archive extraction refused an entry
+
+Millscale rejects absolute paths, `..` traversal, NUL, escaping entries and
+symlinks/hardlinks/devices/FIFOs. Entry count, per-entry size and total output
+are bounded. Create a new archive or extract with a trusted tool after reviewing
+the warning; do not disable the checks.
+
+## A file operation dialog is blocking the window
+
+The dialog is modal until you confirm, cancel or resolve a conflict. Progress
+operations can be cancelled with `Esc`. No filesystem work runs on the UI thread,
+so the process remains responsive even when the dialog is open.
 
 ## Settings or session did not persist
 
