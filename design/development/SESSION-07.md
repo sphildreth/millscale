@@ -52,6 +52,8 @@ https://github.com/sphildreth/millscale/actions/runs/46280538202 — success.
 
 - Foreign `text/uri-list` clipboard paste: `Ctrl+V` requests the X11 selection,
   parses file URIs and offers the normal copy confirmation.
+- Settings → General exposes Trash sidebar visibility, Network sidebar visibility
+  and Delete-key behaviour (Trash or permanent; Shift+Delete stays permanent).
 - Network sidebar lists already-mounted CIFS/SMB3/NFS/NFS4/SSHFS/rclone and GVFS
   locations. No credentials are stored; no background discovery is performed.
 - `F4` opens the selected file with the desktop application.
@@ -85,6 +87,9 @@ Manual X11 event-path checks (synthetic fixtures, isolated XDG dirs):
 - `xclip` supplied a foreign `text/uri-list`; Ctrl+V prompted and pasted it.
 - The Trash empty action was exercised against isolated data; mounted Trash
   listing uses the same `.trashinfo` format but was not emptied during tests.
+- Settings Delete-key/Trash/Network visibility toggles and foreign URI clipboard
+  paste were exercised manually; worker/UI unit tests cover the mapping and
+  persistence.
 - ZIP/TAR/tar.gz/tar.zst worker round-trips and ZIP traversal refusal are unit
   tests.
 
@@ -93,8 +98,8 @@ Manual X11 event-path checks (synthetic fixtures, isolated XDG dirs):
 - Native Wayland backend and full UI HiDPI scaling.
 - External drag-and-drop from other applications, desktop file associations and
   live filesystem change notifications.
-- Trash restore-to an alternative location; delete-key policy configuration;
-  empty-Trash semantics currently cover all reachable local roots.
+- Trash restore-to an alternative location; empty-Trash semantics currently cover
+  all reachable local roots.
 - Archive browsing without extraction and tar.zst dependency packaging audit for
   distribution.
 - Network discovery and credential/connection UI.

@@ -42,6 +42,9 @@ thumbnail_preset.x-large = 221x166
 thumbnail_preset.xx-large = 320x240
 ui_scale = auto
 folders_first = true
+trash_visible = true
+network_visible = true
+delete_key_permanent = false
 window_placement = restore
 mouse_back_button = 8
 mouse_forward_button = 9
@@ -79,7 +82,9 @@ one of the three built-in profiles. `frame_pct` is 5–90; `prefetch_rows` 0–1
 `worker_mem_mb` is a hard aggregate `RLIMIT_AS` budget for all decoder workers;
 the effective per-worker limit is the ceiling divided by `workers` (with a 32 MiB
 worker minimum). It applies after restart. `ui_scale` is `auto` or
-0.5–4.0; `window_placement` is `restore`, `primary` or `manager`.
+0.5–4.0; `window_placement` is `restore`, `primary` or `manager`;
+`trash_visible`, `network_visible` and `delete_key_permanent` are booleans. A permanent Delete key
+still leaves `Shift+Delete` permanently bound.
 `mouse_back_button` and `mouse_forward_button` are X11 button numbers 2–255;
 defaults are 8 and 9. A duplicate pair is corrected to forward=9 with a warning.
 `terminal` is an absolute executable path. Preset dimensions are `WIDTHxHEIGHT` in logical

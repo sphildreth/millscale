@@ -237,6 +237,9 @@ pub struct Config {
     pub cache_mb: u32,
     pub diagnostics: bool,
     pub folders_first: bool,
+    pub trash_visible: bool,
+    pub network_visible: bool,
+    pub delete_key_permanent: bool,
     pub window_placement: WindowPlacement,
     /// X11 mouse button numbers for history navigation. 8/9 are the standard
     /// X11 side buttons; 4/5 remain vertical wheel unless deliberately remapped.
@@ -275,6 +278,9 @@ impl Default for Config {
             cache_mb: 256,
             diagnostics: false,
             folders_first: true,
+            trash_visible: true,
+            network_visible: true,
+            delete_key_permanent: false,
             window_placement: WindowPlacement::Restore,
             mouse_back_button: 8,
             mouse_forward_button: 9,
@@ -472,6 +478,9 @@ impl Config {
                     }
                 }
                 "folders_first" => cfg.folders_first = v != "false" && v != "0",
+                "trash_visible" => cfg.trash_visible = v != "false" && v != "0",
+                "network_visible" => cfg.network_visible = v != "false" && v != "0",
+                "delete_key_permanent" => cfg.delete_key_permanent = v == "true" || v == "1",
                 "window_placement" => match WindowPlacement::from_key(v) {
                     Some(p) => cfg.window_placement = p,
                     None => bad(&mut warnings),
@@ -611,6 +620,12 @@ impl Config {
                 .unwrap_or_else(|| "auto".into())
         ));
         s.push_str(&format!("folders_first = {}\n", self.folders_first));
+        s.push_str(&format!("trash_visible = {}\n", self.trash_visible));
+        s.push_str(&format!("network_visible = {}\n", self.network_visible));
+        s.push_str(&format!(
+            "delete_key_permanent = {}\n",
+            self.delete_key_permanent
+        ));
         s.push_str(&format!(
             "window_placement = {}\n",
             self.window_placement.key()

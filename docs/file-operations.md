@@ -11,7 +11,7 @@ rename, copy, move, Trash move, archive operation or recursive delete.
 | `F5` | Copy to destination pane | Destination is the `TARGET →` pane |
 | `F6` | Move to destination pane | Source is removed only after the destination is committed |
 | `F7` / `Ctrl+Shift+N` | New folder | Creates in the active directory |
-| `F8` / `Delete` | Move to Trash | Recoverable where the filesystem supports it |
+| `F8` / `Delete` | Move to Trash, or permanent if configured | Recoverable by default; Settings → General can make Delete permanent |
 | `Shift+Delete` | Delete permanently | Explicit irreversible action |
 | `Ctrl+C` / `Ctrl+X` / `Ctrl+V` | Copy / cut / paste | Internal files or a foreign `text/uri-list`; paste targets the active pane |
 | `Ctrl+Z` | Undo | Reverses the last eligible rename/move/Trash/copy operation |
@@ -19,7 +19,9 @@ rename, copy, move, Trash move, archive operation or recursive delete.
 Drag a row onto another pane to copy it; hold `Shift` while dropping to move it.
 Dragging a directory onto the Bookmarks section still adds a bookmark.
 
-The context menu and command palette expose the same commands.
+The context menu and command palette expose the same commands. Settings → General
+controls whether the Delete key moves to Trash or deletes permanently, and whether
+Trash/Network appear in the sidebar; `Shift+Delete` is always permanent.
 
 ## Confirmations and conflicts
 

@@ -5077,6 +5077,19 @@ impl App {
         let Some(chord) = keymap::from_x11(sym, shift, ctrl, alt, super_) else {
             return;
         };
+        // The configured Delete-key policy changes the effective default only.
+        // Shift+Delete continues to resolve to the permanent command.
+        if !shift
+            && !ctrl
+            && !alt
+            && !super_
+            && chord.key == Some(keymap::Key::Delete)
+            && self.cfg.delete_key_permanent
+            && self.keymap.effective(Cmd::Trash).contains(&chord)
+        {
+            self.run_command(Cmd::PermanentDelete);
+            return;
+        }
         // Pure navigation keys stay physical: they move the cursor, extend a
         // selection or page the listing, and are deliberately not rebindable
         // in this iteration.
@@ -6831,25 +6844,27 @@ impl App {
             },
             &mut y,
         );
-        push(
-            SidebarItem {
-                label: "Trash".into(),
-                path: PathBuf::new(),
-                icon: Icon::Trash,
-                header: false,
-                exists: true,
-                bookmark: None,
-                action: Some(Cmd::OpenTrash),
-            },
-            &mut y,
-        );
+        if self.cfg.trash_visible {
+            push(
+                SidebarItem {
+                    label: "Trash".into(),
+                    path: PathBuf::new(),
+                    icon: Icon::Trash,
+                    header: false,
+                    exists: true,
+                    bookmark: None,
+                    action: Some(Cmd::OpenTrash),
+                },
+                &mut y,
+            );
+        }
         if !self.devices.is_empty() {
             push(SidebarItem::header("DEVICES", Icon::Drive), &mut y);
             for d in self.devices.clone() {
                 push(d, &mut y);
             }
         }
-        if !self.networks.is_empty() {
+        if self.cfg.network_visible && !self.networks.is_empty() {
             push(SidebarItem::header("NETWORK", Icon::Drive), &mut y);
             for n in self.networks.clone() {
                 push(n, &mut y);
@@ -8663,6 +8678,9 @@ pub enum SettingKey {
     ThumbPresetXxl,
     UiScale,
     FoldersFirst,
+    TrashVisible,
+    NetworkVisible,
+    DeleteKey,
     WindowPlacement,
     Terminal,
     MouseBack,
@@ -8743,6 +8761,21 @@ pub fn settings_rows(cat: usize) -> &'static [SettingRow] {
             key: SettingKey::FkeyStrip,
             label: "F-key strip",
             desc: "Show the clickable function-key strip",
+        },
+        SettingRow {
+            key: SettingKey::TrashVisible,
+            label: "Trash in sidebar",
+            desc: "Show the Trash location",
+        },
+        SettingRow {
+            key: SettingKey::NetworkVisible,
+            label: "Network in sidebar",
+            desc: "Show mounted network locations",
+        },
+        SettingRow {
+            key: SettingKey::DeleteKey,
+            label: "Delete key",
+            desc: "Move to Trash or delete permanently; Shift+Delete is always permanent",
         },
     ];
     const APPEARANCE: &[SettingRow] = &[
@@ -8931,6 +8964,15 @@ impl App {
                 .map(|v| format!("{v:.2}×"))
                 .unwrap_or_else(|| format!("Auto ({:.2}×)", self.ui_scale)),
             SettingKey::FoldersFirst => on_off(self.cfg.folders_first),
+            SettingKey::TrashVisible => on_off(self.cfg.trash_visible),
+            SettingKey::NetworkVisible => on_off(self.cfg.network_visible),
+            SettingKey::DeleteKey => {
+                if self.cfg.delete_key_permanent {
+                    "Permanent".into()
+                } else {
+                    "Trash".into()
+                }
+            }
             SettingKey::WindowPlacement => self.cfg.window_placement.label().into(),
             SettingKey::Terminal => self
                 .cfg
@@ -9031,6 +9073,15 @@ impl App {
                     }
                 }
                 self.content.bump_generation();
+            }
+            SettingKey::TrashVisible => {
+                self.cfg.trash_visible = !self.cfg.trash_visible;
+            }
+            SettingKey::NetworkVisible => {
+                self.cfg.network_visible = !self.cfg.network_visible;
+            }
+            SettingKey::DeleteKey => {
+                self.cfg.delete_key_permanent = !self.cfg.delete_key_permanent;
             }
             SettingKey::FoldersFirst => {
                 let on = !self.cfg.folders_first;

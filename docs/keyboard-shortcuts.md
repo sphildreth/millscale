@@ -79,7 +79,7 @@ currently ship a recursive search; the filter does not pretend to be one.
 | `F5` | Copy to destination pane |
 | `F6` | Move to destination pane |
 | `F7` / `Ctrl+Shift+N` | New folder |
-| `F8` / `Delete` | Move to Trash |
+| `F8` / `Delete` | Move to Trash (or permanent when configured) |
 | `Shift+Delete` | Delete permanently |
 | `Ctrl+Z` | Undo the last eligible operation |
 | `Alt+Enter` / `Ctrl+I` | Properties |

@@ -471,7 +471,7 @@ commands are in [`development/SESSION-07.md`](development/SESSION-07.md).
 | MS-204 — archives | passed for ZIP/TAR/tar.gz/tar.zst create/extract | pure-Rust crates; traversal/link/size guards; archive browsing without extraction remains |
 | MS-205 — Open in Terminal | passed | argv-safe cwd and terminal detection |
 | MS-206 — Trash view | partial/passed | home + local mounted Trash list, restore, delete, empty, empty state; restore-to/alternative path remains |
-| MS-207 — deletion policy | partial | Trash default, permanent Shift+Delete, confirmations and no-trash refusal; configurable Delete key remains |
+| MS-207 — deletion policy | passed | Trash default, permanent Shift+Delete, confirmations, no-trash refusal and configurable Delete key |
 | MS-208 — network locations | partial | mounted SMB/CIFS/NFS/SSHFS/rclone/GVFS sidebar; manual connection/discovery and credential UI remain |
 | MS-103/104/105/107/109–114 | passed | earlier Session 02–06 evidence retained |
 | M4 — daily-driver beta | not started (templates only) | `contrib/millscale.desktop` and untested `contrib/millscale.spec`; no package build |
