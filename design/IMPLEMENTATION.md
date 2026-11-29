@@ -230,7 +230,7 @@ CI-green pre-Session-04 tree; `v0.0.1-import` preserves the imported baseline.
 | CE-05 fuzz/soak/Nemo | complete/pending append | 4×120 s fuzz, Nemo observation, final 30-minute soak |
 | CE-06 M0 CI/tag/audit | complete with historical failure note | CI success on pre-Session-04 tree and current tree; baseline link failure documented |
 
-Residual limits are explicit: WMV1 unsupported; WMV3/VC-1 keyframe extraction is verified against FFmpeg on real public samples (Session 09 evidence); other limits remain for lack of
+Residual limits are explicit: WMV1 keyframes are supported through a dedicated header/MS-MPEG4-v3 block path (P pictures, multi-slice and Advanced Intra Coding streams are refused); WMV3/VC-1 keyframe extraction is verified against FFmpeg on real public samples (Session 09 evidence); other limits remain for lack of
 legal samples, and the old <200 MiB integrated memory/4K frame targets remain
 measured misses. These are not silently included as passes.
 

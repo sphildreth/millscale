@@ -21,7 +21,7 @@ use std::io::{Read, Seek, SeekFrom};
 use std::time::Instant;
 
 use wmv_decoder::asf::{AsfFile, AsfPayload, VideoStreamInfo};
-use wmv_decoder::{Wmv2Decoder, Wmv3Decoder, Wvc1Decoder};
+use wmv_decoder::{Wmv1Decoder, Wmv2Decoder, Wmv3Decoder, Wvc1Decoder};
 
 use crate::metrics::Phases;
 use crate::{DecodedYuv, MediaError, Result};
@@ -175,6 +175,7 @@ fn parse_index_object(obj: &[u8]) -> Option<SimpleIndex> {
 }
 
 enum Decoder {
+    Wmv1(Box<Wmv1Decoder>),
     Wmv12(Box<Wmv2Decoder>),
     Wmv3(Box<Wmv3Decoder>),
     Wvc1(Box<Wvc1Decoder>),
@@ -194,14 +195,11 @@ impl Decoder {
                 Wvc1Decoder::new(info.width, info.height, &info.extra_data)
                     .map_err(|e| MediaError::Decode(e.to_string()))?,
             )),
-            // WMV1 is an H.263-style codec with its own VLC tables. Running it
-            // through the WMV2 decoder produces plausible-looking but corrupt
-            // pictures, so it is refused explicitly rather than published.
-            "WMV1" => {
-                return Err(MediaError::Unsupported(
-                    "WMV1 requires a dedicated decoder and is not supported".into(),
-                ));
-            }
+            "WMV1" => Decoder::Wmv1(Box::new(Wmv1Decoder::new(
+                info.width,
+                info.height,
+                &info.extra_data,
+            ))),
             "WMV2" | "" => Decoder::Wmv12(Box::new(Wmv2Decoder::new(
                 info.width,
                 info.height,
@@ -223,6 +221,7 @@ impl Decoder {
         pts: u32,
     ) -> Result<Option<wmv_decoder::YuvFrame>> {
         let r = match self {
+            Decoder::Wmv1(d) => d.decode_frame_owned(data, key, pts),
             Decoder::Wmv12(d) => d.decode_frame_owned(data, key),
             Decoder::Wmv3(d) => d.decode_frame_owned(data, key, pts),
             Decoder::Wvc1(d) => d.decode_frame_owned(data, key, pts),

@@ -31,8 +31,8 @@ a visible reason. EXIF orientation is applied before display.
 | AVI + MPEG-4 Part 2 | Supported: decoder is 8-bit 4:2:0 |
 | AVI + MJPEG | Supported: each packet is a complete JPEG, decoded directly and resized |
 | ASF/WMV2 | Supported: Simple Index random access; bounded unindexed fallback; keyframe only |
-| ASF/WMV1 | Explicitly unsupported. It is **not** routed through the WMV2 decoder (that produced partially reconstructed, corrupt pictures); the reason is shown in the pane |
-| ASF/WMV3, VC-1 | The vendored decoder crate exposes these decoders and the ASF path routes their FourCCs, but no legal fixture is available in this session; not claimed as tested |
+| ASF/WMV1 | Supported for keyframe thumbnails through a dedicated WMV1 picture-header path plus the MS-MPEG4 v3 macroblock layer. P pictures are not decoded (the thumbnail path only decodes keyframes); multi-slice and Advanced Intra Coding streams report an explicit error instead of a corrupt picture |
+| ASF/WMV3, VC-1 | Keyframe extraction verified against FFmpeg on public test samples at 50.9/50.1 dB PSNR (real samples are not redistributed); B-frames, interlaced and additional profiles remain outside the tested matrix |
 | Fragmented MP4 | Not supported (explicit error) |
 | MOV, WebM (VP8/VP9/AV1), MPEG-TS | Not supported |
 

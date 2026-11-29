@@ -3320,6 +3320,17 @@ fn vc1_apply_ic_reference(frame: &mut YuvFrame, lumscale: u8, lumshift: u8) {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Wmv1Header {
+    pub qscale: u8,
+    pub rl_chroma: u8,
+    pub rl: u8,
+    pub dc: u8,
+    pub per_mb_rl: bool,
+    pub inter_intra: bool,
+    pub header_bits: usize,
+}
+
 pub struct MacroblockDecoder {
     pub width: u32,
     pub height: u32,
@@ -7301,6 +7312,138 @@ impl MacroblockDecoder {
     }
 
     // ── WMV2 I-frame ──────────────────────────────────────────────────────────
+
+    /// Parse the WMV1 (Windows Media Video 7) I-picture header. WMV1 is
+    /// decoded by the MS-MPEG4 v3 macroblock layer in FFmpeg, but its picture
+    /// header differs from WMV2's: 2-bit picture type, 5-bit quantiser, slice
+    /// code, extension header and RL/DC table selection. Keyframe-only use is
+    /// sufficient for Millscale thumbnails.
+    pub(crate) fn parse_wmv1_i_header(data: &[u8], width: u32, height: u32) -> Result<Wmv1Header> {
+        let mut br = BitReader::new(data);
+        let pict = br
+            .read_bits(2)
+            .ok_or_else(|| DecoderError::InvalidData("truncated WMV1 picture type".into()))?;
+        if pict != 0 {
+            return Err(DecoderError::Unsupported(
+                "WMV1 non-key pictures are not decoded by the thumbnail path".into(),
+            ));
+        }
+        let qscale = br
+            .read_bits(5)
+            .ok_or_else(|| DecoderError::InvalidData("truncated WMV1 qscale".into()))? as u8;
+        if qscale == 0 {
+            return Err(DecoderError::InvalidData("invalid WMV1 qscale".into()));
+        }
+        let slice_code = br
+            .read_bits(5)
+            .ok_or_else(|| DecoderError::InvalidData("truncated WMV1 slice code".into()))?;
+        if slice_code != 0x17 {
+            // 0x17 is one slice; 0x18.. encode multiple slices whose resync
+            // markers are not part of this keyframe-only path.
+            return Err(DecoderError::Unsupported(format!(
+                "multi-slice WMV1 (slice code {slice_code:#x}) is not implemented"
+            )));
+        }
+        // FFmpeg's ff_msmpeg4_decode_ext_header(h, 4): 5-bit fps, 11-bit
+        // bitrate (KiB/s), 1-bit flip-flop rounding.
+        let mut bit_rate = 0u32;
+        if br.bits_read() <= 15 {
+            let _fps = br.read_bits(5);
+            bit_rate = br.read_bits(11).unwrap_or(0) * 1024;
+            let _round = br.read_bit();
+        }
+        let per_mb_rl = if bit_rate > 50 * 1024 {
+            br.read_bit().unwrap_or(false)
+        } else {
+            false
+        };
+        let (mut rl_chroma, mut rl) = (2u8, 2u8);
+        if !per_mb_rl {
+            rl_chroma = decode012(&mut br);
+            rl = decode012(&mut br);
+        }
+        let dc = br
+            .read_bit()
+            .ok_or_else(|| DecoderError::InvalidData("truncated WMV1 DC table bit".into()))?
+            as u8;
+        let inter_intra =
+            width * height < 320 * 240 && bit_rate <= 128 * 1024;
+        Ok(Wmv1Header {
+            qscale,
+            rl_chroma,
+            rl,
+            dc,
+            per_mb_rl,
+            inter_intra,
+            header_bits: br.bits_read(),
+        })
+    }
+
+    pub(crate) fn wmv1_decode_intra(
+        &mut self,
+        payload: &[u8],
+        hdr: &Wmv1Header,
+        frame: &mut YuvFrame,
+    ) -> Result<()> {
+        let mut br = BitReader::new_at(payload, hdr.header_bits);
+        self.wmv2_j_type = false;
+        self.wmv2_per_mb_rl_table = hdr.per_mb_rl;
+        self.wmv2_rl_chroma_table_index = hdr.rl_chroma;
+        self.wmv2_rl_table_index = hdr.rl;
+        self.wmv2_dc_table_index = hdr.dc as usize;
+
+        let mb_w = self.width_mb as usize;
+        let mb_h = self.height_mb as usize;
+        self.wmv2_dc_pred = Wmv2DcPredBuffer::new(mb_w, mb_h);
+        for v in self.wmv2_coded_block.iter_mut() {
+            *v = 0;
+        }
+        self.wmv2_reset_picture_state();
+
+        let qscale = hdr.qscale as i32;
+        for mb_row in 0..mb_h {
+            for mb_col in 0..mb_w {
+                if br.is_empty() {
+                    break;
+                }
+                let code = self.wmv2_mb_i_vlc.decode(&mut br).unwrap_or(0) as u32;
+                let mut cbp: u8 = 0;
+                for i in 0..6usize {
+                    let mut val = ((code >> (5 - i)) & 1) as u8;
+                    if i < 4 {
+                        let pred = self.wmv2_coded_block_pred(mb_row, mb_col, i);
+                        val ^= pred;
+                        self.wmv2_coded_block_store(mb_row, mb_col, i, val);
+                    }
+                    cbp |= val << (5 - i);
+                }
+                let ac_pred = br.read_bit().unwrap_or(false);
+                if self.wmv2_per_mb_rl_table && cbp != 0 {
+                    let rl_idx = decode012(&mut br);
+                    self.wmv2_rl_table_index = rl_idx;
+                    self.wmv2_rl_chroma_table_index = rl_idx;
+                }
+                for blk in 0..6usize {
+                    let coded = ((cbp >> (5 - blk)) & 1) != 0;
+                    let mut block = self.wmv2_decode_block_intra_ref(
+                        &mut br, mb_row, mb_col, blk, coded, qscale, ac_pred,
+                    )?;
+                    let (is_luma, bx, by, stride, _ph) =
+                        block_coords(mb_row as u32, mb_col as u32, blk, frame.width, frame.height);
+                    let plane: &mut Vec<u8> = if is_luma {
+                        &mut frame.y
+                    } else if blk == 4 {
+                        &mut frame.cb
+                    } else {
+                        &mut frame.cr
+                    };
+                    let dst_off = by * stride + bx;
+                    wmv2dsp::wmv2_idct_put(plane, dst_off, stride, &mut block);
+                }
+            }
+        }
+        Ok(())
+    }
 
     fn wmv2_decode_intra(
         &mut self,

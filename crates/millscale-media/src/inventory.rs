@@ -99,7 +99,7 @@ mod tests {
     }
 
     #[test]
-    fn wmv1_is_inventoried_but_remains_unsupported_for_decode() {
+    fn wmv1_is_inventoried_with_geometry() {
         let p = fixture("wmv1_320x180_4s.wmv");
         let i = probe(&p).unwrap();
         assert_eq!(i.codec, "WMV1");

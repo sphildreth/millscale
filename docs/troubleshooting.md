@@ -52,7 +52,7 @@ independently configurable under Settings → Thumbnails.
 4. Open Diagnostics from the status-bar chip or the command palette to see queue
    depth, decode errors and cache hit rate. It has no default shortcut; assign one
    in Settings → Keyboard Shortcuts if you want one.
-5. `WMV1`, WMV3 and VC-1 are not claimed; 10-bit and 4:2:2/4:4:4 video is refused.
+5. WMV1 keyframes are supported (P pictures and multi-slice/AIC streams are refused); WMV3/VC-1 keyframes are verified, but 10-bit and 4:2:2/4:4:4 video is refused.
    Fragmented MP4, MOV, WebM/VPx and MPEG-TS are not supported. These report an
    explicit reason rather than a fake thumbnail.
 

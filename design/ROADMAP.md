@@ -341,7 +341,7 @@ measurements are in `design/development/SESSION-02.md`.
 | MS-032 — event/worker audit | partial | Decoding off the UI thread and isolated; slow-mount evidence still absent |
 | MS-040 — integrated reliability | partial | 30-minute soak complete with memory plateau and zero worker faults; no Nemo comparison or 1M-entry run; 4K/HEVC latency and >200 MiB aggregate target misses recorded |
 | MS-101 — modern video | partial/passed synthetic | MKV/H.264, MP4/HEVC, MKV/HEVC synthetic tests/decodes; no real corpus |
-| MS-102 — legacy video | partial | AVI/H.264, AVI/MPEG-4 and AVI/MJPEG supported; WMV3 and VC-1 keyframe extraction verified against FFmpeg on real public samples (50.91/50.08 dB); WMV1 still refused |
+| MS-102 — legacy video | partial | AVI/H.264, AVI/MPEG-4 and AVI/MJPEG supported; WMV3 and VC-1 keyframe extraction verified against FFmpeg on real public samples (50.91/50.08 dB); WMV1 keyframes supported through a dedicated header path (50.2 dB vs FFmpeg on the committed synthetic fixture) |
 | MS-103 — UX/visual design | passed (design review pending) | Session 02 refinement, screenshots, per-pane controls, tooltips, settings; named workspaces and rebinding open |
 | MS-104 — previews/metadata | passed (no playback by design) | Duration and codec now cached; Quick Look uses native-size preview; EXIF orientation preserved |
 | MS-106 — named workspaces/rebinding | not started | Retained |

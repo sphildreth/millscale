@@ -31,6 +31,63 @@ pub struct DecodedAudioFrame {
     pub frame: PcmFrameF32,
 }
 
+/// WMV1 (Windows Media Video 7) key-picture decoder.
+///
+/// WMV1 shares the MS-MPEG4 v3 macroblock/intra block layer with WMV2 but has
+/// its own picture header. This wrapper only supports I pictures, which is what
+/// Millscale's keyframe thumbnail path requests.
+pub struct Wmv1Decoder {
+    inner: Wmv2Decoder,
+}
+
+impl Wmv1Decoder {
+    pub fn new(width: u32, height: u32, extradata: &[u8]) -> Self {
+        Self { inner: Wmv2Decoder::new(width, height, extradata) }
+    }
+
+    pub fn width(&self) -> u32 {
+        self.inner.width()
+    }
+
+    pub fn height(&self) -> u32 {
+        self.inner.height()
+    }
+
+    pub fn current_frame(&self) -> &YuvFrame {
+        &self.inner.cur
+    }
+
+    pub fn decode_frame_owned(
+        &mut self,
+        payload: &[u8],
+        is_key_frame: bool,
+        _pts_ms: u32,
+    ) -> Result<Option<YuvFrame>> {
+        if payload.is_empty() {
+            return Ok(None);
+        }
+        if !is_key_frame {
+            return Err(DecoderError::Unsupported(
+                "WMV1 P pictures are not decoded by the thumbnail path".into(),
+            ));
+        }
+        let hdr = crate::decoder::MacroblockDecoder::parse_wmv1_i_header(
+            payload,
+            self.inner.mb_dec.width,
+            self.inner.mb_dec.height,
+        )?;
+        if hdr.inter_intra {
+            return Err(DecoderError::Unsupported(
+                "WMV1 Advanced Intra Coding is not implemented".into(),
+            ));
+        }
+        self.inner
+            .mb_dec
+            .wmv1_decode_intra(payload, &hdr, &mut self.inner.cur)?;
+        Ok(Some(self.inner.cur.clone()))
+    }
+}
+
 /// WMV2 (Windows Media Video 8) decoder.
 ///
 /// The picture header parsing and macroblock decode paths are aligned with upstream.

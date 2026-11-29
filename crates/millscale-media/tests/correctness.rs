@@ -4,7 +4,7 @@
 //! The tests themselves need no ffmpeg, no native library and no network.
 
 use millscale_media::{
-    Container, MediaError, ThumbParams, asf_wmv, color, inventory, mp4_h264, sniff, thumbnail,
+    Container, ThumbParams, asf_wmv, color, inventory, mp4_h264, sniff, thumbnail,
 };
 use std::path::{Path, PathBuf};
 
@@ -202,17 +202,20 @@ fn container_sniffing() {
     );
 }
 
-/// WMV1 is accepted by the container layer but must never be routed through the
-/// WMV2 decoder: that produced partially reconstructed (corrupt) pictures. It is
-/// now an explicit unsupported error until a dedicated decoder ships.
+/// WMV1 has its own picture header but shares the MS-MPEG4 v3 macroblock
+/// layer. The dedicated key-picture path must match the FFmpeg reference
+/// instead of being routed through the WMV2 picture parser.
 #[test]
-fn wmv1_is_refused_explicitly() {
+fn wmv1_keyframe_decodes_through_the_dedicated_path() {
     let f = fixtures().join("wmv1_320x180_4s.wmv");
-    match asf_wmv::decode_keyframe(&f, 50) {
-        Ok(_) => panic!("WMV1 must not publish a picture through the WMV2 path"),
-        Err(MediaError::Unsupported(e)) => assert!(e.contains("WMV1"), "{e}"),
-        Err(e) => panic!("expected unsupported WMV1, got {e:?}"),
-    }
+    let (yuv, codec, _ph) = asf_wmv::decode_keyframe(&f, 50).expect("WMV1 keyframe");
+    assert_eq!(codec, "WMV1");
+    let rgb = color::yuv420_to_rgb(&yuv, color::Matrix::Bt601).unwrap();
+    let (w, h, reference) = read_ppm(&fixtures().join("ref_full_wmv1.ppm"));
+    assert_eq!((yuv.width, yuv.height), (w, h), "dimensions");
+    let p = psnr(&rgb, &reference);
+    eprintln!("wmv1 native PSNR {p:.2} dB");
+    assert!(p >= 45.0, "WMV1 PSNR {p:.2} dB below 45");
 }
 
 /// Regression: a file with 1..7 bytes of padding after the last box must still
