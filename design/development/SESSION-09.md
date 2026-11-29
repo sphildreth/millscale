@@ -86,9 +86,15 @@ reference host in this session. NOT STARTED is explicit.
 8. [ ] WMV1 decode (MS-021/MS-022) — NOT STARTED. Vendored `wmv-decoder` handles
    WMV2/WMV3/WVC1 only; WMV1 needs its own picture header, VLC and motion path
    and a legal FFmpeg-oracle fixture. Also re-verify WMV3/VC-1 coverage.
-9. [ ] Packaging MS-301 — local rpmbuild exists (Session 08). Reproducible-build
-   evidence, clean-room/mock build, install/uninstall tests and release artifacts
-   remain.
+9. [x] Packaging MS-301 — VERIFIED. `scripts/repro-rpm.sh` builds twice in the
+   same absolute topdir with the commit's `SOURCE_DATE_EPOCH`; all three RPMs are
+   byte-identical (SHA-256 recorded). `scripts/cleanroom-rpm.sh` builds,
+   installs (`rpm -i --nosignature`), validates the desktop entry, runs
+   `millscale --help`, removes the package and asserts every path is gone inside
+   a disposable rootless Fedora 45 root. Local artifacts and hashes under
+   `dist/` (ignored); evidence in
+   `design/development/evidence/PACKAGING-2026-11-29.md` and
+   `design/PACKAGING.md`. Signing/publication remain maintainer decisions.
 10. [ ] Verification debt — new `--script`/`--script-log` harness exists; still
     needed: archive inspector/action picker/network add/remove/watch-refresh
     event-path runs, performance benchmarks, fuzz corpus validation, resource

@@ -247,7 +247,7 @@ M3 write operations were approved. Status and evidence are in
 | FO-04 archives | complete for ZIP/TAR/tar.gz/tar.zst create/extract | pure-Rust deps, traversal/link/size guards, atomic staging |
 | FO-05 clipboard/desktop | complete | foreign URI-list paste; internal drag/drop; XDG `Open with…` chooser (search, recommended/default, open-once, explicit default change, shell-free Exec expansion); bidirectional XDND v5 source and target (Enter/Position/Status/Drop/Finished, `text/uri-list`, percent-encoded URIs, TARGETS negotiation, third-party requestor isolation, 3 s drop timeout), verified with an independent Rust client |
 | FO-06 undo | partial | reverse rename/move/Trash/new-folder/copy/extract; redo absent |
-| FO-07 packaging | template only | contrib desktop/spec; no mock build or release acceptance |
+| FO-07 packaging | complete locally | spec + desktop + icon; two byte-identical host builds with SOURCE_DATE_EPOCH; rootless clean-room Fedora root build, rpm install, desktop validation, `--help`, rpm removal; artifacts in `dist/`, evidence in `design/PACKAGING.md`; signing/publication remain maintainer decisions |
 | FO-08 network mounts | complete | mounted-network sidebar and manual locations; user-initiated bounded/cancellable SMB (mDNS + anonymous share listing) and NFS (known-host exports) discovery with per-child deadlines, output caps, no credential storage and no address-range scanning |
 
 Remaining M3/M4 gaps are explicit: native Wayland, packaging acceptance and the

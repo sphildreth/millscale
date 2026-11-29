@@ -11,12 +11,14 @@ Command:
 bash scripts/repro-rpm.sh        # archives HEAD, builds twice in one absolute topdir
 ```
 
-Result (`dist/repro/repro.txt`, `SHA256SUMS`, `epoch.txt`):
+Source commit: `158c417bc0afa237e7eea603a9bcdb4a8e1510db`
+(`SOURCE_DATE_EPOCH=1795991579`). Result (`dist/repro/repro.txt`,
+`SHA256SUMS`, `epoch.txt`):
 
 ```text
-MATCH x86_64/millscale-0.0.1-1.fc45.x86_64.rpm        <sha256>
-MATCH x86_64/millscale-debuginfo-0.0.1-1.fc45.x86_64.rpm <sha256>
-MATCH x86_64/millscale-debugsource-0.0.1-1.fc45.x86_64.rpm <sha256>
+MATCH x86_64/millscale-0.0.1-1.fc45.x86_64.rpm bce1bd72d6746e4087b6b50c7d809c0fc83053dfc687a36aa6acbb35b4f1a3aa
+MATCH x86_64/millscale-debuginfo-0.0.1-1.fc45.x86_64.rpm e21173cd45b17a69b08f7dc82b9eeb68cb5ce82c90eb7c283b66c042570cd457
+MATCH x86_64/millscale-debugsource-0.0.1-1.fc45.x86_64.rpm dbea3d934bbaf2785cc8a83262d8edb536d121f4a972a2f3f23978c1dece986f
 ```
 
 Method details:
@@ -62,9 +64,11 @@ uninstall-verified
 package-not-installed
 ```
 
-Clean-room package hashes (from `dist/cleanroom/SHA256SUMS`; toolchain is
-rustc 1.100.0 in the Fedora 45 root, so these differ from the host-toolchain
-reproducible build):
+Clean-room source commit: `3ae566203fa169f4eeca986d9ba312badb1cc303` (the only
+later commits before `158c417` were this packaging script fix and its evidence;
+no compiled code changed). Clean-room package hashes (from
+`dist/cleanroom/SHA256SUMS`; toolchain is rustc 1.100.0 in the Fedora 45 root,
+so these differ from the host-toolchain reproducible build):
 
 ```text
 e95eb5460598e3d41d4f926759a9fd705ba7488ed4b9141a9e05572576d5754b  millscale-0.0.1-1.fc45.x86_64.rpm
