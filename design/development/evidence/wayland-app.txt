@@ -1,0 +1,41 @@
+Native Wayland application evidence — 2026-11-29
+================================================
+
+Backend: smithay-client-toolkit 0.21 / wayland-client 0.31, xdg-shell + wl_shm.
+Compositor: Weston 15.0.1 nested in X11 (`--backend=x11-backend.so --socket=wayland-ms
+--width=1400 --height=900`). No XWayland was used by Millscale.
+
+1. Explicit backend
+   env XDG_RUNTIME_DIR=<weston> WAYLAND_DISPLAY=wayland-ms \
+       ./target/debug/millscale --backend wayland --left <fixture> --right <fixture> \
+       --exit-after 6
+   observed: exit 0 after ~6.5 s; native window rendered the complete dual-pane UI
+   (screenshot design/ui/implementation/session-09/wayland-app-auto.png was captured
+   from the auto-selection run below; the explicit run rendered identically).
+
+2. Auto backend selection with both WAYLAND_DISPLAY and DISPLAY present
+   (DISPLAY inherited from the X11 host): no Millscale X11 window was created, the
+   app appeared inside Weston. Auto now prefers Wayland whenever WAYLAND_DISPLAY is
+   set. Screenshot: wayland-app-auto.png.
+
+3. Keyboard input through Wayland
+   XTest Ctrl+K delivered to the Weston window; Weston forwarded wl_keyboard to the
+   Wayland client; Millscale opened its command palette (screenshot
+   wayland-app-palette.png). This exercises the real Wayland keysym/modifier path
+   into App::key.
+
+4. X11 regression
+   ./target/debug/millscale --backend x11 ... still renders the full UI on :0
+   (captured separately; no X11 changes were made).
+
+Known defects / not yet verified
+--------------------------------
+- Pointer: wl_pointer Enter is delivered and the surface matches, but the nested
+  Weston X11 backend did not forward synthetic XTest motion/press events to the
+  client, so click/drag behaviour under Wayland is implemented but not exercised
+  here. Needs a compositor/input harness that can inject pointer events.
+- Scale 2: with `weston --scale=2` the first frame was tiled/mis-scaled. Configure
+  size, buffer scale and framebuffer size disagree; must be fixed before claiming
+  HiDPI under Wayland. Scale 1 is correct.
+- Clipboard and data-device drag-and-drop are not implemented on Wayland yet.
+- Session size restore is wired (logical size) but not exercised.

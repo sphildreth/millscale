@@ -88,7 +88,15 @@ reference host in this session. NOT STARTED is explicit.
    with fixtures and screenshots (`f6d1d86`). Live discovery was **not** run
    against the maintainer's network for safety; each query path is covered by
    unit tests and the bounded runner is exercised with cancellation.
-5. [~] Native Wayland backend (MS-203) — IN PROGRESS (phase 1 verified).
+5. [~] Native Wayland backend (MS-203) — IN PROGRESS (phase 2: real app runs
+   natively). `platform::Window` has X11 and Wayland backends; `--backend` and
+   auto-preference for `WAYLAND_DISPLAY`; the real dual-pane UI renders under
+   Weston through wl_shm, Ctrl+K works through wl_keyboard/xkbcommon, and X11
+   still works via `--backend x11`. Known gaps: wayland scale-2 tiling defect,
+   pointer click/drag unverified under synthetic injection, clipboard and DnD
+   not implemented. Evidence: `design/WAYLAND.md`,
+   `design/development/evidence/wayland-app.txt`, screenshots.
+   Phase 1 detail:
    Added Smithay client toolkit + wayland-client; `examples/wayland-smoke.rs`
    creates a native xdg-shell window under nested Weston, renders through
    wl_shm, receives configure/output/seat events and exits cleanly

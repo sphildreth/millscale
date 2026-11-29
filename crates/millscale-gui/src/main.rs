@@ -23,6 +23,7 @@ mod telemetry;
 mod terminal;
 mod theme;
 mod watch;
+mod wayland;
 mod window;
 mod work;
 mod workspaces;

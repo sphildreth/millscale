@@ -1,8 +1,9 @@
 # Native Wayland backend (MS-203)
 
-Status: phase 1 verified 2026-11-29. The application still defaults to X11 until
-the backend is wired into `App`; this file records the chosen architecture and
-what has been proven so the work cannot be mistaken for complete.
+Status: phase 2 verified 2026-11-29 — the real application now runs natively
+under Wayland (window, rendering, keyboard input, auto backend selection, X11
+retained). Clipboard, drag-and-drop, pointer injection verification and Wayland
+HiDPI remain; this file records exactly what is proven.
 
 ## Choice of plumbing
 
@@ -44,20 +45,45 @@ wayland-smoke: ok size=640x480 scale=1 outputs=1 keys=0 motion=0
 Screenshot: `design/ui/implementation/session-09/wayland-smoke.png` (animated
 gradient rendered inside Weston).
 
+## Phase 2 evidence (this commit)
+
+The complete application, not the smoke client, runs under nested Weston with no
+XWayland:
+
+- `platform::Window` now has X11 and Wayland backends; `App` selects with
+  `--backend auto|x11|wayland`, and **auto prefers Wayland whenever
+  `WAYLAND_DISPLAY` is set** (an XWayland `DISPLAY` no longer forces X11).
+- xdg-shell configure drives the logical window size; the backend presents the
+  existing renderer's damage rectangles into a physical wl_shm framebuffer with
+  ARGB conversion and commits them.
+- Keyboard keysyms and modifier state from xkbcommon are routed into the existing
+  `App::key` handler; Ctrl+K opened the real command palette under Weston
+  (`wayland-app-palette.png`).
+- wl_pointer press/release/motion/axis are translated to the existing click,
+  end-drag, motion and wheel handlers. Enter delivery is verified; synthetic
+  pointer injection through the nested X11 Weston backend did not arrive, so
+  click/drag remain unverified in this environment.
+- `wl_output` monitor information, integer buffer scale events, maximized/
+  fullscreen state and logical-size session records are wired. A scale-2 run
+  exposed a tiling defect (configure size vs buffer scale), recorded as a defect
+  to fix before claiming HiDPI on Wayland. Scale 1 is correct.
+- X11 regression checked with `--backend x11` on `:0`.
+
+Screenshots: `design/ui/implementation/session-09/wayland-app-auto.png`,
+`wayland-app-palette.png`. Log: `design/development/evidence/wayland-app.txt`.
+
 ## Remaining phases
 
-1. `platform.rs`: `Window` enum (X11/Wayland) plus neutral event wrapper; change
-   `App.x` to the enum, keeping the X11 event path byte-for-byte.
-2. Wayland backend integrated with `App`: shared CPU framebuffer, damage-aware
-   presentation, resize/configure → logical size, integer scale, output monitors,
-   keyboard keysym → existing `App::key`, pointer/motion/axis → existing handlers,
-   maximized/fullscreen state and size-only session restoration.
+1. Fix the integer-scale tiling defect and add fractional scaling
+   (`wp_fractional_scale_v1`/`wp_viewporter`); validate 100–250% under Wayland.
+2. Pointer verification: add an injectable Wayland input harness (or run under a
+   compositor with virtual-pointer support) and exercise click, drag, wheel,
+   resize and focus changes.
 3. Clipboard: wl_data_device source/offer for text and `text/uri-list`, matching
    the X11 copy/cut semantics and selection-loss events.
 4. Drag-and-drop: data-device source (drag selected files out) and target (drop
    into a pane) with the same copy-only negotiation and confirmation path as
    XDND.
-5. Fractional scaling and validation at 100–250% under Wayland; screenshots and
-   scripted input evidence; Wayland-specific tests in `cargo test`.
-6. Packaging: install the Wayland-enabled binary in the clean-room root; verify
-   both display servers remain supported (X11 retained).
+5. Session restoration and resize verification; Wayland-specific tests.
+6. Packaging: clean-room build with `wayland-devel`/`libxkbcommon-devel` (added
+   to BuildRequires) and runtime `Requires` generated from ELF dependencies.

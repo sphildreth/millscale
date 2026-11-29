@@ -26,6 +26,7 @@ use crate::config::{
 use crate::geom::Rect;
 use crate::icons::Icon;
 use crate::keymap::{self, Chord, Context, Keymap, Profile};
+use crate::platform::{BackendKind, Event as PlatformEvent};
 use crate::theme::{self, Metrics};
 use crate::work::{MetaReq, Msg, TextReq, Work};
 
@@ -89,6 +90,9 @@ pub struct Args {
     pub discovery_fixture: Option<PathBuf>,
     /// Explicit logical scale override for scaling validation.
     pub ui_scale: Option<f32>,
+    /// Window-system backend selection (`auto` prefers Wayland only on a
+    /// Wayland-only session; X11 remains the default when both are present).
+    pub backend: BackendKind,
 }
 
 /// One step of the deterministic UI harness. It drives the same `key`, `click`
@@ -165,6 +169,7 @@ impl Default for Args {
             xdnd_drag: None,
             discovery_fixture: None,
             ui_scale: None,
+            backend: BackendKind::Auto,
         }
     }
 }
@@ -282,6 +287,13 @@ pub fn parse_args() -> Args {
             "--script-log" => a.script_log = val().map(PathBuf::from),
             "--discovery-fixture" => a.discovery_fixture = val().map(PathBuf::from),
             "--ui-scale" => a.ui_scale = val().and_then(|v| v.parse().ok()),
+            "--backend" => {
+                a.backend = match val().as_deref() {
+                    Some("wayland") => BackendKind::Wayland,
+                    Some("x11") => BackendKind::X11,
+                    _ => BackendKind::Auto,
+                }
+            }
             "--xdnd-drag" => {
                 a.xdnd_drag = val().and_then(|v| {
                     let v = v.trim();
@@ -1154,6 +1166,7 @@ impl App {
             crate::window::WindowRecord::load()
         };
         let mut x = crate::platform::Window::open(
+            args.backend,
             args.w,
             args.h,
             "Millscale",
@@ -1163,7 +1176,7 @@ impl App {
         x.set_title("Millscale");
         let ui_scale = cfg
             .ui_scale
-            .or_else(|| x.xft_dpi().map(|dpi| dpi / 96.0))
+            .or_else(|| x.recommended_scale())
             .map(|s| s.clamp(1.0, 2.5))
             .unwrap_or(1.0);
         x.set_scale(ui_scale);
@@ -5032,9 +5045,65 @@ impl App {
 
     // ------------------------------------------------------------ events
 
-    pub fn handle_event(&mut self, ev: crate::platform::Event) {
+    pub fn handle_event(&mut self, ev: PlatformEvent) {
         match ev {
-            crate::platform::Event::X11(ev) => self.handle_x11_event(ev),
+            PlatformEvent::X11(ev) => self.handle_x11_event(ev),
+            PlatformEvent::Wayland(ev) => self.handle_wayland_event(ev),
+        }
+    }
+
+    /// Translate the native Wayland backend's events into the same application
+    /// handlers the X11 path uses.
+    fn handle_wayland_event(&mut self, ev: crate::wayland::Event) {
+        use crate::wayland::Event as W;
+        match ev {
+            W::Configure { width, height } => {
+                self.x.w = width;
+                self.x.h = height;
+                let pw = (width as f32 * self.ui_scale).round() as i32;
+                let ph = (height as f32 * self.ui_scale).round() as i32;
+                self.window_normal = Some(Rect::new(0, 0, pw.max(1), ph.max(1)));
+                self.window_state = self.x.window_state();
+                self.window_dirty = true;
+                self.invalidate_all();
+            }
+            W::Close => self.running = false,
+            W::Redraw => self.invalidate_all(),
+            W::Key {
+                keysym,
+                mods,
+                repeat,
+            } => self.key(keysym, mods.shift, mods.ctrl, mods.alt, mods.logo, repeat),
+            W::PointerPress {
+                x,
+                y,
+                button,
+                ctrl,
+                shift,
+                ..
+            } => match button {
+                1 => self.click(x, y, ctrl, shift),
+                2 => self.middle_click(x, y),
+                3 => self.context_click(x, y),
+                _ => {}
+            },
+            W::PointerRelease { x, y, shift, time } => self.end_drag(x, y, shift, time),
+            W::Motion { x, y } => self.motion(x, y),
+            W::Axis {
+                x,
+                y,
+                vertical,
+                ctrl,
+            } => self.wheel(x, y, vertical, ctrl),
+            W::ScaleChanged(scale) => {
+                if self.cfg.ui_scale.is_none() {
+                    self.ui_scale = (scale as f32).clamp(1.0, 2.5);
+                    self.x.set_scale(self.ui_scale);
+                    self.brand = BrandMark::load((28.0 * self.ui_scale).round() as u32);
+                    self.content.bump_generation();
+                    self.invalidate_all();
+                }
+            }
         }
     }
 
@@ -11154,7 +11223,7 @@ impl App {
                 self.ui_scale = self
                     .cfg
                     .ui_scale
-                    .or_else(|| self.x.xft_dpi().map(|dpi| dpi / 96.0))
+                    .or_else(|| self.x.recommended_scale())
                     .map(|s| s.clamp(1.0, 2.5))
                     .unwrap_or(1.0);
                 self.x.set_scale(self.ui_scale);

@@ -20,10 +20,20 @@ use crate::x11::{ClipboardAtoms, WmAtoms, X11, XdndAtoms};
 
 pub enum Backend {
     X11(X11),
+    Wayland(crate::wayland::Wayland),
 }
 
 pub enum Event {
     X11(x11rb::protocol::Event),
+    Wayland(crate::wayland::Event),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum BackendKind {
+    #[default]
+    Auto,
+    X11,
+    Wayland,
 }
 
 pub struct Window {
@@ -41,12 +51,23 @@ pub struct Window {
 
 impl Window {
     pub fn open(
+        kind: BackendKind,
         width: u16,
         height: u16,
         title: &str,
         placement: WindowPlacement,
         record: Option<&WindowRecord>,
     ) -> Result<Self, Box<dyn std::error::Error>> {
+        let use_wayland = match kind {
+            BackendKind::X11 => false,
+            BackendKind::Wayland => true,
+            // Prefer native Wayland whenever the session exposes one; XWayland
+            // may also set DISPLAY, and that must not silently select X11.
+            BackendKind::Auto => std::env::var_os("WAYLAND_DISPLAY").is_some(),
+        };
+        if use_wayland {
+            return Self::open_wayland(width, height, title, placement, record);
+        }
         let x = X11::open(width, height, title, placement, record)?;
         let w = x.w;
         let h = x.h;
@@ -67,64 +88,138 @@ impl Window {
         })
     }
 
-    fn x11(&self) -> &X11 {
-        match &self.backend {
-            Backend::X11(x) => x,
+    fn open_wayland(
+        width: u16,
+        height: u16,
+        title: &str,
+        placement: WindowPlacement,
+        record: Option<&WindowRecord>,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
+        let (mut width, mut height) = (width, height);
+        if placement == WindowPlacement::Restore
+            && let Some(r) = record
+            && r.w > 0
+            && r.h > 0
+        {
+            // Wayland compositors control position, not size; restore size only.
+            width = r.w.clamp(1, u16::MAX as i32) as u16;
+            height = r.h.clamp(1, u16::MAX as i32) as u16;
         }
-    }
-    fn x11_mut(&mut self) -> &mut X11 {
-        match &mut self.backend {
-            Backend::X11(x) => x,
+        let wl = crate::wayland::Wayland::open(width, height, title)?;
+        if let Some(r) = record {
+            match r.state {
+                WindowState::Maximized => wl.set_maximized(),
+                WindowState::Fullscreen => wl.set_fullscreen(),
+                WindowState::Normal => {}
+            }
         }
+        let monitors = wl.monitors().to_vec();
+        let initial_state = match record.map(|r| r.state) {
+            Some(WindowState::Maximized) => WindowState::Maximized,
+            Some(WindowState::Fullscreen) => WindowState::Fullscreen,
+            _ => WindowState::Normal,
+        };
+        Ok(Self {
+            w: width,
+            h: height,
+            atoms: zero_wm_atoms(),
+            clipboard_atoms: zero_clipboard_atoms(),
+            xdnd: zero_xdnd_atoms(),
+            monitors,
+            initial_state,
+            backend: Backend::Wayland(wl),
+        })
     }
 
     pub fn poll_event(&mut self) -> Option<Event> {
-        self.x11_mut().poll_event().map(Event::X11)
+        match &mut self.backend {
+            Backend::X11(x) => x.poll_event().map(Event::X11),
+            Backend::Wayland(w) => w.poll_event().map(Event::Wayland),
+        }
     }
 
     /// Block until input or timeout. The X11 backend polls its socket; a Wayland
     /// backend will dispatch its event loop here.
-    pub fn wait(&self, timeout_ms: i32) {
-        crate::x11::wait_readable(self.x11().fd(), timeout_ms);
+    pub fn wait(&mut self, timeout_ms: i32) {
+        match &mut self.backend {
+            Backend::X11(x) => crate::x11::wait_readable(x.fd(), timeout_ms),
+            Backend::Wayland(w) => w.wait(timeout_ms),
+        }
     }
 
-    pub fn flush(&self) {
-        self.x11().flush();
+    pub fn flush(&mut self) {
+        match &mut self.backend {
+            Backend::X11(x) => x.flush(),
+            Backend::Wayland(w) => w.flush(),
+        }
     }
     pub fn set_title(&self, title: &str) {
-        self.x11().set_title(title);
+        match &self.backend {
+            Backend::X11(x) => x.set_title(title),
+            Backend::Wayland(w) => w.set_title(title),
+        }
     }
     pub fn set_scale(&mut self, scale: f32) {
-        self.x11_mut().set_scale(scale);
+        match &mut self.backend {
+            Backend::X11(x) => x.set_scale(scale),
+            Backend::Wayland(w) => w.set_scale(scale),
+        }
     }
-    pub fn xft_dpi(&self) -> Option<f32> {
-        self.x11().xft_dpi()
+    /// Backend-suggested scale (Xft.dpi on X11, compositor output scale on
+    /// Wayland). `None` means "no opinion/auto 1.0".
+    pub fn recommended_scale(&self) -> Option<f32> {
+        match &self.backend {
+            Backend::X11(x) => x.xft_dpi().map(|dpi| dpi / 96.0),
+            Backend::Wayland(w) => Some(w.scale),
+        }
     }
     pub fn window_geometry(&self) -> Option<(i32, i32, u16, u16)> {
-        self.x11().window_geometry()
+        match &self.backend {
+            Backend::X11(x) => x.window_geometry(),
+            Backend::Wayland(w) => w.window_geometry(),
+        }
     }
     pub fn window_state(&self) -> WindowState {
-        self.x11().window_state()
+        match &self.backend {
+            Backend::X11(x) => x.window_state(),
+            Backend::Wayland(w) => w.window_state(),
+        }
     }
     pub fn put_image(&mut self, x: i32, y: i32, w: u32, h: u32, px: &[Px]) {
-        self.x11_mut().put_image(x, y, w, h, px);
+        match &mut self.backend {
+            Backend::X11(b) => b.put_image(x, y, w, h, px),
+            Backend::Wayland(b) => b.put_image(x, y, w, h, px),
+        }
     }
     pub fn copy_area(&self, src_y: i32, dst_y: i32, x: i32, w: u32, h: u32) {
-        self.x11().copy_area(src_y, dst_y, x, w, h);
+        match &self.backend {
+            Backend::X11(b) => b.copy_area(src_y, dst_y, x, w, h),
+            Backend::Wayland(b) => b.copy_area(src_y, dst_y, x, w, h),
+        }
     }
     pub fn keysym(&self, keycode: u8, shift: bool) -> Option<u32> {
-        self.x11().keys.lookup(keycode, shift)
+        match &self.backend {
+            Backend::X11(x) => x.keys.lookup(keycode, shift),
+            Backend::Wayland(_) => None,
+        }
     }
 
     // ------------------------------------------------------------- clipboard
     pub fn own_clipboard(&self) {
-        self.x11().own_clipboard();
+        if let Backend::X11(x) = &self.backend {
+            x.own_clipboard();
+        }
     }
     pub fn request_uri_list(&self) {
-        self.x11().request_uri_list();
+        if let Backend::X11(x) = &self.backend {
+            x.request_uri_list();
+        }
     }
     pub fn read_paste_property(&self) -> Option<String> {
-        self.x11().read_paste_property()
+        match &self.backend {
+            Backend::X11(x) => x.read_paste_property(),
+            Backend::Wayland(_) => None,
+        }
     }
     pub fn respond_selection(
         &self,
@@ -133,49 +228,80 @@ impl Window {
         files: Option<&[std::path::PathBuf]>,
         cut: bool,
     ) {
-        self.x11().respond_selection(ev, text, files, cut);
+        if let Backend::X11(x) = &self.backend {
+            x.respond_selection(ev, text, files, cut);
+        }
     }
 
     // ----------------------------------------------------------------- XDND
     pub fn grab_drag(&self) {
-        self.x11().grab_drag();
+        if let Backend::X11(x) = &self.backend {
+            x.grab_drag();
+        }
     }
     pub fn ungrab_drag(&self) {
-        self.x11().ungrab_drag();
+        if let Backend::X11(x) = &self.backend {
+            x.ungrab_drag();
+        }
     }
     pub fn pointer_root(&self) -> Option<(i16, i16)> {
-        self.x11().pointer_root()
+        match &self.backend {
+            Backend::X11(x) => x.pointer_root(),
+            Backend::Wayland(_) => None,
+        }
     }
     pub fn find_xdnd_target(&self) -> Option<u32> {
-        self.x11().find_xdnd_target()
+        match &self.backend {
+            Backend::X11(x) => x.find_xdnd_target(),
+            Backend::Wayland(_) => None,
+        }
     }
     pub fn root_to_local(&self, x: i16, y: i16) -> Option<(i32, i32)> {
-        self.x11().root_to_local(x, y)
+        match &self.backend {
+            Backend::X11(b) => b.root_to_local(x, y),
+            Backend::Wayland(_) => None,
+        }
     }
     pub fn xdnd_offers_uri_list(&self, source: u32, more: bool, types: [u32; 3]) -> bool {
-        self.x11().xdnd_offers_uri_list(source, more, types)
+        match &self.backend {
+            Backend::X11(x) => x.xdnd_offers_uri_list(source, more, types),
+            Backend::Wayland(_) => false,
+        }
     }
     pub fn own_xdnd_selection(&self) {
-        self.x11().own_xdnd_selection();
+        if let Backend::X11(x) = &self.backend {
+            x.own_xdnd_selection();
+        }
     }
     pub fn xdnd_enter(&self, target: u32, types: &[Atom]) {
-        self.x11().xdnd_enter(target, types);
+        if let Backend::X11(x) = &self.backend {
+            x.xdnd_enter(target, types);
+        }
     }
     pub fn xdnd_position(&self, target: u32, root_x: i16, root_y: i16, action: Atom, time: u32) {
-        self.x11()
-            .xdnd_position(target, root_x, root_y, action, time);
+        if let Backend::X11(x) = &self.backend {
+            x.xdnd_position(target, root_x, root_y, action, time);
+        }
     }
     pub fn xdnd_leave(&self, target: u32) {
-        self.x11().xdnd_leave(target);
+        if let Backend::X11(x) = &self.backend {
+            x.xdnd_leave(target);
+        }
     }
     pub fn xdnd_drop(&self, target: u32, time: u32) {
-        self.x11().xdnd_drop(target, time);
+        if let Backend::X11(x) = &self.backend {
+            x.xdnd_drop(target, time);
+        }
     }
     pub fn xdnd_status(&self, source: u32, accept: bool, action: Atom) {
-        self.x11().xdnd_status(source, accept, action);
+        if let Backend::X11(x) = &self.backend {
+            x.xdnd_status(source, accept, action);
+        }
     }
     pub fn xdnd_finished(&self, source: u32, success: bool, action: Atom) {
-        self.x11().xdnd_finished(source, success, action);
+        if let Backend::X11(x) = &self.backend {
+            x.xdnd_finished(source, success, action);
+        }
     }
     pub fn respond_xdnd_selection(
         &self,
@@ -183,15 +309,64 @@ impl Window {
         uris: &[String],
         action: Atom,
     ) -> bool {
-        self.x11().respond_xdnd_selection(ev, uris, action)
+        match &self.backend {
+            Backend::X11(x) => x.respond_xdnd_selection(ev, uris, action),
+            Backend::Wayland(_) => false,
+        }
     }
     pub fn refuse_selection(&self, ev: &SelectionRequestEvent) {
-        self.x11().refuse_selection(ev);
+        if let Backend::X11(x) = &self.backend {
+            x.refuse_selection(ev);
+        }
     }
     pub fn request_xdnd_uris(&self, time: u32) {
-        self.x11().request_xdnd_uris(time);
+        if let Backend::X11(x) = &self.backend {
+            x.request_xdnd_uris(time);
+        }
     }
     pub fn read_xdnd_property(&self) -> Option<String> {
-        self.x11().read_xdnd_property()
+        match &self.backend {
+            Backend::X11(x) => x.read_xdnd_property(),
+            Backend::Wayland(_) => None,
+        }
+    }
+}
+
+fn zero_wm_atoms() -> WmAtoms {
+    WmAtoms {
+        wm_delete: 0,
+        wm_protocols: 0,
+        net_wm_state: 0,
+        max_vert: 0,
+        max_horz: 0,
+        fullscreen: 0,
+    }
+}
+fn zero_clipboard_atoms() -> ClipboardAtoms {
+    ClipboardAtoms {
+        clipboard: 0,
+        targets: 0,
+        utf8: 0,
+        text_plain: 0,
+        uri_list: 0,
+        paste_prop: 0,
+        gnome_copied: 0,
+        kde_cut: 0,
+    }
+}
+fn zero_xdnd_atoms() -> XdndAtoms {
+    XdndAtoms {
+        aware: 0,
+        enter: 0,
+        position: 0,
+        status: 0,
+        leave: 0,
+        drop: 0,
+        finished: 0,
+        selection: 0,
+        type_list: 0,
+        action_copy: 0,
+        action_move: 0,
+        data_prop: 0,
     }
 }

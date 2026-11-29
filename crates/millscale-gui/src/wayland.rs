@@ -1,0 +1,656 @@
+//! Native Wayland backend (MS-203 phase 2).
+//!
+//! Built on the Smithay client toolkit: xdg-shell window lifecycle, wl_shm
+//! software rendering, wl_seat keyboard (xkbcommon layouts) and pointer, and
+//! wl_output display information. The renderer and `App` keep working in logical
+//! coordinates; this module owns the physical shared-memory framebuffer and
+//! presents damaged frames. Clipboard and drag-and-drop are follow-up phases.
+//!
+//! No XWayland: when this backend is active the process talks the Wayland
+//! protocol directly.
+
+use std::collections::VecDeque;
+use std::time::Duration;
+
+use smithay_client_toolkit::{
+    compositor::{CompositorHandler, CompositorState},
+    delegate_registry,
+    output::{OutputHandler, OutputState},
+    registry::{ProvidesRegistryState, RegistryState},
+    registry_handlers,
+    seat::{
+        Capability, SeatHandler, SeatState,
+        keyboard::{KeyEvent, KeyboardHandler, Keysym, Modifiers, RawModifiers},
+        pointer::{PointerEvent, PointerEventKind, PointerHandler},
+    },
+    shell::{
+        WaylandSurface,
+        xdg::{
+            XdgShell,
+            window::{Window, WindowConfigure, WindowDecorations, WindowHandler},
+        },
+    },
+    shm::{
+        Shm, ShmHandler,
+        slot::{Buffer, SlotPool},
+    },
+};
+use wayland_client::{
+    Connection, QueueHandle,
+    globals::registry_queue_init,
+    protocol::{wl_keyboard, wl_output, wl_pointer, wl_seat, wl_shm, wl_surface},
+};
+
+use crate::gfx::Px;
+use crate::window::{Monitor, WindowState};
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Mods {
+    pub ctrl: bool,
+    pub shift: bool,
+    pub alt: bool,
+    pub logo: bool,
+}
+
+#[derive(Clone, Debug)]
+pub enum Event {
+    Configure {
+        width: u16,
+        height: u16,
+    },
+    Close,
+    Redraw,
+    Key {
+        keysym: u32,
+        mods: Mods,
+        repeat: bool,
+    },
+    PointerPress {
+        x: i32,
+        y: i32,
+        button: u8,
+        ctrl: bool,
+        shift: bool,
+    },
+    PointerRelease {
+        x: i32,
+        y: i32,
+        shift: bool,
+        time: u32,
+    },
+    Motion {
+        x: i32,
+        y: i32,
+    },
+    Axis {
+        x: i32,
+        y: i32,
+        vertical: i32,
+        ctrl: bool,
+    },
+    ScaleChanged(i32),
+}
+
+pub struct Wayland {
+    conn: Connection,
+    event_loop: smithay_client_toolkit::reexports::calloop::EventLoop<'static, State>,
+    qh: QueueHandle<State>,
+    state: State,
+    pub scale: f32,
+}
+
+impl Wayland {
+    pub fn open(width: u16, height: u16, title: &str) -> Result<Self, Box<dyn std::error::Error>> {
+        let conn = Connection::connect_to_env()?;
+        let (globals, event_queue) = registry_queue_init(&conn)?;
+        let qh = event_queue.handle();
+        let event_loop: smithay_client_toolkit::reexports::calloop::EventLoop<'static, State> =
+            smithay_client_toolkit::reexports::calloop::EventLoop::try_new()?;
+        smithay_client_toolkit::reexports::calloop_wayland_source::WaylandSource::new(
+            conn.clone(),
+            event_queue,
+        )
+        .insert(event_loop.handle())?;
+        let compositor = CompositorState::bind(&globals, &qh)?;
+        let xdg_shell = XdgShell::bind(&globals, &qh)?;
+        let shm = Shm::bind(&globals, &qh)?;
+        let surface = compositor.create_surface(&qh);
+        let window = xdg_shell.create_window(surface, WindowDecorations::RequestServer, &qh);
+        window.set_title(title);
+        window.set_app_id("org.millscale.Millscale");
+        window.set_min_size(Some((320, 200)));
+        window.commit();
+        let pool = SlotPool::new((width as usize * height as usize * 4).max(4096), &shm)?;
+        let mut state = State {
+            registry_state: RegistryState::new(&globals),
+            seat_state: SeatState::new(&globals, &qh),
+            output_state: OutputState::new(&globals, &qh),
+            shm,
+            window,
+            pool,
+            buffer: None,
+            width,
+            height,
+            configured: false,
+            first_configure: true,
+            events: VecDeque::new(),
+            fb: vec![0; width as usize * height as usize],
+            fb_w: width as u32,
+            fb_h: height as u32,
+            scale: 1,
+            surface_scale: 1,
+            maximized: false,
+            fullscreen: false,
+            monitors: Vec::new(),
+            mods: Mods::default(),
+            keys: 0,
+            pointer: (0, 0),
+        };
+        state.refresh_monitors();
+        Ok(Self {
+            conn,
+            event_loop,
+            qh,
+            state,
+            scale: 1.0,
+        })
+    }
+
+    /// Pump the compositor event loop for up to `timeout_ms`.
+    pub fn dispatch(&mut self, timeout_ms: i32) {
+        let timeout = Duration::from_millis(timeout_ms.max(0) as u64);
+        let _ = self.event_loop.dispatch(timeout, &mut self.state);
+        self.sync_framebuffer();
+    }
+
+    pub fn poll_event(&mut self) -> Option<Event> {
+        self.state.events.pop_front()
+    }
+
+    fn sync_framebuffer(&mut self) {
+        let scale = self.state.scale.max(1) as u32;
+        let w = self.state.width as u32 * scale;
+        let h = self.state.height as u32 * scale;
+        if self.state.fb_w != w || self.state.fb_h != h {
+            self.state.fb_w = w;
+            self.state.fb_h = h;
+            self.state.fb = vec![0; (w as usize * h as usize).max(1)];
+            self.state.buffer = None;
+            let _ = self
+                .state
+                .pool
+                .resize((w as usize * h as usize * 8).max(4096));
+        }
+        if self.state.surface_scale != self.state.scale {
+            self.state.surface_scale = self.state.scale;
+            self.state
+                .window
+                .wl_surface()
+                .set_buffer_scale(self.state.scale);
+        }
+    }
+
+    pub fn set_scale(&mut self, scale: f32) {
+        let s = scale.clamp(1.0, 3.0).round() as i32;
+        if s != self.state.scale {
+            self.state.scale = s;
+            self.scale = s as f32;
+            self.sync_framebuffer();
+        }
+    }
+
+    pub fn set_title(&self, title: &str) {
+        self.state.window.set_title(title);
+    }
+
+    pub fn set_maximized(&self) {
+        self.state.window.set_maximized();
+    }
+
+    pub fn set_fullscreen(&self) {
+        self.state.window.set_fullscreen(None);
+    }
+
+    pub fn window_state(&self) -> WindowState {
+        if self.state.fullscreen {
+            WindowState::Fullscreen
+        } else if self.state.maximized {
+            WindowState::Maximized
+        } else {
+            WindowState::Normal
+        }
+    }
+
+    pub fn window_geometry(&self) -> Option<(i32, i32, u16, u16)> {
+        // Wayland compositors own placement; only the logical size is meaningful
+        // for session restoration.
+        Some((0, 0, self.state.width.max(1), self.state.height.max(1)))
+    }
+
+    pub fn monitors(&self) -> &[Monitor] {
+        &self.state.monitors
+    }
+
+    pub fn put_image(&mut self, x: i32, y: i32, w: u32, h: u32, px: &[Px]) {
+        let s = self.state.scale.max(1);
+        let (fx, fy) = (x * s, y * s);
+        let (fw, fh) = (w as i32 * s, h as i32 * s);
+        let fw = fw.min(self.state.fb_w as i32 - fx).max(0);
+        let fh = fh.min(self.state.fb_h as i32 - fy).max(0);
+        if fw <= 0 || fh <= 0 {
+            return;
+        }
+        let stride = self.state.fb_w as usize;
+        for row in 0..fh as usize {
+            let src = row * w as usize;
+            let dst = (fy as usize + row) * stride + fx as usize;
+            let n = fw as usize;
+            if src + n <= px.len() && dst + n <= self.state.fb.len() {
+                for i in 0..n {
+                    self.state.fb[dst + i] = (px[src + i] & 0x00ff_ffff) | 0xff00_0000;
+                }
+            }
+        }
+    }
+
+    pub fn copy_area(&self, _src_y: i32, _dst_y: i32, _x: i32, _w: u32, _h: u32) {
+        // The CPU framebuffer already contains the scrolled state after the next
+        // full paint; incremental server-side scroll copies are unnecessary on
+        // the shared-memory path.
+    }
+
+    pub fn flush(&mut self) {
+        if !self.state.configured {
+            self.conn.flush().ok();
+            return;
+        }
+        self.state.present(&self.qh);
+        self.conn.flush().ok();
+    }
+
+    pub fn wait(&mut self, timeout_ms: i32) {
+        self.dispatch(timeout_ms);
+    }
+}
+
+struct State {
+    registry_state: RegistryState,
+    seat_state: SeatState,
+    output_state: OutputState,
+    shm: Shm,
+    window: Window,
+    pool: SlotPool,
+    buffer: Option<Buffer>,
+    width: u16,
+    height: u16,
+    scale: i32,
+    surface_scale: i32,
+    configured: bool,
+    first_configure: bool,
+    maximized: bool,
+    fullscreen: bool,
+    events: VecDeque<Event>,
+    fb: Vec<u32>,
+    fb_w: u32,
+    fb_h: u32,
+    monitors: Vec<Monitor>,
+    mods: Mods,
+    keys: u32,
+    pointer: (i32, i32),
+}
+
+impl State {
+    fn refresh_monitors(&mut self) {
+        self.monitors.clear();
+        for output in self.output_state.outputs() {
+            if let Some(info) = self.output_state.info(&output) {
+                let (x, y) = info.logical_position.unwrap_or((0, 0));
+                let (w, h) = info.logical_size.unwrap_or((0, 0));
+                self.monitors.push(Monitor {
+                    name: if info.model.is_empty() {
+                        info.make.clone()
+                    } else {
+                        info.model.clone()
+                    },
+                    x,
+                    y,
+                    w,
+                    h,
+                    primary: self.monitors.is_empty(),
+                });
+            }
+        }
+    }
+
+    fn present(&mut self, qh: &QueueHandle<Self>) {
+        let w = self.fb_w.max(1);
+        let h = self.fb_h.max(1);
+        let stride = w as i32 * 4;
+        if self.buffer.is_none() {
+            let size = (w as usize * h as usize * 8).max(4096);
+            match SlotPool::new(size, &self.shm) {
+                Ok(pool) => self.pool = pool,
+                Err(_) => return,
+            }
+            match self
+                .pool
+                .create_buffer(w as i32, h as i32, stride, wl_shm::Format::Argb8888)
+            {
+                Ok((b, _)) => self.buffer = Some(b),
+                Err(_) => return,
+            }
+        }
+        let buffer = self.buffer.as_ref().unwrap();
+        let canvas = match self.pool.canvas(buffer) {
+            Some(c) => c,
+            None => {
+                // Compositor still holds the previous buffer: allocate another.
+                match self
+                    .pool
+                    .create_buffer(w as i32, h as i32, stride, wl_shm::Format::Argb8888)
+                {
+                    Ok((b, c)) => {
+                        self.buffer = Some(b);
+                        c
+                    }
+                    Err(_) => return,
+                }
+            }
+        };
+        for (dst, src) in canvas
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip(self.fb.iter().copied())
+        {
+            *dst = [
+                (src & 0xff) as u8,
+                ((src >> 8) & 0xff) as u8,
+                ((src >> 16) & 0xff) as u8,
+                0xff,
+            ];
+        }
+        self.window
+            .wl_surface()
+            .damage_buffer(0, 0, w as i32, h as i32);
+        if let Some(b) = self.buffer.as_ref() {
+            let _ = b.attach_to(self.window.wl_surface());
+        }
+        self.window.commit();
+        let _ = qh;
+    }
+}
+
+impl CompositorHandler for State {
+    fn scale_factor_changed(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_surface::WlSurface,
+        factor: i32,
+    ) {
+        if factor != self.scale {
+            self.scale = factor.max(1);
+            self.events.push_back(Event::ScaleChanged(self.scale));
+        }
+    }
+    fn transform_changed(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_surface::WlSurface,
+        _: wl_output::Transform,
+    ) {
+    }
+    fn frame(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: u32) {
+        self.events.push_back(Event::Redraw);
+    }
+    fn surface_enter(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_surface::WlSurface,
+        _: &wl_output::WlOutput,
+    ) {
+    }
+    fn surface_leave(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_surface::WlSurface,
+        _: &wl_output::WlOutput,
+    ) {
+    }
+}
+
+impl OutputHandler for State {
+    fn output_state(&mut self) -> &mut OutputState {
+        &mut self.output_state
+    }
+    fn new_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {
+        self.refresh_monitors();
+        self.events.push_back(Event::Redraw);
+    }
+    fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {
+        self.refresh_monitors();
+    }
+    fn output_destroyed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {
+        self.refresh_monitors();
+    }
+}
+
+impl WindowHandler for State {
+    fn request_close(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &Window) {
+        self.events.push_back(Event::Close);
+    }
+    fn configure(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &Window,
+        configure: WindowConfigure,
+        _serial: u32,
+    ) {
+        if let Some(w) = configure.new_size.0 {
+            self.width = w.get().min(u16::MAX as u32) as u16;
+        }
+        if let Some(h) = configure.new_size.1 {
+            self.height = h.get().min(u16::MAX as u32) as u16;
+        }
+        self.maximized = configure
+            .state
+            .contains(smithay_client_toolkit::reexports::csd_frame::WindowState::MAXIMIZED);
+        self.fullscreen = configure
+            .state
+            .contains(smithay_client_toolkit::reexports::csd_frame::WindowState::FULLSCREEN);
+        self.configured = true;
+        self.first_configure = false;
+        self.buffer = None;
+        self.events.push_back(Event::Configure {
+            width: self.width,
+            height: self.height,
+        });
+    }
+}
+
+impl SeatHandler for State {
+    fn seat_state(&mut self) -> &mut SeatState {
+        &mut self.seat_state
+    }
+    fn new_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat) {}
+    fn new_capability(
+        &mut self,
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+        seat: wl_seat::WlSeat,
+        capability: Capability,
+    ) {
+        if capability == Capability::Keyboard {
+            let _ = self.seat_state.get_keyboard(qh, &seat, None);
+        }
+        if capability == Capability::Pointer {
+            let _ = self.seat_state.get_pointer(qh, &seat);
+        }
+    }
+    fn remove_capability(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: wl_seat::WlSeat,
+        _: Capability,
+    ) {
+    }
+    fn remove_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat) {}
+}
+
+impl KeyboardHandler for State {
+    fn enter(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_keyboard::WlKeyboard,
+        _: &wl_surface::WlSurface,
+        _: u32,
+        _: &[u32],
+        _: &[Keysym],
+    ) {
+    }
+    fn leave(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_keyboard::WlKeyboard,
+        _: &wl_surface::WlSurface,
+        _: u32,
+    ) {
+    }
+    fn press_key(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_keyboard::WlKeyboard,
+        _: u32,
+        event: KeyEvent,
+    ) {
+        self.keys += 1;
+        self.events.push_back(Event::Key {
+            keysym: event.keysym.raw(),
+            mods: self.mods,
+            repeat: false,
+        });
+    }
+    fn repeat_key(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_keyboard::WlKeyboard,
+        _: u32,
+        event: KeyEvent,
+    ) {
+        self.events.push_back(Event::Key {
+            keysym: event.keysym.raw(),
+            mods: self.mods,
+            repeat: true,
+        });
+    }
+    fn release_key(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_keyboard::WlKeyboard,
+        _: u32,
+        _: KeyEvent,
+    ) {
+    }
+    fn update_modifiers(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_keyboard::WlKeyboard,
+        _: u32,
+        modifiers: Modifiers,
+        _: RawModifiers,
+        _: u32,
+    ) {
+        self.mods = Mods {
+            ctrl: modifiers.ctrl,
+            shift: modifiers.shift,
+            alt: modifiers.alt,
+            logo: modifiers.logo,
+        };
+    }
+}
+
+impl PointerHandler for State {
+    fn pointer_frame(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_pointer::WlPointer,
+        events: &[PointerEvent],
+    ) {
+        for event in events {
+            if &event.surface != self.window.wl_surface() {
+                continue;
+            }
+            let x = event.position.0.round() as i32;
+            let y = event.position.1.round() as i32;
+            match &event.kind {
+                PointerEventKind::Enter { .. } | PointerEventKind::Motion { .. } => {
+                    self.pointer = (x, y);
+                    self.events.push_back(Event::Motion { x, y });
+                }
+                PointerEventKind::Leave { .. } => {}
+                PointerEventKind::Press { button, time, .. } => {
+                    let detail = match button {
+                        0x110 => 1u8,
+                        0x111 => 3,
+                        0x112 => 2,
+                        _ => continue,
+                    };
+                    let _ = time;
+                    self.events.push_back(Event::PointerPress {
+                        x,
+                        y,
+                        button: detail,
+                        ctrl: self.mods.ctrl,
+                        shift: self.mods.shift,
+                    });
+                }
+                PointerEventKind::Release { time, .. } => {
+                    self.events.push_back(Event::PointerRelease {
+                        x,
+                        y,
+                        shift: self.mods.shift,
+                        time: *time,
+                    });
+                }
+                PointerEventKind::Axis { vertical, .. } => {
+                    let dir = if vertical.absolute > 0.0 { 1 } else { -1 };
+                    self.events.push_back(Event::Axis {
+                        x,
+                        y,
+                        vertical: dir,
+                        ctrl: self.mods.ctrl,
+                    });
+                }
+            }
+        }
+    }
+}
+
+impl ShmHandler for State {
+    fn shm_state(&mut self) -> &mut Shm {
+        &mut self.shm
+    }
+}
+
+impl ProvidesRegistryState for State {
+    fn registry(&mut self) -> &mut RegistryState {
+        &mut self.registry_state
+    }
+    registry_handlers![OutputState, SeatState,];
+}
+
+delegate_registry!(State);
+smithay_client_toolkit::delegate_dispatch2!(State);

@@ -5,7 +5,7 @@
 | Item | Requirement |
 |---|---|
 | OS | Linux x86_64. x86_64 raw syscalls are currently assumed. |
-| Display | X11 session. XWayland may work but is not verified; native Wayland is a later milestone. |
+| Display | Native X11, or native Wayland (xdg-shell/wl_shm). XWayland is not required and not used when a Wayland session is detected. |
 | Rust | Current stable toolchain with Cargo (2024 edition). |
 | Fonts | One system TTF sans font: DejaVu, Liberation, Noto or FreeSans. Inter and Open Sans are also accepted. |
 | Disk | A writable XDG cache directory for thumbnails (optional; browsing works without it). |
@@ -50,6 +50,7 @@ Advanced and scripted-run options (not needed for normal browsing):
 ```text
 --overlay NAME           open palette|settings|quick|viewer|props|help|diagnostics|openwith|discovery
 --ui-scale N             override the logical display scale (1.0–2.5; test harness)
+--backend auto|x11|wayland  choose the window-system backend (auto prefers Wayland)
 --script FILE            run a deterministic UI script (verification harness)
 --script-log FILE        write JSONL step results for --script
 --xdnd-drag WINDOW       start an XDND drag of the selection (interop harness)

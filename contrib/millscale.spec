@@ -10,6 +10,7 @@ License:        MIT
 URL:            https://github.com/sphildreth/millscale
 Source0:        %{name}-%{version}.tar.gz
 BuildRequires:  cargo rust
+BuildRequires:  wayland-devel libxkbcommon-devel
 Requires:       hicolor-icon-theme
 
 %description
