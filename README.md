@@ -73,8 +73,13 @@ progress and cancellation.
   video stills, duration badges, bounded prefetch, five editable presets from
   Small to XXL, continuous per-pane zoom (slider, `Ctrl+wheel`, keyboard),
   scale-aware decode requests and a self-healing persistent cache.
-- **Preview without launching.** Quick Look (`Space`), native viewer (`F3`),
-  bounded text previews and a read-only Properties dialog (`Ctrl+I`).
+- **Preview without launching.** Quick Look (`Space`) and native viewer (`F3`)
+  render Markdown (including offline Mermaid diagrams), JSON tree/pretty/raw,
+  JSONL, highlighted source and bounded plain text, with exact-source copy.
+  A read-only Properties dialog is available on `Ctrl+I`.
+- **Six semantic themes.** Graphite, Light, Midnight Commander Classic,
+  Breeze-inspired Dark, Commander Classic and Nordic, switchable live in Settings
+  and persisted in `config`.
 - **One command system.** Keyboard, F-key strip, menus, context menu and command
   palette (`Ctrl+K`) share one registry, with Millscale, Classic Commander, Linux
   Desktop and Custom profiles, editable bindings, conflict resolution and

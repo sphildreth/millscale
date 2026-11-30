@@ -8,6 +8,8 @@
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
+use crate::theme;
+
 pub type Px = u32;
 
 #[inline(always)]
@@ -138,11 +140,13 @@ impl Canvas {
 
     #[inline]
     pub fn fill(&mut self, c: Px) {
+        let c = theme::map(c);
         self.px.iter_mut().for_each(|p| *p = c);
     }
 
     #[inline]
     pub fn fill_rect(&mut self, x: i32, y: i32, w: i32, h: i32, c: Px) {
+        let c = theme::map(c);
         let x0 = x.max(self.clip.0) as u32;
         let y0 = y.max(self.clip.1) as u32;
         let x1 = (x + w).max(0).min(self.clip.2) as u32;
@@ -158,6 +162,7 @@ impl Canvas {
 
     #[inline]
     pub fn blend_rect(&mut self, x: i32, y: i32, w: i32, h: i32, c: Px, a: u8) {
+        let c = theme::map(c);
         let x0 = x.max(self.clip.0) as u32;
         let y0 = y.max(self.clip.1) as u32;
         let x1 = (x + w).max(0).min(self.clip.2) as u32;
@@ -240,6 +245,7 @@ impl Canvas {
 
     /// Thick line on an integer grid (Bresenham with square caps).
     pub fn line(&mut self, x0: i32, y0: i32, x1: i32, y1: i32, t: i32, c: Px) {
+        let c = theme::map(c);
         let t = t.max(1);
         let dx = (x1 - x0).abs();
         let dy = -(y1 - y0).abs();
@@ -266,6 +272,7 @@ impl Canvas {
 
     #[inline]
     pub fn stroke_rect(&mut self, x: i32, y: i32, w: i32, h: i32, t: i32, c: Px) {
+        let c = theme::map(c);
         if w <= 0 || h <= 0 {
             return;
         }
@@ -278,6 +285,7 @@ impl Canvas {
     /// Anti-aliased filled circle. Four-by-four coverage samples per edge pixel;
     /// no allocation and no per-frame supersampling buffer.
     pub fn fill_circle(&mut self, cx: i32, cy: i32, r: i32, c: Px) {
+        let c = theme::map(c);
         if r <= 0 {
             return;
         }
@@ -304,6 +312,7 @@ impl Canvas {
 
     /// Ring with a 1.5 px stroke, drawn antialiased on the outer edge only.
     pub fn ring(&mut self, cx: i32, cy: i32, r: i32, t: i32, c: Px) {
+        let c = theme::map(c);
         if r <= 0 {
             return;
         }
@@ -344,6 +353,7 @@ impl Canvas {
     /// rectangles; only the four corner squares use coverage samples. This keeps
     /// the common control surfaces cheap while eliminating stepped corners.
     pub fn fill_round_rect(&mut self, x: i32, y: i32, w: i32, h: i32, r: i32, c: Px) {
+        let c = theme::map(c);
         if w <= 0 || h <= 0 {
             return;
         }
@@ -391,6 +401,7 @@ impl Canvas {
     /// fill and border share one geometry and never leave disconnected segments.
     #[allow(clippy::too_many_arguments)]
     pub fn stroke_round_rect(&mut self, x: i32, y: i32, w: i32, h: i32, r: i32, t: i32, c: Px) {
+        let c = theme::map(c);
         if w <= 0 || h <= 0 {
             return;
         }
@@ -441,6 +452,7 @@ impl Canvas {
 
     /// Filled triangle, used for chevrons and sort arrows.
     pub fn fill_tri(&mut self, x: i32, y: i32, w: i32, h: i32, dir: u8, c: Px) {
+        let c = theme::map(c);
         // dir: 0 up, 1 down, 2 right, 3 left
         for i in 0..h {
             let span = if dir == 0 || dir == 1 {
@@ -662,6 +674,7 @@ impl Fonts {
         s: &str,
         color: Px,
     ) -> i32 {
+        let color = theme::map(color);
         let mut pen = x as f32;
         for ch in s.chars() {
             let g = self.glyph(bold, size_px, ch);

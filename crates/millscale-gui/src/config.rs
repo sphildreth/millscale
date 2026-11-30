@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 
 use crate::commands::{self, Cmd};
 use crate::keymap::{self, Builtin, Chord, Keymap, Profile};
-use crate::theme::{Density, THUMB_MAX, THUMB_MIN, TextScale, ThumbSize};
+use crate::theme::{Density, THUMB_MAX, THUMB_MIN, TextScale, ThemeId, ThumbSize};
 
 /// What activating a file with Enter/double-click does.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -247,6 +247,8 @@ pub struct Config {
     pub fkey_strip: bool,
     pub density: Density,
     pub text_scale: TextScale,
+    /// Runtime semantic palette; defaults to Graphite.
+    pub theme: ThemeId,
     pub thumb_size: ThumbSize,
     /// Editable logical image boxes for the five presets.
     pub thumb_presets: [[i32; 2]; 5],
@@ -297,6 +299,7 @@ impl Default for Config {
             fkey_strip: true,
             density: Density::Normal,
             text_scale: TextScale::Normal,
+            theme: ThemeId::Graphite,
             thumb_size: ThumbSize::Medium,
             thumb_presets: [[112, 84], [150, 112], [186, 140], [221, 166], [320, 240]],
             ui_scale: None,
@@ -437,6 +440,10 @@ impl Config {
                         }
                     }
                 }
+                "theme" => match ThemeId::from_key(v) {
+                    Some(t) => cfg.theme = t,
+                    None => bad(&mut warnings),
+                },
                 "text_scale" => {
                     cfg.text_scale = match v {
                         "small" => TextScale::Small,
@@ -674,6 +681,7 @@ impl Config {
                 Density::Comfortable => "comfortable",
             }
         ));
+        s.push_str(&format!("theme = {}\n", self.theme.key()));
         s.push_str(&format!(
             "text_scale = {}\n",
             match self.text_scale {
@@ -1436,6 +1444,30 @@ mod tests {
         .unwrap();
         let (got, _) = Config::load_from(&path);
         assert_eq!((got.mouse_back_button, got.mouse_forward_button), (9, 8));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn theme_round_trips_and_rejects_unknown_names() {
+        assert_eq!(Config::default().theme, crate::theme::ThemeId::Graphite);
+        let dir = std::env::temp_dir().join(format!("ms-cfg-theme-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config");
+        for t in crate::theme::ThemeId::ALL {
+            let cfg = Config {
+                theme: t,
+                ..Config::default()
+            };
+            cfg.save_to(&path).unwrap();
+            let (got, warns) = Config::load_from(&path);
+            assert!(warns.is_empty(), "{warns:?}");
+            assert_eq!(got.theme, t);
+        }
+        std::fs::write(&path, "version = 3\ntheme = not-a-theme\n").unwrap();
+        let (got, warns) = Config::load_from(&path);
+        assert_eq!(got.theme, crate::theme::ThemeId::Graphite);
+        assert!(warns.iter().any(|w| w.contains("theme")));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

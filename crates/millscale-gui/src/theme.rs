@@ -378,3 +378,419 @@ mod tests {
         }
     }
 }
+
+// --------------------------------------------------------------- runtime themes
+//
+// Renderers keep using the semantic constants above so the hot paths stay
+// allocation-free. `map()` translates those exact Graphite tokens to the
+// selected palette at the last drawing boundary (Canvas/Fonts). Anti-aliased
+// text is mapped before blending, so no Graphite fringes survive a switch.
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum ThemeId {
+    #[default]
+    Graphite,
+    Light,
+    MidnightCommander,
+    BreezeDark,
+    CommanderClassic,
+    Nordic,
+}
+
+impl ThemeId {
+    pub const ALL: [ThemeId; 6] = [
+        ThemeId::Graphite,
+        ThemeId::Light,
+        ThemeId::MidnightCommander,
+        ThemeId::BreezeDark,
+        ThemeId::CommanderClassic,
+        ThemeId::Nordic,
+    ];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            ThemeId::Graphite => "graphite",
+            ThemeId::Light => "light",
+            ThemeId::MidnightCommander => "midnight-commander",
+            ThemeId::BreezeDark => "breeze-dark",
+            ThemeId::CommanderClassic => "commander-classic",
+            ThemeId::Nordic => "nordic",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ThemeId::Graphite => "Graphite",
+            ThemeId::Light => "Light",
+            ThemeId::MidnightCommander => "Midnight Commander Classic",
+            ThemeId::BreezeDark => "Breeze-inspired Dark",
+            ThemeId::CommanderClassic => "Commander Classic",
+            ThemeId::Nordic => "Nordic",
+        }
+    }
+
+    pub fn from_key(v: &str) -> Option<Self> {
+        match v.trim().to_ascii_lowercase().as_str() {
+            "graphite" | "default" => Some(ThemeId::Graphite),
+            "light" => Some(ThemeId::Light),
+            "midnight-commander" | "midnight" | "mc" => Some(ThemeId::MidnightCommander),
+            "breeze-dark" | "breeze" => Some(ThemeId::BreezeDark),
+            "commander-classic" | "commander" => Some(ThemeId::CommanderClassic),
+            "nordic" | "nord" => Some(ThemeId::Nordic),
+            _ => None,
+        }
+    }
+
+    pub fn palette(self) -> Palette {
+        match self {
+            ThemeId::Graphite => Palette::graphite(),
+            ThemeId::Light => Palette::light(),
+            ThemeId::MidnightCommander => Palette::midnight(),
+            ThemeId::BreezeDark => Palette::breeze_dark(),
+            ThemeId::CommanderClassic => Palette::commander(),
+            ThemeId::Nordic => Palette::nordic(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Palette {
+    pub window: Px,
+    pub pane: Px,
+    pub pane_alt: Px,
+    pub elevated: Px,
+    pub hover: Px,
+    pub border: Px,
+    pub border_strong: Px,
+    pub text: Px,
+    pub brand_silver: Px,
+    pub text_dim: Px,
+    pub text_faint: Px,
+    pub orange: Px,
+    pub orange_hover: Px,
+    pub orange_soft: Px,
+    pub orange_text: Px,
+    pub focus: Px,
+    pub sel_row: Px,
+    pub sel_text: Px,
+    pub sel_muted: Px,
+    pub sel_muted_text: Px,
+    pub err: Px,
+    pub warn: Px,
+    pub ok: Px,
+    pub c_dir: Px,
+    pub c_image: Px,
+    pub c_video: Px,
+    pub c_audio: Px,
+    pub c_archive: Px,
+    pub c_doc: Px,
+    pub c_link: Px,
+}
+
+impl Palette {
+    fn graphite() -> Self {
+        Self {
+            window: WINDOW,
+            pane: PANE,
+            pane_alt: PANE_ALT,
+            elevated: ELEVATED,
+            hover: HOVER,
+            border: BORDER,
+            border_strong: BORDER_STRONG,
+            text: TEXT,
+            brand_silver: BRAND_SILVER,
+            text_dim: TEXT_DIM,
+            text_faint: TEXT_FAINT,
+            orange: ORANGE,
+            orange_hover: ORANGE_HOVER,
+            orange_soft: ORANGE_SOFT,
+            orange_text: ORANGE_TEXT,
+            focus: FOCUS,
+            sel_row: SEL_ROW,
+            sel_text: SEL_TEXT,
+            sel_muted: SEL_MUTED,
+            sel_muted_text: SEL_MUTED_TEXT,
+            err: ERR,
+            warn: WARN,
+            ok: OK,
+            c_dir: C_DIR,
+            c_image: C_IMAGE,
+            c_video: C_VIDEO,
+            c_audio: C_AUDIO,
+            c_archive: C_ARCHIVE,
+            c_doc: C_DOC,
+            c_link: C_LINK,
+        }
+    }
+    fn light() -> Self {
+        Self {
+            window: rgb(0xf3, 0xf5, 0xf7),
+            pane: rgb(0xff, 0xff, 0xff),
+            pane_alt: rgb(0xf7, 0xf8, 0xfa),
+            elevated: rgb(0xe9, 0xed, 0xf2),
+            hover: rgb(0xe3, 0xe8, 0xee),
+            border: rgb(0xc9, 0xd2, 0xdc),
+            border_strong: rgb(0xaa, 0xb6, 0xc3),
+            text: rgb(0x1c, 0x25, 0x2e),
+            brand_silver: rgb(0x4a, 0x55, 0x60),
+            text_dim: rgb(0x53, 0x62, 0x73),
+            text_faint: rgb(0x6e, 0x7d, 0x8d),
+            orange: rgb(0xc7, 0x6a, 0x12),
+            orange_hover: rgb(0xa9, 0x56, 0x09),
+            orange_soft: rgb(0xfb, 0xe6, 0xd1),
+            orange_text: rgb(0xa9, 0x56, 0x09),
+            focus: rgb(0xb3, 0x5d, 0x0a),
+            sel_row: rgb(0xf6, 0xd8, 0xb8),
+            sel_text: rgb(0x2b, 0x1a, 0x0c),
+            sel_muted: rgb(0xef, 0xe1, 0xd1),
+            sel_muted_text: rgb(0x3a, 0x2a, 0x1d),
+            err: rgb(0xb3, 0x26, 0x1e),
+            warn: rgb(0x8a, 0x5a, 0x00),
+            ok: rgb(0x1e, 0x7a, 0x45),
+            c_dir: rgb(0xa9, 0x5c, 0x00),
+            c_image: rgb(0x1d, 0x5f, 0x9e),
+            c_video: rgb(0x75, 0x3b, 0x9a),
+            c_audio: rgb(0x1e, 0x7a, 0x45),
+            c_archive: rgb(0x8a, 0x5a, 0x00),
+            c_doc: rgb(0x53, 0x62, 0x73),
+            c_link: rgb(0x0f, 0x6f, 0x7a),
+        }
+    }
+    fn midnight() -> Self {
+        Self {
+            window: rgb(0x00, 0x1b, 0x3a),
+            pane: rgb(0x00, 0x2b, 0x5c),
+            pane_alt: rgb(0x00, 0x33, 0x66),
+            elevated: rgb(0x00, 0x3d, 0x73),
+            hover: rgb(0x00, 0x50, 0x8f),
+            border: rgb(0x6b, 0x8c, 0xae),
+            border_strong: rgb(0x8f, 0xb3, 0xd1),
+            text: rgb(0xd7, 0xe4, 0xf2),
+            brand_silver: rgb(0xbf, 0xd4, 0xe6),
+            text_dim: rgb(0xa9, 0xc2, 0xd9),
+            text_faint: rgb(0x7f, 0x9d, 0xb8),
+            orange: rgb(0xf2, 0xc1, 0x4e),
+            orange_hover: rgb(0xff, 0xdb, 0x70),
+            orange_soft: rgb(0x12, 0x3f, 0x63),
+            orange_text: rgb(0xff, 0xe0, 0x8a),
+            focus: rgb(0x80, 0xe0, 0xff),
+            sel_row: rgb(0x1f, 0x5f, 0x8f),
+            sel_text: rgb(0xff, 0xff, 0xff),
+            sel_muted: rgb(0x16, 0x4b, 0x72),
+            sel_muted_text: rgb(0xd9, 0xe6, 0xf2),
+            err: rgb(0xff, 0x6b, 0x6b),
+            warn: rgb(0xff, 0xd1, 0x66),
+            ok: rgb(0x7e, 0xe7, 0x87),
+            c_dir: rgb(0xff, 0xd1, 0x66),
+            c_image: rgb(0x9e, 0xc8, 0xff),
+            c_video: rgb(0xd8, 0xa8, 0xff),
+            c_audio: rgb(0x7e, 0xe7, 0x87),
+            c_archive: rgb(0xff, 0xd1, 0x66),
+            c_doc: rgb(0xc9, 0xd7, 0xe8),
+            c_link: rgb(0x80, 0xe0, 0xff),
+        }
+    }
+    fn breeze_dark() -> Self {
+        Self {
+            window: rgb(0x23, 0x26, 0x29),
+            pane: rgb(0x2a, 0x2e, 0x32),
+            pane_alt: rgb(0x31, 0x36, 0x3b),
+            elevated: rgb(0x35, 0x3a, 0x3f),
+            hover: rgb(0x3b, 0x40, 0x45),
+            border: rgb(0x4a, 0x4f, 0x55),
+            border_strong: rgb(0x5c, 0x63, 0x6a),
+            text: rgb(0xef, 0xf0, 0xf1),
+            brand_silver: rgb(0xbd, 0xc3, 0xc7),
+            text_dim: rgb(0xbd, 0xc3, 0xc7),
+            text_faint: rgb(0x7f, 0x8c, 0x8d),
+            orange: rgb(0x3d, 0xae, 0xe9),
+            orange_hover: rgb(0x4f, 0xc3, 0xf7),
+            orange_soft: rgb(0x1f, 0x3a, 0x4a),
+            orange_text: rgb(0x7f, 0xd6, 0xff),
+            focus: rgb(0x3d, 0xae, 0xe9),
+            sel_row: rgb(0x2f, 0x5d, 0x7a),
+            sel_text: rgb(0xff, 0xff, 0xff),
+            sel_muted: rgb(0x29, 0x45, 0x58),
+            sel_muted_text: rgb(0xdd, 0xe8, 0xf0),
+            err: rgb(0xda, 0x44, 0x53),
+            warn: rgb(0xeb, 0xcb, 0x8b),
+            ok: rgb(0x27, 0xae, 0x60),
+            c_dir: rgb(0xf6, 0x7d, 0x00),
+            c_image: rgb(0x3d, 0xae, 0xe9),
+            c_video: rgb(0x9b, 0x59, 0xb6),
+            c_audio: rgb(0x27, 0xae, 0x60),
+            c_archive: rgb(0xf6, 0x7d, 0x00),
+            c_doc: rgb(0xbd, 0xc3, 0xc7),
+            c_link: rgb(0x3d, 0xae, 0xe9),
+        }
+    }
+    fn commander() -> Self {
+        Self {
+            window: rgb(0x00, 0x00, 0x00),
+            pane: rgb(0x12, 0x12, 0x12),
+            pane_alt: rgb(0x1a, 0x1a, 0x1a),
+            elevated: rgb(0x22, 0x22, 0x22),
+            hover: rgb(0x2b, 0x2b, 0x2b),
+            border: rgb(0x5f, 0x5f, 0x5f),
+            border_strong: rgb(0x8a, 0x8a, 0x8a),
+            text: rgb(0xdc, 0xdc, 0xdc),
+            brand_silver: rgb(0xc0, 0xc0, 0xc0),
+            text_dim: rgb(0xa8, 0xa8, 0xa8),
+            text_faint: rgb(0x80, 0x80, 0x80),
+            orange: rgb(0xff, 0xd7, 0x00),
+            orange_hover: rgb(0xff, 0xe6, 0x66),
+            orange_soft: rgb(0x2a, 0x2a, 0x0a),
+            orange_text: rgb(0xff, 0xe6, 0x66),
+            focus: rgb(0x00, 0xff, 0xff),
+            sel_row: rgb(0x00, 0x5f, 0x87),
+            sel_text: rgb(0xff, 0xff, 0xff),
+            sel_muted: rgb(0x00, 0x3f, 0x5f),
+            sel_muted_text: rgb(0xe0, 0xf7, 0xff),
+            err: rgb(0xff, 0x5f, 0x5f),
+            warn: rgb(0xff, 0xd7, 0x00),
+            ok: rgb(0x00, 0xff, 0x5f),
+            c_dir: rgb(0xff, 0xff, 0x00),
+            c_image: rgb(0x00, 0xff, 0xff),
+            c_video: rgb(0xff, 0x00, 0xff),
+            c_audio: rgb(0x00, 0xff, 0x5f),
+            c_archive: rgb(0xff, 0xd7, 0x00),
+            c_doc: rgb(0xdc, 0xdc, 0xdc),
+            c_link: rgb(0x00, 0xff, 0xff),
+        }
+    }
+    fn nordic() -> Self {
+        Self {
+            window: rgb(0x2e, 0x34, 0x40),
+            pane: rgb(0x3b, 0x42, 0x52),
+            pane_alt: rgb(0x40, 0x48, 0x5a),
+            elevated: rgb(0x43, 0x4c, 0x5e),
+            hover: rgb(0x4c, 0x56, 0x6a),
+            border: rgb(0x4c, 0x56, 0x6a),
+            border_strong: rgb(0x61, 0x6e, 0x88),
+            text: rgb(0xec, 0xef, 0xf4),
+            brand_silver: rgb(0xd8, 0xde, 0xe9),
+            text_dim: rgb(0xae, 0xb8, 0xc8),
+            text_faint: rgb(0x7b, 0x86, 0x99),
+            orange: rgb(0x88, 0xc0, 0xd0),
+            orange_hover: rgb(0x8f, 0xbc, 0xbb),
+            orange_soft: rgb(0x3b, 0x4a, 0x5a),
+            orange_text: rgb(0x9f, 0xd6, 0xe3),
+            focus: rgb(0x88, 0xc0, 0xd0),
+            sel_row: rgb(0x4c, 0x56, 0x6a),
+            sel_text: rgb(0xec, 0xef, 0xf4),
+            sel_muted: rgb(0x43, 0x4c, 0x5e),
+            sel_muted_text: rgb(0xd8, 0xde, 0xe9),
+            err: rgb(0xbf, 0x61, 0x6a),
+            warn: rgb(0xeb, 0xcb, 0x8b),
+            ok: rgb(0xa3, 0xbe, 0x8c),
+            c_dir: rgb(0xeb, 0xcb, 0x8b),
+            c_image: rgb(0x88, 0xc0, 0xd0),
+            c_video: rgb(0xb4, 0x8e, 0xad),
+            c_audio: rgb(0xa3, 0xbe, 0x8c),
+            c_archive: rgb(0xd0, 0x87, 0x70),
+            c_doc: rgb(0xd8, 0xde, 0xe9),
+            c_link: rgb(0x8f, 0xbc, 0xbb),
+        }
+    }
+}
+
+static ACTIVE: std::sync::OnceLock<std::sync::RwLock<(ThemeId, Palette)>> =
+    std::sync::OnceLock::new();
+
+fn active_slot() -> &'static std::sync::RwLock<(ThemeId, Palette)> {
+    ACTIVE.get_or_init(|| std::sync::RwLock::new((ThemeId::Graphite, ThemeId::Graphite.palette())))
+}
+
+pub fn active() -> ThemeId {
+    active_slot().read().map(|s| s.0).unwrap_or_default()
+}
+
+pub fn set_theme(id: ThemeId) {
+    if let Ok(mut s) = active_slot().write() {
+        *s = (id, id.palette());
+    }
+}
+
+pub fn current() -> Palette {
+    active_slot()
+        .read()
+        .map(|s| s.1)
+        .unwrap_or_else(|_| ThemeId::Graphite.palette())
+}
+
+/// Translate a semantic Graphite token to the active palette. Non-token colours
+/// (including the black scrim and untrusted image pixels) are unchanged.
+pub fn map(c: Px) -> Px {
+    let p = current();
+    match c {
+        WINDOW => p.window,
+        PANE => p.pane,
+        PANE_ALT => p.pane_alt,
+        ELEVATED => p.elevated,
+        HOVER => p.hover,
+        BORDER => p.border,
+        BORDER_STRONG => p.border_strong,
+        TEXT => p.text,
+        BRAND_SILVER => p.brand_silver,
+        TEXT_DIM => p.text_dim,
+        TEXT_FAINT => p.text_faint,
+        ORANGE => p.orange,
+        ORANGE_HOVER => p.orange_hover,
+        ORANGE_SOFT => p.orange_soft,
+        ORANGE_TEXT => p.orange_text,
+        FOCUS => p.focus,
+        SEL_ROW => p.sel_row,
+        SEL_TEXT => p.sel_text,
+        SEL_MUTED => p.sel_muted,
+        SEL_MUTED_TEXT => p.sel_muted_text,
+        ERR => p.err,
+        WARN => p.warn,
+        OK => p.ok,
+        C_DIR => p.c_dir,
+        C_IMAGE => p.c_image,
+        C_VIDEO => p.c_video,
+        C_AUDIO => p.c_audio,
+        C_ARCHIVE => p.c_archive,
+        C_DOC => p.c_doc,
+        C_LINK => p.c_link,
+        other => other,
+    }
+}
+
+#[cfg(test)]
+mod theme_tests {
+    use super::*;
+
+    #[test]
+    fn every_theme_maps_all_semantic_tokens_away_from_graphite() {
+        for id in ThemeId::ALL {
+            set_theme(id);
+            if id == ThemeId::Graphite {
+                assert_eq!(map(TEXT), TEXT);
+                continue;
+            }
+            for (a, b) in [
+                (WINDOW, current().window),
+                (PANE, current().pane),
+                (TEXT, current().text),
+                (TEXT_DIM, current().text_dim),
+                (ORANGE, current().orange),
+                (ORANGE_TEXT, current().orange_text),
+                (SEL_ROW, current().sel_row),
+                (ERR, current().err),
+                (C_DIR, current().c_dir),
+            ] {
+                assert_eq!(map(a), b, "{:?}", id);
+            }
+        }
+        set_theme(ThemeId::Graphite);
+    }
+
+    #[test]
+    fn theme_keys_round_trip() {
+        for id in ThemeId::ALL {
+            assert_eq!(ThemeId::from_key(id.key()), Some(id));
+        }
+        assert_eq!(ThemeId::from_key("nonsense"), None);
+    }
+}

@@ -28,6 +28,7 @@ The file is a small `key = value` format. Escape sequences in bookmark paths use
 ```ini
 version = 3
 activation = system
+theme = graphite
 start_location = last-session
 restore_session = true
 show_hidden = false
@@ -165,6 +166,13 @@ off-screen: a removed monitor, negative-coordinate layout or changed arrangement
 clamped to an available display. On Wayland the compositor may choose position; size
 and state are still restored. `window_placement = manager` delegates placement
 entirely.
+
+### Theme (`theme =`)
+
+`theme` selects one of `graphite` (default), `light`, `midnight-commander`,
+`breeze-dark`, `commander-classic` or `nordic`. It can also be changed live in
+Settings → Appearance → Theme; see [themes.md](themes.md). Invalid values warn
+and fall back to Graphite.
 
 ### File activation (`activation =`)
 

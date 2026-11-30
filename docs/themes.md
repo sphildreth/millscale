@@ -1,0 +1,37 @@
+# Themes
+
+Millscale ships six semantic palettes. A theme changes colours only; layout,
+typography and icon geometry are identical.
+
+| Theme | Config value | Character |
+|---|---|---|
+| Graphite | `graphite` | Default dark blue-grey surfaces with the orange accent |
+| Light | `light` | White/light surfaces, dark text, orange accent |
+| Midnight Commander Classic | `midnight-commander` | Deep blue panels, cyan focus, yellow accent |
+| Breeze-inspired Dark | `breeze-dark` | Neutral dark surfaces with a blue accent |
+| Commander Classic | `commander-classic` | Black/charcoal panels with a cyan/yellow commander accent |
+| Nordic | `nordic` | Nord-style blue-grey surfaces with a cool cyan accent |
+
+## Switching
+
+Open **Settings → Appearance → Theme** and use Left/Right. The palette applies
+immediately to the whole window and is saved to `config` as `theme = <value>`;
+the same value is used on the next launch. Invalid values are ignored with a
+warning and Graphite is used.
+
+```ini
+version = 3
+theme = nordic
+```
+
+The theme is a semantic palette: renamed/brand surfaces, selection states,
+semantic status colours and file-type colours all switch together. Text colour
+is mapped before antialiasing, so no default-palette fringes remain. Images and
+thumbnails keep their own colours.
+
+## Contrast and accessibility
+
+Selection, focus, warning, error and success states have dedicated palette
+entries. The themes are visually verified; a formal WCAG contrast audit of every
+combination and high-contrast/forced-colours integration is still tracked in
+`design/ACCESSIBILITY.md`. Desktop high-contrast settings are not read.

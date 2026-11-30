@@ -16,14 +16,14 @@ claims.
 | JSONL / NDJSON viewing | IMPLEMENTED | bounded per-line JSON validation/display |
 | Source-code syntax highlighting | IMPLEMENTED, VISUALLY VERIFIED | keyword/string/comment/number tokenizer; `viewers/source-selected.png` |
 | Text selection and clipboard copy in viewers; exact whitespace | **PARTIAL** | line selection (click/Shift+arrows), Ctrl+A/C; whole-document copy byte-identical; mouse drag and column selection absent |
-| Centralized semantic theme architecture | **PARTIAL** | all colors flow through `theme.rs` constants, but they are compile-time consts with one palette; no runtime theme object |
-| Graphite theme | VERIFIED (current palette) | current `theme.rs` palette |
-| Light theme | MISSING | — |
-| Midnight Commander Classic | MISSING | — |
-| Breeze-inspired Dark | MISSING | — |
-| Commander Classic | MISSING | — |
-| Nordic | MISSING | — |
-| Live theme switching + preference persistence | MISSING | no theme setting/command/config key |
+| Centralized semantic theme architecture | VERIFIED | one `Palette`; `theme::map` at Canvas/Fonts boundary; text mapped before antialiasing; tests |
+| Graphite theme | VERIFIED | `evidence/themes/theme-graphite.png` |
+| Light theme | VERIFIED | `evidence/themes/theme-light2.png` |
+| Midnight Commander Classic | VERIFIED | `evidence/themes/theme-midnight-commander.png` |
+| Breeze-inspired Dark | VERIFIED | `evidence/themes/theme-breeze-dark.png` |
+| Commander Classic | VERIFIED | `evidence/themes/theme-commander-classic.png` |
+| Nordic | VERIFIED | `evidence/themes/theme-nordic.png` |
+| Live theme switching + preference persistence | VERIFIED | Settings → Appearance → Theme applies immediately and writes `theme = light` (config readback); tests |
 | Persistent bookmarks + create/remove/rename/reorder | VERIFIED | config version 3, tests, screenshots |
 | Explicit sort field/direction/folders-first | VERIFIED | field menu/commands/tests |
 | Adjustable thumbnail sizes with documented dimensions | VERIFIED | presets/slider/Ctrl+wheel, docs |

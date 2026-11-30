@@ -35,8 +35,10 @@ what is not.
   support.
 - **IME and complex text input:** text fields accept Latin keysyms; candidate
   windows, dead-key composition and bidirectional text are not implemented.
-- **System high-contrast / reduced-motion settings:** the approved dark theme is
-  the only theme, and desktop accessibility preferences are not read.
+- **Theme/high-contrast:** six semantic themes are available (see
+  [themes.md](themes.md)); desktop high-contrast and reduced-motion preferences
+  are not read, and formal forced-colours/contrast auditing remains tracked
+  below.
 
 These limitations are tracked in `design/ACCESSIBILITY.md`; they are not silently
 treated as complete.

@@ -1172,6 +1172,7 @@ impl App {
         };
         let mut cfg = cfg;
         let mut warns = warns;
+        crate::theme::set_theme(cfg.theme);
         if let Some(scale) = args.ui_scale {
             cfg.ui_scale = Some(scale.clamp(1.0, 2.5));
         }
@@ -11118,6 +11119,7 @@ pub enum SettingKey {
     FkeyStrip,
     Density,
     TextScale,
+    Theme,
     ThumbSize,
     ThumbPresetSmall,
     ThumbPresetMedium,
@@ -11236,6 +11238,11 @@ pub fn settings_rows(cat: usize) -> &'static [SettingRow] {
             key: SettingKey::TextScale,
             label: "Text size",
             desc: "UI text scale",
+        },
+        SettingRow {
+            key: SettingKey::Theme,
+            label: "Theme",
+            desc: "Semantic palette; applies immediately and persists",
         },
         SettingRow {
             key: SettingKey::ThumbSize,
@@ -11390,6 +11397,7 @@ impl App {
             SettingKey::FkeyStrip => on_off(self.cfg.fkey_strip),
             SettingKey::Density => self.cfg.density.label().into(),
             SettingKey::TextScale => self.cfg.text_scale.label().into(),
+            SettingKey::Theme => crate::theme::active().label().into(),
             SettingKey::ThumbSize => self.cfg.thumb_size.label().into(),
             SettingKey::ThumbPresetSmall => {
                 preset_text(self.cfg.preset_box(crate::theme::ThumbSize::Small))
@@ -11472,6 +11480,19 @@ impl App {
             }
             SettingKey::TextScale => {
                 self.cfg.text_scale = self.cfg.text_scale.next();
+            }
+            SettingKey::Theme => {
+                let all = crate::theme::ThemeId::ALL;
+                let pos = all.iter().position(|t| *t == self.cfg.theme).unwrap_or(0);
+                let next = if back {
+                    (pos + all.len() - 1) % all.len()
+                } else {
+                    (pos + 1) % all.len()
+                };
+                self.cfg.theme = all[next];
+                crate::theme::set_theme(self.cfg.theme);
+                self.brand = BrandMark::load((28.0 * self.ui_scale).round() as u32);
+                self.invalidate_all();
             }
             SettingKey::ThumbSize => {
                 let preset = self.cfg.thumb_size.next();
