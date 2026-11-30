@@ -12,6 +12,7 @@ been published; local artifacts only.
 | `assets/icons/png/06-app-orange/millscale-512.png` | Installed hicolor icon. |
 | `scripts/repro-rpm.sh` | Two-run reproducible local build from a `git archive` tarball. |
 | `scripts/cleanroom-rpm.sh` | Rootless clean-room Fedora root: bootstrap, build, install, desktop validation, `--help`, uninstall. |
+| `THIRD_PARTY.md`, `vendor/wmv-decoder/LICENSE` | Third-party provenance and the vendored MPL-2.0 text, installed by both package formats and copied into release tarballs. |
 
 `dist/` is generated, ignored by Git, and never published.
 
@@ -75,6 +76,8 @@ itself still makes no network calls at runtime.
 - `Requires: hicolor-icon-theme`;
 - `StartupWMClass=Millscale` matches `WM_CLASS`;
 - `MimeType=inode/directory;x-scheme-handler/file;`;
+- `THIRD_PARTY.md` and the vendored `wmv-decoder` MPL-2.0 text are present in
+  the installed documentation/license payload;
 - package install/remove leaves no listed path behind;
 - no signature is produced locally; distribution signing remains a maintainer
   release step.

@@ -648,6 +648,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "millscale-about-deps"
+version = "0.0.1"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "millscale-archive"
 version = "0.0.1"
 dependencies = [

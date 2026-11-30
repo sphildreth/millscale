@@ -36,6 +36,8 @@ install -Dm644 assets/icons/png/06-app-orange/millscale-512.png \
 %{_bindir}/millscale
 %{_datadir}/applications/millscale.desktop
 %{_datadir}/icons/hicolor/512x512/apps/millscale.png
+%license LICENSE
+%doc THIRD_PARTY.md vendor/wmv-decoder/LICENSE
 
 %changelog
 * Sun Nov 29 2026 Millscale maintainer <maintainer@example.invalid> - 0.0.1-1

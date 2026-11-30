@@ -22,6 +22,11 @@ is a self-review; it is not independent certification.
   drives the same handlers as X11 input: palette open, typing a filter, close,
   Settings open, category navigation, close, pane focus forward and back — all
   assertions pass.
+- About Millscale uses a defined `List → GitHub → License → Copy Info → Show
+  transitive dependencies → Close` Tab order, a visible 2 px focus ring, arrow/
+  page/home/end list movement, Ctrl+C row copy and Escape/close controls. Its
+  event-path runs and six-theme captures are in
+  `design/ui/implementation/about/`.
 
 ### Contrast
 
@@ -77,5 +82,6 @@ Measured WCAG 2.x relative-luminance ratios are enforced by
 | Contrast | `theme::tests::{essential_text_meets_wcag_aa_contrast, faint_text_meets_non_text_and_large_text_contrast, focus_and_selection_indicators_are_visible}` |
 | Keyboard path | `design/development/evidence/keyboard-navigation.jsonl` (all steps `ok: true`) |
 | Focus ring | `design/ui/implementation/session-09/accessibility-focus-ring.png` |
+| About dialog keyboard/contrast | `design/ui/implementation/about/`, `design/ABOUT.md`, `theme::tests::logo_plate_keeps_the_approved_silver_mark_legible_on_every_theme` |
 | Scaling | `scale-1.00.png` … `scale-2.50.png`, `scale-2.00-thumbs.png`, 250% physical-click hit test |
 | User-facing statement | `docs/accessibility.md` |

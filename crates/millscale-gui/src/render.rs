@@ -278,6 +278,7 @@ pub fn scene(app: &App, p: &mut Pen) {
         Overlay::Settings => draw_settings(app, p),
         Overlay::Quick => draw_quick(app, p),
         Overlay::Props => draw_props(app, p),
+        Overlay::About => draw_about(app, p),
         Overlay::Menu => draw_menu(app, p),
         Overlay::Help => draw_help(app, p),
         Overlay::Diagnostics => draw_diagnostics(app, p),
@@ -2072,7 +2073,7 @@ fn command_icon(cmd: commands::Cmd) -> Icon {
         SelectAll => Icon::Check,
         ToggleHidden => Icon::Eye,
         Refresh => Icon::Refresh,
-        Properties | ToggleDiagnostics => Icon::Info,
+        Properties | ToggleDiagnostics | About => Icon::Info,
         ToggleSidebar => Icon::Columns,
         AddBookmark | BookmarkSelection | BookmarkImport => Icon::Star,
         BookmarkRename => Icon::Edit,
@@ -3372,6 +3373,401 @@ fn draw_props(app: &App, p: &mut Pen) {
         &path.display().to_string(),
         path_r.w - 16,
         th::TEXT_DIM,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn about_center_fit(
+    p: &mut Pen,
+    size: f32,
+    bold: bool,
+    cx: i32,
+    max_w: i32,
+    base: i32,
+    s: &str,
+    c: Px,
+) {
+    let w = p.width(size, bold, s);
+    if w <= max_w {
+        p.text(size, bold, cx - w / 2, base, s, c);
+    } else {
+        p.text_fit(size, bold, cx - max_w / 2, base, s, max_w, c);
+    }
+}
+
+fn about_button(p: &mut Pen, r: Rect, label: &str, hot: bool, focused: bool) {
+    dialog_button(p, r, label, hot, false);
+    if focused {
+        p.stroke_round(r.inset(-1), th::RADIUS_SMALL, th::FOCUS, 2);
+    }
+}
+
+fn draw_about(app: &App, p: &mut Pen) {
+    let Some(state) = &app.about else { return };
+    let w = app.x.w as i32;
+    let h = app.x.h as i32;
+    scrim(p, w, h);
+    let l = app.about_layout();
+    dialog_head(app, p, l.rect, Icon::Info, "About Millscale");
+    let cx = l.rect.x + l.rect.w / 2;
+    let max_text = l.rect.w - 40;
+
+    // Approved primary mark on its deliberate dark presentation tile.
+    p.round(l.plate, th::RADIUS, th::LOGO_PLATE);
+    p.stroke_round(l.plate, th::RADIUS, th::BORDER, 1);
+    if let Some(b) = &app.about_logo {
+        let (lw, lh) = p.image_size(b.w, b.h);
+        let bx = l.logo.x + (l.logo.w - lw).max(0) / 2;
+        let by = l.logo.y + (l.logo.h - lh).max(0) / 2;
+        p.blit_rgba(bx, by, &b.px, b.w, b.h);
+    } else {
+        p.icon(
+            Icon::Folder,
+            l.logo.x + (l.logo.w - 28) / 2,
+            l.logo.y + (l.logo.h - 28) / 2,
+            28,
+            th::BRAND_SILVER,
+        );
+    }
+
+    let name_size = match l.tier {
+        crate::about::Tier::Full => 20.0,
+        crate::about::Tier::Compact => 19.0,
+        crate::about::Tier::Small | crate::about::Tier::Tiny => 17.0,
+        crate::about::Tier::Ultra => 14.0,
+    };
+    about_center_fit(
+        p,
+        name_size,
+        true,
+        cx,
+        max_text,
+        l.name,
+        crate::about::APP_NAME,
+        th::BRAND_SILVER,
+    );
+    about_center_fit(
+        p,
+        p.m.type_.small,
+        false,
+        cx,
+        max_text,
+        l.tagline,
+        crate::about::TAGLINE,
+        th::TEXT_DIM,
+    );
+    about_center_fit(
+        p,
+        p.m.type_.tiny,
+        false,
+        cx,
+        max_text,
+        l.version,
+        &crate::about::version_label(crate::about::VERSION, cfg!(debug_assertions)),
+        th::TEXT_DIM,
+    );
+    if let Some(base) = l.copyright {
+        about_center_fit(
+            p,
+            p.m.type_.tiny,
+            false,
+            cx,
+            max_text,
+            base,
+            &format!(
+                "{} · {} licensed",
+                crate::about::COPYRIGHT,
+                crate::about::LICENSE
+            ),
+            th::TEXT_FAINT,
+        );
+    }
+
+    for (i, (label, focus)) in [
+        ("GitHub", crate::about::AboutFocus::GitHub),
+        ("License", crate::about::AboutFocus::License),
+        ("Copy Info", crate::about::AboutFocus::CopyInfo),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        about_button(
+            p,
+            l.buttons[i],
+            label,
+            app.hover == Hover::DialogButton(i as u8),
+            state.focus == focus,
+        );
+    }
+
+    p.hline(
+        l.rect.x + crate::about::PAD,
+        l.separator,
+        l.rect.w - 2 * crate::about::PAD,
+        th::BORDER,
+    );
+    let heading = match l.tier {
+        crate::about::Tier::Small | crate::about::Tier::Tiny => p.m.type_.small,
+        crate::about::Tier::Ultra => p.m.type_.tiny,
+        _ => p.m.type_.body,
+    };
+    p.text(
+        heading,
+        true,
+        l.rect.x + crate::about::PAD,
+        l.section_title,
+        "Built with Rust",
+        th::TEXT,
+    );
+    if let Some(base) = l.section_desc {
+        p.text_fit(
+            p.m.type_.small,
+            false,
+            l.rect.x + crate::about::PAD,
+            base,
+            "Millscale is made possible by the following open-source Rust crates.",
+            max_text,
+            th::TEXT_DIM,
+        );
+    }
+    let count = format!(
+        "{} direct runtime crates · {} resolved with transitive dependencies",
+        crate::about::deps_generated::DIRECT.len(),
+        crate::about::deps_generated::TRANSITIVE.len(),
+    );
+    p.text_fit(
+        p.m.type_.tiny,
+        false,
+        l.rect.x + crate::about::PAD,
+        l.section_count,
+        &count,
+        max_text,
+        th::TEXT_FAINT,
+    );
+
+    let cols = l.columns();
+    if l.table_header.h > 0 {
+        let head_base = p.base(l.table_header, p.m.type_.tiny);
+        p.text(
+            p.m.type_.tiny,
+            true,
+            cols.name_x + 6,
+            head_base,
+            "Crate",
+            th::TEXT_FAINT,
+        );
+        p.text_right(
+            p.m.type_.tiny,
+            true,
+            cols.version_x + cols.version_w - 4,
+            head_base,
+            "Version",
+            th::TEXT_FAINT,
+        );
+        p.text(
+            p.m.type_.tiny,
+            true,
+            cols.license_x,
+            head_base,
+            "License",
+            th::TEXT_FAINT,
+        );
+        p.hline(
+            l.table_header.x,
+            l.table_header.bottom() - 1,
+            l.table_header.w,
+            th::BORDER,
+        );
+    }
+
+    let rows = l.visible_rows();
+    let total = state.entries().len();
+    if rows == 0 {
+        p.text_fit(
+            p.m.type_.small,
+            false,
+            l.rect.x + crate::about::PAD,
+            l.list.y + 14,
+            "Resize the window taller to list crates.",
+            max_text,
+            th::TEXT_FAINT,
+        );
+    } else if total == 0 {
+        p.text_fit(
+            p.m.type_.small,
+            false,
+            l.rect.x + crate::about::PAD,
+            l.list.y + 14,
+            "No third-party Rust crates were resolved.",
+            max_text,
+            th::TEXT_FAINT,
+        );
+    }
+    p.clip(l.list);
+    for i in 0..rows {
+        let idx = state.scroll + i;
+        let Some(e) = state.entries().get(idx) else {
+            break;
+        };
+        let row = l.row_rect(i);
+        let selected = idx == state.sel;
+        let hot = matches!(
+            app.hover,
+            Hover::AboutRow(h) | Hover::AboutLink(h) if h == i
+        );
+        if selected {
+            p.round(row, th::RADIUS_SMALL, th::SEL_ROW);
+            p.fill(row.x, row.y + 4, 3, row.h - 8, th::ORANGE);
+        } else if hot {
+            p.round(row, th::RADIUS_SMALL, th::HOVER);
+        }
+        let base = p.base(row, p.m.type_.tiny);
+        let fg = if selected { th::SEL_TEXT } else { th::TEXT };
+        let dim = if selected { th::SEL_TEXT } else { th::TEXT_DIM };
+        p.text_fit(
+            p.m.type_.tiny,
+            selected,
+            cols.name_x + 8,
+            base,
+            e.name,
+            cols.name_w - 12,
+            fg,
+        );
+        p.text_right_fit(
+            p.m.type_.tiny,
+            false,
+            cols.version_x + cols.version_w - 4,
+            base,
+            e.version,
+            cols.version_w - 8,
+            dim,
+        );
+        p.text_fit(
+            p.m.type_.tiny,
+            false,
+            cols.license_x,
+            base,
+            crate::about::license_text(e),
+            cols.license_w,
+            dim,
+        );
+        if crate::about::crate_link(e).is_some() {
+            p.icon(
+                Icon::External,
+                cols.link_x + 2,
+                row.y + (row.h - 16) / 2,
+                16,
+                if selected {
+                    th::SEL_TEXT
+                } else if hot {
+                    th::ORANGE_TEXT
+                } else {
+                    th::TEXT_FAINT
+                },
+            );
+        }
+    }
+    p.unclip();
+
+    if total > rows && rows > 0 {
+        let track = l.scrollbar_track();
+        p.round(track, th::RADIUS_SMALL, th::ELEVATED);
+        let thumb_h = ((track.h as i64 * rows as i64 / total as i64) as i32)
+            .max(24)
+            .min(track.h);
+        let max = total - rows;
+        let y = track.y
+            + ((track.h - thumb_h).max(0) as i64 * state.scroll as i64 / max.max(1) as i64) as i32;
+        p.round(
+            Rect::new(track.x + 2, y, 8, thumb_h),
+            th::RADIUS_SMALL,
+            if app.hover == Hover::AboutScrollbar {
+                th::ORANGE
+            } else {
+                th::TEXT_FAINT
+            },
+        );
+    }
+    if state.focus == crate::about::AboutFocus::List {
+        p.stroke_round(l.list.inset(-1), th::RADIUS_SMALL, th::FOCUS, 2);
+    }
+
+    let toggle_hot = app.hover == Hover::AboutToggle;
+    if toggle_hot {
+        p.round(l.toggle, th::RADIUS_SMALL, th::HOVER);
+    }
+    if state.focus == crate::about::AboutFocus::Transitive {
+        p.stroke_round(l.toggle.inset(-1), th::RADIUS_SMALL, th::FOCUS, 2);
+    }
+    let box_r = Rect::new(l.toggle.x + 6, l.toggle.y + (l.toggle.h - 16) / 2, 16, 16);
+    p.round(
+        box_r,
+        th::RADIUS_SMALL,
+        if state.show_transitive {
+            th::ORANGE
+        } else {
+            th::WINDOW
+        },
+    );
+    p.stroke_round(
+        box_r,
+        th::RADIUS_SMALL,
+        if state.show_transitive {
+            th::ORANGE
+        } else {
+            th::BORDER
+        },
+        1,
+    );
+    if state.show_transitive {
+        p.icon(Icon::Check, box_r.x + 2, box_r.y + 2, 12, th::SEL_TEXT);
+    }
+    p.text_fit(
+        p.m.type_.small,
+        false,
+        box_r.right() + 10,
+        p.base(l.toggle, p.m.type_.small),
+        "Show transitive dependencies",
+        l.toggle.w - 190,
+        th::TEXT,
+    );
+    p.text_right(
+        p.m.type_.tiny,
+        false,
+        l.toggle.right() - 8,
+        p.base(l.toggle, p.m.type_.tiny),
+        &format!("{} crates", total),
+        th::TEXT_FAINT,
+    );
+
+    p.hline(l.footer.x, l.footer.y, l.footer.w, th::BORDER);
+    // On the shortest tier the identity copyright line is omitted; keep the
+    // established copyright and license statement visible in the footer instead.
+    let default_hint = if l.copyright.is_some() {
+        "↑/↓ select · Enter opens link · Ctrl+C copies row · Tab moves focus"
+    } else {
+        "MIT · Copyright (c) 2026 Millscale contributors"
+    };
+    let hint = state.flash_text().unwrap_or(default_hint);
+    p.text_fit(
+        p.m.type_.tiny,
+        false,
+        l.rect.x + crate::about::PAD,
+        l.hint,
+        hint,
+        l.close.x - l.rect.x - crate::about::PAD - 12,
+        if state.flash.is_some() {
+            th::ORANGE_TEXT
+        } else {
+            th::TEXT_FAINT
+        },
+    );
+    about_button(
+        p,
+        l.close,
+        "Close",
+        app.hover == Hover::DialogButton(3),
+        state.focus == crate::about::AboutFocus::Close,
     );
 }
 

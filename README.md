@@ -98,6 +98,12 @@ remaining gaps are tracked in `design/development/ACCEPTANCE-MATRIX.md`.
 - **Bounded workers.** A configurable aggregate address-space ceiling is divided
   across decoder workers and enforced with per-process `RLIMIT_AS`, in addition to
   the shared scheduler estimates.
+- **About and attribution.** **Help → About Millscale** shows the approved logo
+  and tagline, package-derived version, MIT license and copyright, GitHub and
+  license links, and a generated **Built with Rust** list of direct (21) or
+  resolved (112) third-party runtime crates with exact versions and SPDX
+  expressions. **Copy Info** copies a privacy-safe diagnostic summary; the crate
+  list scrolls independently and respects every theme and UI scale.
 - **Built for containment and measurement.** Decoder workers run with kernel
   limits, deadlines, crash/hang recovery and no orphan processes. The cache
   validates ownership, headers and CRCs before allocating or deleting.
@@ -199,6 +205,8 @@ are no published packages or releases yet; build from source.
 
 - [Design system](design/ui/DESIGN-SYSTEM.md), [UX specification](design/ui/UX-SPEC.md)
   and the [screenshot capture index](design/ui/implementation/README.md)
+- [About dialog and dependency attribution](design/ABOUT.md) and the
+  [Session 10 implementation record](design/development/SESSION-10.md)
 - [Keyboard architecture](design/keyboard.md), [product requirements](design/PRD.md),
   [technical specification](design/SPEC.md) and [ADRs](design/adr/README.md)
 - [Implementation plan](design/IMPLEMENTATION.md), [roadmap](design/ROADMAP.md) and

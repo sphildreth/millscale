@@ -155,6 +155,8 @@ scripts/build-deb.sh                 # dist/deb/millscale_<version>_amd64.deb
 scripts/check-deb.sh                 # install/run/remove in a disposable root
 ```
 
-The DEB installs `/usr/bin/millscale`, a desktop entry, the 512 px icon and the
-MIT copyright. It is byte-reproducible. No package is published or signed by the
+The DEB installs `/usr/bin/millscale`, a desktop entry, the 512 px icon, the MIT
+copyright, `THIRD_PARTY.md` and the vendored `wmv-decoder` MPL-2.0 license text.
+The RPM installs the same notices under its license/doc directories. The packages
+are byte-reproducible. No package is published or signed by the
 build scripts; publication is a maintainer action.

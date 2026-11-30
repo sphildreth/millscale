@@ -222,6 +222,10 @@ a fresh workspace.
 
 Diagnostics has no default shortcut. It remains available from the status-bar
 chip, the menu and the command palette, and can be assigned in Settings.
+**About Millscale** has no default shortcut either; open it from the application
+menu (`F10`) or the command palette (`Ctrl+K`). Inside About, Tab/Shift+Tab move
+focus, Enter activates, Up/Down/PageUp/PageDown/Home/End scroll the crate list,
+Ctrl+C copies the selected crate row, and Escape closes.
 
 ## Profile differences
 

@@ -36,6 +36,7 @@ pub enum Icon {
     Archive,
     Text,
     Link,
+    External,
     Drive,
     Star,
     Bookmark,
@@ -307,6 +308,16 @@ pub fn draw(cv: &mut Canvas, icon: Icon, x: i32, y: i32, size: i32, c: Px) {
             g.line(cv, 6.3, 9.7, 9.7, 6.3);
             g.arc(cv, 4.6, 11.4, 2.6, -0.8, 2.4);
             g.arc(cv, 11.4, 4.6, 2.6, 2.4, 5.6);
+        }
+        External => {
+            // Open-in-browser affordance: box with a top-right arrow.
+            g.line(cv, 12.5, 8.5, 12.5, 13.0);
+            g.line(cv, 12.5, 13.0, 3.0, 13.0);
+            g.line(cv, 3.0, 13.0, 3.0, 3.0);
+            g.line(cv, 3.0, 3.0, 7.5, 3.0);
+            g.line(cv, 8.5, 7.5, 13.0, 3.0);
+            g.line(cv, 9.5, 3.0, 13.0, 3.0);
+            g.line(cv, 13.0, 3.0, 13.0, 6.5);
         }
         Drive => {
             g.rect(cv, 2.0, 4.0, 12.0, 8.0);

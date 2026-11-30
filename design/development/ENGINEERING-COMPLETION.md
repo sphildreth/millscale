@@ -36,6 +36,7 @@ code and has been rebuilt in this qualification round.
 | ARM64 binary | EXTERNAL VERIFICATION REQUIRED | reproducible cross-build workflow prepared; x86_64-only inline syscall layer must be ported or built on native aarch64/CI | architecture unavailable in-session; no ARM artifact claimed |
 | crates.io readiness | MAINTAINER DECISION | root package remains `publish = false`; binstall/release metadata prepared | publication boundary is a maintainer decision; no registry upload authorized |
 | Security package | SELF-REVIEW UPDATED | `security/REVIEW-PACKAGE.md`, `SELF-REVIEW-2026-11-29.md` (F-S1…F-S9) | independent reviewer signoff (external) |
+| About Millscale (identity, generated attribution, Copy Info, themes/scaling, X11/Wayland) | VERIFIED on 2026-11-30 working tree | `design/ABOUT.md`, `ui/implementation/about/`, `SESSION-10.md`; generator/About/theme tests; six-theme, transitive, 1.25/1.5 and native-Wayland captures; `scripts/check.sh` and `cargo deny` pass | none identified; full per-crate legal text bundle is an owner decision |
 | README/docs reconciliation | DONE for current features | README, `docs/themes.md`, installation, configuration, accessibility, supported formats | final read-through after release artifacts |
 
 ## External blockers (specific, reproducible)

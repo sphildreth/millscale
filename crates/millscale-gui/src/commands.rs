@@ -15,6 +15,7 @@ use crate::keymap::Context;
 pub enum Cmd {
     // Navigation
     Help,
+    About,
     Open,
     Parent,
     Back,
@@ -198,6 +199,20 @@ pub const COMMANDS: &[Command] = &[
         fkey: Some(1),
         shortcuts: [&["F1", "Ctrl+Question"], &["F1"], &["F1"]],
         contexts: LISTING,
+        destructive: false,
+        repeatable: false,
+        palette: true,
+        reference: true,
+    },
+    Command {
+        id: Cmd::About,
+        key: "application.about",
+        label: "About Millscale",
+        desc: "Show version, project links and Rust crate attribution",
+        category: Category::Application,
+        fkey: None,
+        shortcuts: NONE,
+        contexts: ANYWHERE,
         destructive: false,
         repeatable: false,
         palette: true,

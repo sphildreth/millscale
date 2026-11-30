@@ -18,6 +18,7 @@ use crate::telemetry::Telemetry;
 use crate::x11::*;
 use millscale_content::{DiskCache, Engine, Limits, Outcome, Quality, Request as ContentRequest};
 
+use crate::about::{AboutFocus, AboutLayout, AboutState};
 use crate::brand::BrandMark;
 use crate::commands::{self, Cmd};
 use crate::config::{
@@ -107,6 +108,7 @@ pub enum ScriptStep {
         alt: bool,
     },
     Type(String),
+    Wheel(i32),
     Click(i32, i32),
     /// Click in physical X11 coordinates; converted through the display scale
     /// exactly as a real button event is.
@@ -411,6 +413,14 @@ fn parse_script(text: &str) -> Result<Vec<ScriptStep>, String> {
             ),
             "key" => script_key(rest).ok_or_else(|| format!("line {at}: unknown key '{rest}'"))?,
             "type" => ScriptStep::Type(rest.to_string()),
+            "wheel" => {
+                let dir = match rest {
+                    "up" => -1,
+                    "down" => 1,
+                    _ => return Err(format!("line {at}: wheel needs up|down")),
+                };
+                ScriptStep::Wheel(dir)
+            }
             "click-physical" => {
                 let mut it = rest.split_whitespace();
                 let x = it
@@ -523,6 +533,7 @@ fn overlay_name(o: Overlay) -> &'static str {
         Overlay::Settings => "settings",
         Overlay::Quick => "quick",
         Overlay::Props => "props",
+        Overlay::About => "about",
         Overlay::Menu => "menu",
         Overlay::Help => "help",
         Overlay::Diagnostics => "diagnostics",
@@ -553,7 +564,7 @@ usage: millscale [options]
   --no-cache               run without the persistent thumbnail cache
   --clear-cache            clear a Millscale-owned cache directory at startup
   --exit-after SECS        exit automatically (scripted runs)
-  --overlay NAME           open palette|settings|quick|viewer|props|help|diagnostics|openwith
+  --overlay NAME           open palette|settings|quick|viewer|props|about|help|diagnostics|openwith
   --settings-cat N         open Settings on category N (capture harness)
   --copy-path              copy the selected path once after listing (test harness)
   --copy-kind KIND         full|filename|parent|directory (test harness)
@@ -599,6 +610,7 @@ pub enum Overlay {
     Settings,
     Quick,
     Props,
+    About,
     Menu,
     Help,
     Diagnostics,
@@ -926,6 +938,10 @@ pub enum Hover {
     DialogButton(u8),
     TrashRow(usize),
     ArchiveRow(usize),
+    AboutRow(usize),
+    AboutLink(usize),
+    AboutScrollbar,
+    AboutToggle,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -1072,6 +1088,10 @@ pub struct App {
     pub settings_ui: SettingsUi,
     pub quick: Option<QuickState>,
     pub props: Option<PropsState>,
+    pub about: Option<AboutState>,
+    /// Lazy, embedded About mark at the current logical target size.
+    pub about_logo: Option<BrandMark>,
+    about_logo_px: u32,
     pub menu: MenuState,
     pub confirm: Option<ConfirmState>,
     pub conflict: Option<ConflictState>,
@@ -1304,6 +1324,9 @@ impl App {
             settings_ui: SettingsUi::default(),
             quick: None,
             props: None,
+            about: None,
+            about_logo: None,
+            about_logo_px: 0,
             menu: MenuState::default(),
             confirm: None,
             conflict: None,
@@ -1431,7 +1454,10 @@ impl App {
         app.navigate_all();
         app.pending_overlay = app.args.overlay.clone();
         if let Some(o) = app.args.overlay.clone()
-            && matches!(o.as_str(), "palette" | "settings" | "help" | "diagnostics")
+            && matches!(
+                o.as_str(),
+                "palette" | "settings" | "help" | "diagnostics" | "about"
+            )
         {
             match o.as_str() {
                 "palette" => app.open_palette(),
@@ -1444,6 +1470,7 @@ impl App {
                 "quick" => app.open_quick(false),
                 "viewer" => app.open_quick(true),
                 "props" => app.open_props(),
+                "about" => app.open_about(),
                 "help" => app.open_help(),
                 "diagnostics" => {
                     app.show_metrics = true;
@@ -1904,6 +1931,7 @@ impl App {
         }
         match cmd {
             Cmd::Help => self.open_help(),
+            Cmd::About => self.open_about(),
             Cmd::Viewer => self.open_quick(true),
             Cmd::QuickLook => self.open_quick(false),
             Cmd::Open => self.activate_selection(),
@@ -2436,6 +2464,9 @@ impl App {
         if o != Overlay::Props {
             self.props = None;
         }
+        if o != Overlay::About {
+            self.about = None;
+        }
         self.invalidate_all();
     }
 
@@ -2455,6 +2486,7 @@ impl App {
             self.overlay = Overlay::None;
             self.quick = None;
             self.props = None;
+            self.about = None;
             self.invalidate_all();
             return;
         }
@@ -2546,6 +2578,222 @@ impl App {
         self.overlay = Overlay::Props;
         self.request_props_preview();
         self.invalidate_all();
+    }
+
+    /// Open the single About overlay instance. Repeating the command while it is
+    /// open is a no-op, so no duplicate dialog can be created.
+    fn open_about(&mut self) {
+        if self.overlay == Overlay::About && self.about.is_some() {
+            return;
+        }
+        if self.overlay != Overlay::About {
+            self.overlay = Overlay::About;
+            self.edit = None;
+            self.quick = None;
+            self.props = None;
+            self.about = Some(AboutState::default());
+        }
+        let layout = self.about_layout();
+        self.ensure_about_logo(layout.logo.w);
+        self.invalidate_all();
+    }
+
+    fn close_about(&mut self) {
+        if self.overlay == Overlay::About {
+            self.overlay = Overlay::None;
+            self.about = None;
+            self.invalidate_all();
+        }
+    }
+
+    /// Decode the bundled primary mark only when About is first opened (or the
+    /// target size changes). Embedded bytes, no filesystem or network access.
+    fn ensure_about_logo(&mut self, logical: i32) {
+        let px = ((logical.max(1) as f32) * self.ui_scale).round().max(1.0) as u32;
+        if self.about_logo.is_some() && self.about_logo_px == px {
+            return;
+        }
+        self.about_logo_px = px;
+        self.about_logo = BrandMark::load(px);
+    }
+
+    fn about_move(&mut self, delta: isize) {
+        let rows = self.about_layout().visible_rows();
+        if let Some(a) = &mut self.about {
+            a.move_by(delta, rows);
+        }
+        self.invalidate_all();
+    }
+
+    fn about_page(&mut self, dir: isize) {
+        let rows = self.about_layout().visible_rows();
+        if let Some(a) = &mut self.about {
+            a.page(dir, rows);
+        }
+        self.invalidate_all();
+    }
+
+    fn about_toggle(&mut self) {
+        let rows = self.about_layout().visible_rows();
+        let Some(a) = &mut self.about else { return };
+        let showing = !a.show_transitive;
+        a.set_transitive(showing, rows);
+        let count = a.entries().len();
+        a.note(if showing {
+            format!("Showing {count} resolved crates")
+        } else {
+            format!("Showing {count} direct crates")
+        });
+        self.invalidate_all();
+    }
+
+    fn about_open_selected(&mut self) {
+        let link = self
+            .about
+            .as_ref()
+            .and_then(AboutState::selected)
+            .and_then(crate::about::crate_link);
+        if let Some(url) = link {
+            self.about_open_url(&url);
+        } else if let Some(a) = &mut self.about
+            && let Some(e) = a.selected()
+        {
+            a.note(format!("{} {} has no declared link", e.name, e.version));
+        }
+    }
+
+    fn about_copy_row(&mut self) {
+        let Some(e) = self.about.as_ref().and_then(AboutState::selected) else {
+            return;
+        };
+        let text = crate::about::crate_row_text(e);
+        let label = format!("Copied {} {}", e.name, e.version);
+        self.set_clipboard_text(&text);
+        if let Some(a) = &mut self.about {
+            a.note(label);
+        }
+        self.invalidate_all();
+    }
+
+    fn about_copy_diagnostics(&mut self) {
+        let backend = if self.x.is_wayland() {
+            "Wayland"
+        } else {
+            "X11"
+        };
+        let text = crate::about::diagnostics_summary(&crate::about::Diagnostics {
+            backend,
+            ui_scale: self.ui_scale,
+            theme: theme::active().label(),
+            revision: crate::about::BUILD_REVISION,
+        });
+        self.set_clipboard_text(&text);
+        if let Some(a) = &mut self.about {
+            a.note("Diagnostic information copied");
+        }
+        self.set_msg("Diagnostic information copied to clipboard", false);
+        self.invalidate_all();
+    }
+
+    fn set_clipboard_text(&mut self, text: &str) {
+        self.clipboard = Some(text.to_string());
+        self.clipboard_files = None;
+        self.x.set_clipboard(Some(text), None, false);
+    }
+
+    fn about_open_url(&mut self, url: &str) {
+        let Some(url) = crate::about::safe_url(url) else {
+            self.set_msg("Only http(s) links are opened", true);
+            return;
+        };
+        match std::process::Command::new("xdg-open")
+            .arg(url)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+        {
+            Ok(_) => self.set_msg("Opened link in the system browser", false),
+            Err(e) => self.set_msg(&format!("cannot open link: {e}"), true),
+        }
+    }
+
+    fn about_activate(&mut self) {
+        let Some(focus) = self.about.as_ref().map(|a| a.focus) else {
+            return;
+        };
+        match focus {
+            AboutFocus::List => self.about_open_selected(),
+            AboutFocus::GitHub => self.about_open_url(crate::about::REPOSITORY),
+            AboutFocus::License => {
+                self.about_open_url("https://github.com/sphildreth/millscale/blob/main/LICENSE")
+            }
+            AboutFocus::CopyInfo => self.about_copy_diagnostics(),
+            AboutFocus::Transitive => self.about_toggle(),
+            AboutFocus::Close => self.close_about(),
+        }
+    }
+
+    fn about_click(&mut self, x: i32, y: i32) {
+        let l = self.about_layout();
+        if self.point_in_close(x, y) || l.close.contains(x, y) {
+            self.close_about();
+            return;
+        }
+        for (i, focus) in [
+            AboutFocus::GitHub,
+            AboutFocus::License,
+            AboutFocus::CopyInfo,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if l.buttons[i].contains(x, y) {
+                if let Some(a) = &mut self.about {
+                    a.focus = focus;
+                }
+                self.about_activate();
+                self.invalidate_all();
+                return;
+            }
+        }
+        if l.toggle.contains(x, y) {
+            if let Some(a) = &mut self.about {
+                a.focus = AboutFocus::Transitive;
+            }
+            self.about_toggle();
+            return;
+        }
+        if !l.list.contains(x, y) {
+            return;
+        }
+        if l.scrollbar_track().contains(x, y) {
+            self.about_page(1);
+            return;
+        }
+        let rows = l.visible_rows();
+        let cols = l.columns();
+        for i in 0..rows {
+            let row = l.row_rect(i);
+            if !row.contains(x, y) {
+                continue;
+            }
+            let Some(a) = &mut self.about else { return };
+            let idx = a.scroll + i;
+            if idx >= a.entries().len() {
+                return;
+            }
+            a.sel = idx;
+            a.follow(rows);
+            a.focus = AboutFocus::List;
+            let link = crate::about::crate_link(&a.entries()[idx]);
+            let on_link = x >= cols.link_x && x < cols.link_x + 16;
+            self.invalidate_all();
+            if on_link && let Some(url) = link {
+                self.about_open_url(&url);
+            }
+            return;
+        }
     }
 
     /// Properties asks the shared scheduler for a thumbnail and media metadata
@@ -5712,6 +5960,47 @@ impl App {
                 }
                 Hover::None
             }
+            Overlay::About => {
+                let l = self.about_layout();
+                if self.point_in_close(x, y) {
+                    return Hover::CloseDialog;
+                }
+                for (i, b) in l.buttons.iter().enumerate() {
+                    if b.contains(x, y) {
+                        return Hover::DialogButton(i as u8);
+                    }
+                }
+                if l.close.contains(x, y) {
+                    return Hover::DialogButton(3);
+                }
+                if l.toggle.contains(x, y) {
+                    return Hover::AboutToggle;
+                }
+                if l.list.contains(x, y) {
+                    if l.scrollbar_track().contains(x, y) {
+                        return Hover::AboutScrollbar;
+                    }
+                    let cols = l.columns();
+                    for i in 0..l.visible_rows() {
+                        let row = l.row_rect(i);
+                        if row.contains(x, y) {
+                            let has = self
+                                .about
+                                .as_ref()
+                                .and_then(|a| a.entries().get(a.scroll + i))
+                                .is_some();
+                            if !has {
+                                break;
+                            }
+                            if x >= cols.link_x && x < cols.link_x + 16 {
+                                return Hover::AboutLink(i);
+                            }
+                            return Hover::AboutRow(i);
+                        }
+                    }
+                }
+                Hover::None
+            }
             Overlay::Menu => {
                 let r = self.menu_rect();
                 for (i, rr) in self.menu_rows(r).iter().enumerate() {
@@ -5834,6 +6123,14 @@ impl App {
                     } else {
                         self.quick_step(dir);
                     }
+                }
+                Overlay::About => {
+                    let rows = self.about_layout().visible_rows();
+                    if let Some(a) = &mut self.about {
+                        let max = a.max_scroll(rows);
+                        a.scroll = a.scroll.saturating_add_signed(dir as isize * 3).min(max);
+                    }
+                    self.invalidate_all();
                 }
                 Overlay::Help => {
                     self.help_scroll = self.help_scroll.saturating_add_signed(dir as isize);
@@ -6268,6 +6565,11 @@ impl App {
                         self.key(sym, shift, false, false, false, false);
                     }
                     self.script_log(&label, true, "typed");
+                }
+                ScriptStep::Wheel(dir) => {
+                    let (x, y) = (self.x.w as i32 / 2, self.x.h as i32 / 2);
+                    self.wheel(x, y, dir, false);
+                    self.script_log(&label, true, &format!("at={x},{y}"));
                 }
                 ScriptStep::Click(x, y) => {
                     self.click(x, y, false, false);
@@ -7515,6 +7817,58 @@ impl App {
                     }
                 }
             }
+            Overlay::About => match sym {
+                KEY_ESCAPE => self.close_about(),
+                KEY_TAB => {
+                    let next = self
+                        .about
+                        .as_ref()
+                        .map(|a| a.focus)
+                        .unwrap_or(AboutFocus::List);
+                    let focus = if shift { next.prev() } else { next.next() };
+                    if let Some(a) = &mut self.about {
+                        a.focus = focus;
+                    }
+                    self.invalidate_all();
+                }
+                KEY_UP => {
+                    if self
+                        .about
+                        .as_ref()
+                        .is_some_and(|a| a.focus == AboutFocus::List)
+                    {
+                        self.about_move(-1);
+                    }
+                }
+                KEY_DOWN => {
+                    if self
+                        .about
+                        .as_ref()
+                        .is_some_and(|a| a.focus == AboutFocus::List)
+                    {
+                        self.about_move(1);
+                    }
+                }
+                KEY_PRIOR => self.about_page(-1),
+                KEY_NEXT => self.about_page(1),
+                KEY_HOME => {
+                    let rows = self.about_layout().visible_rows();
+                    if let Some(a) = &mut self.about {
+                        a.home(rows);
+                    }
+                    self.invalidate_all();
+                }
+                KEY_END => {
+                    let rows = self.about_layout().visible_rows();
+                    if let Some(a) = &mut self.about {
+                        a.end(rows);
+                    }
+                    self.invalidate_all();
+                }
+                KEY_RETURN | KEY_SPACE => self.about_activate(),
+                0x63 if ctrl => self.about_copy_row(),
+                _ => {}
+            },
             Overlay::Props | Overlay::Help | Overlay::Diagnostics => {
                 if sym == KEY_ESCAPE || sym == KEY_SPACE {
                     self.overlay = Overlay::None;
@@ -8244,6 +8598,7 @@ impl App {
             }
             Overlay::Settings => self.settings_click(x, y),
             Overlay::Quick => self.quick_click(x, y),
+            Overlay::About => self.about_click(x, y),
             Overlay::Help => {
                 if self.point_in_close(x, y) {
                     self.overlay = Overlay::None;
@@ -8457,6 +8812,7 @@ impl App {
             Overlay::Settings => self.settings_rect(),
             Overlay::Quick => self.quick_rect(),
             Overlay::Props => self.props_rect(),
+            Overlay::About => self.about_rect(),
             Overlay::Help => self.help_rect(),
             Overlay::Diagnostics => self.diagnostics_rect(),
             Overlay::Confirm => self.confirm_rect(),
@@ -8833,6 +9189,21 @@ impl App {
 
     pub fn props_rect(&self) -> Rect {
         self.dialog_rect(0.4, 0.52)
+    }
+
+    /// Preferred 560x640 logical dialog, clamped to the window with a 12 px
+    /// margin. The internal layout shrinks its logo and spacing instead of
+    /// overflowing the screen.
+    pub fn about_rect(&self) -> Rect {
+        let avail_w = (self.x.w as i32 - 24).max(1);
+        let avail_h = (self.x.h as i32 - 24).max(1);
+        let w = crate::about::ABOUT_W.min(avail_w);
+        let h = crate::about::ABOUT_H.min(avail_h);
+        Rect::new((self.x.w as i32 - w) / 2, (self.x.h as i32 - h) / 2, w, h)
+    }
+
+    pub fn about_layout(&self) -> AboutLayout {
+        AboutLayout::new(self.about_rect())
     }
 
     pub fn help_rect(&self) -> Rect {
@@ -10136,6 +10507,7 @@ impl App {
                 "quick" => self.open_quick(false),
                 "viewer" => self.open_quick(true),
                 "props" => self.open_props(),
+                "about" => self.open_about(),
                 "openwith" => self.open_open_with(),
                 "discovery" => self.open_discovery(),
                 _ => {}
@@ -10145,6 +10517,21 @@ impl App {
         }
         if self.overlay == Overlay::Props {
             self.request_props_preview();
+        }
+        if self.overlay == Overlay::About && self.about.is_some() {
+            let layout = self.about_layout();
+            self.ensure_about_logo(layout.logo.w);
+            let expired = self
+                .about
+                .as_ref()
+                .and_then(|a| a.flash.as_ref())
+                .is_some_and(|(_, at)| at.elapsed().as_secs_f32() >= 1.8);
+            if expired {
+                if let Some(a) = &mut self.about {
+                    a.flash = None;
+                }
+                self.invalidate_all();
+            }
         }
         if self.args.copy_path
             && !self.copied_once
@@ -10939,6 +11326,7 @@ pub fn menu_items() -> &'static [(Cmd, &'static str)] {
         (Cmd::Settings, "Settings"),
         (Cmd::ToggleDiagnostics, "Diagnostics"),
         (Cmd::Help, "Keyboard shortcuts"),
+        (Cmd::About, "About Millscale"),
         (Cmd::Quit, "Quit"),
     ]
 }

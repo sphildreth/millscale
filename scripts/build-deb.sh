@@ -23,6 +23,8 @@ install -m644 contrib/millscale.desktop "$stage/usr/share/applications/millscale
 install -m644 assets/icons/png/06-app-orange/millscale-512.png \
   "$stage/usr/share/icons/hicolor/512x512/apps/millscale.png"
 install -m644 LICENSE "$stage/usr/share/doc/millscale/copyright"
+install -m644 THIRD_PARTY.md "$stage/usr/share/doc/millscale/THIRD_PARTY.md"
+install -m644 vendor/wmv-decoder/LICENSE "$stage/usr/share/doc/millscale/wmv-decoder-LICENSE"
 
 # Control file: version/architecture substituted; dependencies are the Debian
 # names for the libs reported by ldd on the release binary.

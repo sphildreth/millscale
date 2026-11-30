@@ -59,6 +59,7 @@ members = [
     "crates/millscale-bench",
     "crates/millscale-media",
     "crates/millscale-archive",
+    "tools/about-deps",
 ]
 
 [workspace.package]

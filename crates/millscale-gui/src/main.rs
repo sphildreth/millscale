@@ -4,6 +4,7 @@
 //! thumbnails and previews. The default `cargo run --release` launches this
 //! binary with the saved session.
 
+mod about;
 mod actions;
 mod app;
 mod brand;

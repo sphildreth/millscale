@@ -151,6 +151,27 @@ directory, or in the single selected directory. The working directory is passed 
 process state, never through a shell. If no terminal is found, the status bar says
 so; Settings → Desktop can pin an absolute terminal executable.
 
+## About Millscale and diagnostics
+
+**Help → About Millscale** (or the command palette, `Ctrl+K`) shows the approved
+logo and tagline, the application version, the MIT license and copyright, links to
+the GitHub repository and license, and the **Built with Rust** attribution list.
+The list is generated from the resolved Cargo dependency graph, not maintained by
+hand: 21 direct third-party runtime crates by default, or the full resolved graph
+(112 crates for this build) with **Show transitive dependencies**. It reports each
+crate's resolved version and SPDX license expression; click a row's open icon or
+press Enter to visit its repository, homepage or crates.io page, and use
+`Ctrl+C` to copy the selected row.
+
+**Copy Info** copies a plain-text diagnostic summary: version, build revision and
+channel, target, architecture, operating system, display backend (X11 or
+Wayland), UI scale, theme, license and crate counts. It deliberately contains no
+username, home path, hostname, address, environment variable, credential or
+browsed path, so it is suitable for a GitHub issue. The footer confirms the copy.
+Escape, the dialog's × and Close all dismiss the dialog without changing the
+active pane, tab, history or selection. The crate list scrolls independently;
+the mouse wheel over the dialog never moves the file panes.
+
 ## File operations
 
 `F2` renames, `F7` creates a folder, `F5`/`F6` copy or move to the `TARGET →`

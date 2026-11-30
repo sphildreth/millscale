@@ -27,7 +27,9 @@ theme = nordic
 The theme is a semantic palette: renamed/brand surfaces, selection states,
 semantic status colours and file-type colours all switch together. Text colour
 is mapped before antialiasing, so no default-palette fringes remain. Images and
-thumbnails keep their own colours.
+thumbnails keep their own colours. The About dialog uses the same tokens,
+including a mapped `LOGO_PLATE` behind the silver primary mark so the logo stays
+legible on Light as well as the dark themes.
 
 ## Contrast and accessibility
 

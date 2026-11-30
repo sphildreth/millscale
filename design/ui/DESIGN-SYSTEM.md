@@ -55,6 +55,7 @@ Flat graphite, no gradients or textures. Tokens live in `crates/millscale-gui/sr
 | Token | Value | Use |
 |---|---|---|
 | `WINDOW` | `#15181C` | Window background, chrome |
+| `LOGO_PLATE` | `#14191D` | Deliberate dark presentation tile behind the silver outline brand mark (mapped per theme) |
 | `PANE` | `#1C2127` | Pane surface, fields |
 | `PANE_ALT` | `#1E242B` | Alternating row, pane header/footer |
 | `ELEVATED` | `#252C34` | Menus, dialogs, raised cards |
@@ -134,7 +135,7 @@ rect/line/circle primitives so they stay sharp at any scale. Icon set implemente
 `crates/millscale-gui/src/icons.rs`: nav arrows, home, folder, folder-open, file,
 image, video, music, archive, text, link, drive, star, bookmark, search, funnel,
 list, grid, columns, split, palette, settings, chevron, close, plus, refresh, sort,
-trash, monogram-free brand mark.
+trash, external-link, monogram-free brand mark.
 
 File-type colour: folders `#E8A855` (restrained amber), images `#82BAE4`, video
 `#C991E6`, audio `#84CFAF`, archives `#D1B173`, documents `#AEB6C3`, symlinks
@@ -172,6 +173,34 @@ File-type colour: folders `#E8A855` (restrained amber), images `#82BAE4`, video
   exact logical `width×height`.
 - **Availability.** Never colour-only: an unavailable bookmark also carries the
   tooltip reason and remains keyboard-reachable.
+
+## About dialog
+
+`Help → About Millscale` (also the command palette) opens a 560 × 640 logical
+overlay using the ordinary scrim, `ELEVATED` card, 4 px radius, 48 px header,
+divider and 56 px footer. Anatomy:
+
+1. **Identity.** Primary `01-primary` mark on its `LOGO_PLATE` tile, silver
+   `Millscale` wordmark, approved tagline, version/build channel, copyright and
+   `MIT licensed`, then three equal neutral buttons: GitHub, License, Copy Info.
+2. **Built with Rust.** Section heading and one explanatory line, a direct/
+   resolved count, a three-column table (Crate / Version / License) and a
+   dedicated scrollbar. Rows use `TEXT`/`TEXT_DIM`; selection uses the standard
+   `SEL_ROW` fill, rail and `SEL_TEXT`; focus uses the standard `FOCUS` ring.
+3. **Toggle.** `Show transitive dependencies` with the standard 16 px checkbox
+   and current-list count.
+4. **Footer.** Short-lived copy confirmation or keyboard hint on the left, Close
+   on the right. The header × is the second close affordance.
+
+The identity block and close controls never scroll. Only the crate table scrolls.
+At short heights the logo and spacing step down (84/56/36/32/24 px); the
+copyright line moves to the footer when the identity block cannot carry it, so
+the established statement is never omitted. The crate list keeps at least one
+complete row down to a 900 × 600 window at 2.0 scale. Long crate names and SPDX
+expressions are ellipsised with the shared `draw_fit` convention; the full row
+is available through selection + Ctrl+C and its link opens through the shared
+`xdg-open` integration. No dialog-local colour, radius, spacing or button style
+is introduced.
 
 ## Layout
 

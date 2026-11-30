@@ -9,6 +9,9 @@ echo '== toolchain =='
 rustc -Vv
 cargo -V
 
+echo '== about dependency metadata =='
+scripts/generate-about-deps.sh --check
+
 echo '== format =='
 cargo fmt --all -- --check
 

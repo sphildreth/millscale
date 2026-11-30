@@ -14,6 +14,10 @@ use crate::gfx::{Px, rgb};
 // without raising overall brightness.
 
 pub const WINDOW: Px = rgb(0x15, 0x18, 0x1c);
+/// Deliberate dark presentation tile behind the outline brand mark. The mark's
+/// silver outline is part of the approved asset, so it keeps a dark ground on
+/// every theme (including Light) instead of disappearing into a light surface.
+pub const LOGO_PLATE: Px = rgb(0x14, 0x19, 0x1d);
 pub const PANE: Px = rgb(0x1c, 0x21, 0x27);
 pub const PANE_ALT: Px = rgb(0x1e, 0x24, 0x2b);
 pub const ELEVATED: Px = rgb(0x25, 0x2c, 0x34);
@@ -366,6 +370,20 @@ mod tests {
     }
 
     #[test]
+    fn logo_plate_keeps_the_approved_silver_mark_legible_on_every_theme() {
+        // #D8DEE3 is the logo pack's silver outline, not a theme text token.
+        let silver = rgb(0xd8, 0xde, 0xe3);
+        for id in ThemeId::ALL {
+            let plate = id.palette().logo_plate;
+            let ratio = contrast(silver, plate);
+            assert!(
+                ratio >= 4.5,
+                "{id:?} logo plate is {ratio:.2}:1 against the silver mark"
+            );
+        }
+    }
+
+    #[test]
     fn focus_and_selection_indicators_are_visible() {
         // The orange focus ring and selection bar must stand out from the
         // surfaces they are drawn on (WCAG 1.4.11 non-text contrast).
@@ -456,6 +474,7 @@ impl ThemeId {
 #[derive(Clone, Copy, Debug)]
 pub struct Palette {
     pub window: Px,
+    pub logo_plate: Px,
     pub pane: Px,
     pub pane_alt: Px,
     pub elevated: Px,
@@ -491,6 +510,7 @@ impl Palette {
     fn graphite() -> Self {
         Self {
             window: WINDOW,
+            logo_plate: LOGO_PLATE,
             pane: PANE,
             pane_alt: PANE_ALT,
             elevated: ELEVATED,
@@ -525,6 +545,7 @@ impl Palette {
     fn light() -> Self {
         Self {
             window: rgb(0xf3, 0xf5, 0xf7),
+            logo_plate: LOGO_PLATE,
             pane: rgb(0xff, 0xff, 0xff),
             pane_alt: rgb(0xf7, 0xf8, 0xfa),
             elevated: rgb(0xe9, 0xed, 0xf2),
@@ -559,6 +580,7 @@ impl Palette {
     fn midnight() -> Self {
         Self {
             window: rgb(0x00, 0x1b, 0x3a),
+            logo_plate: rgb(0x00, 0x12, 0x28),
             pane: rgb(0x00, 0x2b, 0x5c),
             pane_alt: rgb(0x00, 0x33, 0x66),
             elevated: rgb(0x00, 0x3d, 0x73),
@@ -593,6 +615,7 @@ impl Palette {
     fn breeze_dark() -> Self {
         Self {
             window: rgb(0x23, 0x26, 0x29),
+            logo_plate: rgb(0x1b, 0x1e, 0x20),
             pane: rgb(0x2a, 0x2e, 0x32),
             pane_alt: rgb(0x31, 0x36, 0x3b),
             elevated: rgb(0x35, 0x3a, 0x3f),
@@ -627,6 +650,7 @@ impl Palette {
     fn commander() -> Self {
         Self {
             window: rgb(0x00, 0x00, 0x00),
+            logo_plate: rgb(0x00, 0x00, 0x00),
             pane: rgb(0x12, 0x12, 0x12),
             pane_alt: rgb(0x1a, 0x1a, 0x1a),
             elevated: rgb(0x22, 0x22, 0x22),
@@ -661,6 +685,7 @@ impl Palette {
     fn nordic() -> Self {
         Self {
             window: rgb(0x2e, 0x34, 0x40),
+            logo_plate: rgb(0x24, 0x29, 0x33),
             pane: rgb(0x3b, 0x42, 0x52),
             pane_alt: rgb(0x40, 0x48, 0x5a),
             elevated: rgb(0x43, 0x4c, 0x5e),
@@ -724,6 +749,7 @@ pub fn map(c: Px) -> Px {
     let p = current();
     match c {
         WINDOW => p.window,
+        LOGO_PLATE => p.logo_plate,
         PANE => p.pane,
         PANE_ALT => p.pane_alt,
         ELEVATED => p.elevated,
