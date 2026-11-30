@@ -180,3 +180,28 @@ desktop entry and icon; `rpm -i --nosignature` succeeded;
 paths; `rpm -q` reports not installed. Artifacts and hashes are in
 `dist/repro/` and `dist/cleanroom/`; unsigned, publication remains a maintainer
 decision.
+
+## Code-freeze rebuild (`e27c9f9`, archive-library refactor)
+
+Final rebuild after moving archive extraction into `millscale-archive`.
+`SOURCE_DATE_EPOCH=1796000562`.
+
+Reproducible pair (all MATCH):
+
+```text
+8dd5100dde4dfe8f390ece38faa83baacb43892c2f9c4f8271df20a3dcaf8d9f  millscale-0.0.1-1.fc45.x86_64.rpm
+f1f7c6a37e2900bf0a62e474e85a67599912b6ca048e5b83bcb86f46182cf366  millscale-debuginfo-...rpm
+b53f27cf7f78bf7da17beba340c425f32d2d2cb579e6b7652cbfdb5feb8a8344  millscale-debugsource-...rpm
+```
+
+Clean-room (same source commit; separate toolchain):
+
+```text
+b24cd6a2b0510baaa6a67f78b367d46a37ac8886dd750b9c4d4d9c8fc0d3a328  millscale-0.0.1-1.fc45.x86_64.rpm
+b3a9654a53d9205edf712fea7a1e06b120f5bbf26b9d0274ceae0723ea92a95f  millscale-debuginfo-...rpm
+59dce2f5745cebe147e1dd3487aec715fe0334317fe9fe29933f4b2e8dc20bee  millscale-debugsource-...rpm
+```
+
+Install/uninstall in the disposable root passed again (`--help` 48 lines,
+`rpm -e` clean, desktop validation silent). These are the release-candidate
+artifacts; later commits are documentation/evidence only.
