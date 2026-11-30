@@ -112,3 +112,28 @@ SOAK_ROOT `/tmp/millscale-soak-10`). An earlier soak was stopped when the clip
 fix changed the release binary. Its telemetry
 (`samples.csv`, `telemetry.json`, `app.log`) is appended here when the run
 completes. It must be read from the generated CSV/JSON, not from this paragraph.
+
+## Endurance result (post-fix build, 33 minutes)
+
+The scripted soak over the synthetic image and 20k-file trees ran for
+`uptime_s = 2003.4` (33.4 min) on the scroll-clip build. Telemetry:
+`endurance-2026-11-29.json`; 10 s samples: `endurance-2026-11-29.csv`.
+
+| Metric | Measured |
+|---|---|
+| Paints/frames | 16,734 |
+| App RSS current / peak | 71.4 / 85.4 MiB |
+| Worker RSS current / peak | 103.5 / 124.7 MiB |
+| CPU average | 1.70% |
+| Worker crashes / restarts / timeouts | 0 / 0 / 0 |
+| Thumb cache | 240 entries, 26.9 MiB (budget 256 MiB), 0 corrupt |
+| Submitted / decoded / cache hits | 1492 / 240 / 1250 |
+| Pending work at exit | 0 |
+
+**Caveat:** the frame-time maxima (≈993 s) are contaminated by an X server
+stall caused by the test tooling (a screenshot client blocked the display while
+the soak was running); the app was blocked in `XPutImage`, not doing work. RSS,
+worker and cache metrics are unaffected and stable. A clean rerun without
+concurrent X clients is required to use the frame-latency percentiles. The run
+also did not self-terminate at 1800 s while the display was blocked; it exited
+when the display recovered/closed.

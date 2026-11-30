@@ -63,7 +63,7 @@ echo "cleanroom: bootstrapping Fedora $releasever under $root"
     --setopt=persistdir='$root/var/lib/dnf' \
     --setopt=install_weak_deps=False --setopt=tsflags=nodocs -y install \
     rpm-build cargo rust gcc gcc-c++ make tar gzip findutils coreutils diffutils \
-    desktop-file-utils hicolor-icon-theme util-linux
+    desktop-file-utils hicolor-icon-theme util-linux wayland-devel libxkbcommon-devel
 " >"$work/bootstrap.log" 2>&1
 
 echo "cleanroom: preparing /build and running rpmbuild"
