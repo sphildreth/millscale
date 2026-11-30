@@ -27,8 +27,8 @@ code and has been rebuilt in this qualification round.
 | Performance 8k+/100k/1M, scroll, thumbnails, startup, memory, Wayland, endurance | VERIFIED | `PERF-2026-11-29.md`, `evidence/perf/endurance-final.json` | rerun after any further code change; no threshold weakened |
 | Code gates | VERIFIED at current code | `scripts/check.sh`, clippy, tests, `cargo deny` | repeat after final edits |
 | Fuzz regression | VERIFIED (bounded) | archive 65,746 runs in 31 s, no artifacts | extended campaign is reviewer work |
-| RPM reproducible/clean-room | pending final rebuild | `dist/repro`, `dist/cleanroom` | this round |
-| DEB reproducible/install/remove | VERIFIED | `6c2fb829…` earlier; current hash in RELEASE-MANIFEST | signing/repo metadata only at publication |
+| RPM reproducible/clean-room | VERIFIED | repro main `b4d78fe4…`; clean-room main `dace9343…`, install/remove logs | signing/publication only |
+| DEB reproducible/install/remove | VERIFIED | `a10be44e…` at the final code, install/run/remove verified | signing/repo metadata only at publication |
 | GitHub release workflow/binstall/AUR/COPR | PREPARED | `.github/workflows/release.yml`, Cargo metadata, `contrib/aur`, `contrib/copr` | external accounts/authorization; ARM64 execution |
 | ARM64 binary | BLOCKED external (arch) | x86_64-only inline syscalls in `millscale-sys`; cross build fails with `invalid register eax` | port syscall/asm layer or build on native aarch64/CI |
 | crates.io readiness | NOT DONE (decision) | root package `publish = false`; internal crates path-only | maintainer publication boundary decision; package metadata |

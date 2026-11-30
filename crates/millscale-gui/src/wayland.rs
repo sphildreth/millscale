@@ -1095,8 +1095,7 @@ impl DataSourceHandler for State {
             old.destroy();
         }
         self.drag_source = None;
-        if self.drag_action
-            & wayland_client::protocol::wl_data_device_manager::DndAction::Move
+        if self.drag_action & wayland_client::protocol::wl_data_device_manager::DndAction::Move
             != wayland_client::protocol::wl_data_device_manager::DndAction::None
             && !self.drag_paths.is_empty()
         {
