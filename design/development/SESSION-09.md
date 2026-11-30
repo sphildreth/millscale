@@ -162,8 +162,10 @@ reference host in this session. NOT STARTED is explicit.
     VERIFIED; micro/scroll benchmarks and a bounded fuzz campaign (including a
     post-WMV1 ASF rerun) are recorded; a 33-minute soak showed stable RSS and
     zero worker failures but frame percentiles were contaminated by an X-server
-    stall. A clean 15-minute soak is running; archive-extraction fuzz target and
-    clean latency rerun remain.
+    stall. A clean 900 s rerun completed: 18,011 frames, app p95 8.0 ms / p99
+    16.4 ms / max 25.1 ms, stable RSS, zero worker failures, pending 0. The
+    archive-extraction fuzz target remains; the earlier 33-minute run remains
+    RSS/leak evidence.
 11. [~] Security review (MS-301/R12) — SELF-REVIEW COMPLETE, independent review
     BLOCKED (external). Adversarial self-review
     recorded in `security/SELF-REVIEW-2026-11-29.md`: fixed untrusted

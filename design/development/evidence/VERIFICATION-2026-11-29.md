@@ -137,3 +137,25 @@ worker and cache metrics are unaffected and stable. A clean rerun without
 concurrent X clients is required to use the frame-latency percentiles. The run
 also did not self-terminate at 1800 s while the display was blocked; it exited
 when the display recovered/closed.
+
+## Clean 15-minute endurance rerun (no concurrent X clients)
+
+`uptime_s = 900.021`, 18,011 frames, source commit with the scroll-clip fix.
+Telemetry: `endurance-clean-2026-11-29.json`; samples:
+`endurance-clean-2026-11-29.csv`.
+
+| Metric | Measured |
+|---|---|
+| App frame p50 / p95 / p99 / max | 1.95 / 8.01 / 16.40 / 25.08 ms |
+| Frame interval p50 / p95 | 47.56 / 201.47 ms (harness scroll tick + mode changes) |
+| App RSS current / peak | 72.0 / 86.2 MiB |
+| Worker RSS current / peak | 103.8 / 124.5 MiB |
+| CPU average | 4.75% |
+| Worker crashes / restarts / timeouts | 0 / 0 / 0 |
+| Thumb cache | 240 entries, 26.9 MiB, 0 corrupt, 85% hit rate |
+| Submitted / decoded / failed | 1602 / 240 / 0 |
+| Pending work at exit | 0 |
+
+This replaces the contaminated frame-latency numbers from the earlier run; the
+33-minute run remains useful for RSS/leak evidence. No X clients were used
+during this rerun.

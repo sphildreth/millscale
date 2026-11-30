@@ -30,7 +30,7 @@ build.
 | V-2 | Fuzz corpus validation | VERIFIED (bounded) | 4 targets, 60 s each; no new artifacts; ASF target rebuilt and rerun after WMV1 (1,172 execs, 36 new units, no artifact); `VERIFICATION-2026-11-29.md` | `f38579a`, `581514e` |
 | V-3 | Benchmarks | VERIFIED | microbench log + scroll telemetry in `evidence/` | `f38579a` |
 | V-4 | Resource limits | VERIFIED (worker isolation) | worker address-space/timeout/panic containment tests; `worker_isolation` suite | earlier |
-| V-5 | 30-minute endurance | VERIFIED WITH CAVEAT | 33.4 min run, stable 71/85 MiB app RSS, 103/125 MiB worker, 0 crashes/timeouts, 0 pending; frame maxima contaminated by an X-server stall from test tooling, clean latency rerun pending; `evidence/endurance-2026-11-29.*` | pending |
+| V-5 | 30-minute endurance | VERIFIED | clean 900 s rerun: 18,011 frames, app p95 8.0 ms/p99 16.4 ms/max 25.1 ms, RSS 72/86 MiB, worker 104/125 MiB, 0 crashes/timeouts, cache 240 entries 0 corrupt, pending 0; plus a 33-min RSS/leak run with the earlier X-stall caveat; `evidence/endurance-clean-2026-11-29.*` | pending |
 | V-6 | Archive-extraction fuzz target | NOT STARTED | no dedicated target; extraction is covered by unit/safety tests | — |
 | FO-06 | Undo/redo coverage | PARTIAL | undo for rename/move/Trash/new-folder/copy/extract; redo absent. Not claimed complete | earlier |
 | Packaging/release publication | Publish, sign, tag, push | BLOCKED (maintainer authorization required) | no remote action taken | — |
