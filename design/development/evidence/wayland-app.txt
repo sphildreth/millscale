@@ -77,3 +77,11 @@ Known defects / not yet verified
      through the native backend. Window geometry persistence under Wayland is
      still not claimed (the X11 window record is used; Wayland placement is
      compositor-owned).
+
+7. Reference-compositor capability limits (2026-11-29, Weston 15)
+   - Global dump shows `wp_viewporter` but **no** `wp_fractional_scale_v1`;
+     automatic fractional scaling cannot be exercised on this host.
+   - Synthetic input: relative XTest motion moves the nested Weston pointer, but
+     XTest button press/release events do not reach Wayland clients, so the SCTK
+     data-device example never receives Press and no source→target drag can be
+     driven. A compositor with virtual-pointer support is required.
