@@ -8,6 +8,11 @@ publish = false
 edition = "2024"
 license = "MIT"
 default-run = "millscale"
+# cargo-binstall asset naming; no registry or release upload happens here.
+[package.metadata.binstall]
+pkg-url = "{ repo }/releases/download/v{ version }/millscale-v{ version }-{ target }.tar.gz"
+bin-dir = "millscale-v{ version }-{ target }"
+pkg-fmt = "tgz"
 
 [lib]
 name = "millscale_content"

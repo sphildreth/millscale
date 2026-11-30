@@ -1,0 +1,27 @@
+# Maintainer: Millscale maintainers
+pkgname=millscale
+pkgver=0.0.1
+pkgrel=1
+pkgdesc="Fast, native multi-pane file manager (X11 and Wayland)"
+arch=('x86_64' 'aarch64')
+url="https://github.com/millscale/millscale"
+license=('MIT')
+depends=('gcc-libs' 'libxkbcommon' 'wayland' 'libx11' 'libxcb')
+makedepends=('cargo' 'rust')
+source=("$pkgname-$pkgver.tar.gz::$url/archive/v$pkgver.tar.gz")
+sha256sums=('SKIP')
+
+build() {
+  cd "$srcdir/$pkgname-$pkgver"
+  cargo build --release --locked --bins
+}
+
+package() {
+  cd "$srcdir/$pkgname-$pkgver"
+  install -Dm755 target/release/millscale "$pkgdir/usr/bin/millscale"
+  install -Dm644 contrib/millscale.desktop \
+    "$pkgdir/usr/share/applications/millscale.desktop"
+  install -Dm644 assets/icons/png/06-app-orange/millscale-512.png \
+    "$pkgdir/usr/share/icons/hicolor/512x512/apps/millscale.png"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

@@ -1,0 +1,12 @@
+Package: millscale
+Version: @VERSION@
+Architecture: @ARCH@
+Maintainer: Millscale maintainers
+Section: utils
+Priority: optional
+Depends: libc6, libgcc-s1, libxkbcommon0, libwayland-client0, libx11-6, libxcb1
+Homepage: https://github.com/millscale/millscale
+Description: fast, native multi-pane file manager
+ Millscale is a GTK-free, pure-Rust file manager with native X11 and
+ Wayland backends, a bounded thumbnail engine, multi-pane tabs, safe file
+ operations and desktop integration.

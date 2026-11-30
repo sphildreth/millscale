@@ -1,0 +1,61 @@
+name: release-artifacts
+# Builds local distributable artifacts. It does NOT create a GitHub release,
+# tag, signature or registry upload; those need maintainer authorization.
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  linux-x86_64:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: sudo apt-get update && sudo apt-get install -y rpm dpkg-dev libwayland-dev libxkbcommon-dev
+      - run: cargo build --release --locked --bins
+      - name: Binary tarball
+        run: |
+          mkdir -p out/millscale-${{ github.ref_name }}-x86_64-unknown-linux-gnu
+          cp target/release/millscale out/millscale-${{ github.ref_name }}-x86_64-unknown-linux-gnu/
+          cp LICENSE README.md out/millscale-${{ github.ref_name }}-x86_64-unknown-linux-gnu/
+          tar -C out -czf out/millscale-${{ github.ref_name }}-x86_64-unknown-linux-gnu.tar.gz millscale-${{ github.ref_name }}-x86_64-unknown-linux-gnu
+      - name: DEB
+        run: DEB_ARCH=amd64 bash scripts/build-deb.sh
+      - name: RPM
+        run: bash scripts/repro-rpm.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: millscale-x86_64
+          path: |
+            out/*.tar.gz
+            dist/deb/*
+            dist/repro/*.rpm
+
+  linux-aarch64:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-unknown-linux-gnu
+      - name: Cross toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-aarch64-linux-gnu libwayland-dev libxkbcommon-dev
+          mkdir -p .cargo
+          printf '[target.aarch64-unknown-linux-gnu]\nlinker = "aarch64-linux-gnu-gcc"\n' > .cargo/config.toml
+      - run: cargo build --release --locked --bins --target aarch64-unknown-linux-gnu
+      - name: Binary tarball
+        run: |
+          mkdir -p out/millscale-${{ github.ref_name }}-aarch64-unknown-linux-gnu
+          cp target/aarch64-unknown-linux-gnu/release/millscale out/millscale-${{ github.ref_name }}-aarch64-unknown-linux-gnu/
+          cp LICENSE README.md out/millscale-${{ github.ref_name }}-aarch64-unknown-linux-gnu/
+          tar -C out -czf out/millscale-${{ github.ref_name }}-aarch64-unknown-linux-gnu.tar.gz millscale-${{ github.ref_name }}-aarch64-unknown-linux-gnu
+      - uses: actions/upload-artifact@v4
+        with:
+          name: millscale-aarch64
+          path: out/*.tar.gz
