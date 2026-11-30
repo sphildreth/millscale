@@ -71,11 +71,17 @@ pub fn extract(
         extract_zip(archive, dest, cancel, limits, progress)
     } else if ext.ends_with(".tar.gz") || ext.ends_with(".tgz") {
         let f = File::open(archive).map_err(|e| e.to_string())?;
-        extract_tar(flate2::read::GzDecoder::new(f), dest, cancel, limits, progress)
+        extract_tar(
+            flate2::read::GzDecoder::new(f),
+            dest,
+            cancel,
+            limits,
+            progress,
+        )
     } else if ext.ends_with(".tar.zst") || ext.ends_with(".tzst") {
         let f = File::open(archive).map_err(|e| e.to_string())?;
-        let dec = ruzstd::decoding::StreamingDecoder::new(f)
-            .map_err(|e| format!("tar.zst: {e}"))?;
+        let dec =
+            ruzstd::decoding::StreamingDecoder::new(f).map_err(|e| format!("tar.zst: {e}"))?;
         extract_tar(dec, dest, cancel, limits, progress)
     } else if ext.ends_with(".tar") {
         let f = File::open(archive).map_err(|e| e.to_string())?;
@@ -115,7 +121,11 @@ fn extract_zip(
         }
         if entry.is_symlink() {
             skipped += 1;
-            progress(i as u64, entries as u64, &format!("skipped symlink {}", rel.display()));
+            progress(
+                i as u64,
+                entries as u64,
+                &format!("skipped symlink {}", rel.display()),
+            );
             continue;
         }
         if entry.size() > limits.max_entry || total + entry.size() > limits.max_total {
@@ -129,12 +139,10 @@ fn extract_zip(
             .create_new(true)
             .open(&out)
             .map_err(|e| e.to_string())?;
-        let remaining = (limits
-            .max_entry
-            .min(limits.max_total.saturating_sub(total)))
-            .saturating_add(1);
-        let n = std::io::copy(&mut (&mut entry).take(remaining), &mut f)
-            .map_err(|e| e.to_string())?;
+        let remaining =
+            (limits.max_entry.min(limits.max_total.saturating_sub(total))).saturating_add(1);
+        let n =
+            std::io::copy(&mut (&mut entry).take(remaining), &mut f).map_err(|e| e.to_string())?;
         if n > limits.max_entry || total + n > limits.max_total {
             return Err("archive exceeds extraction limits".into());
         }
@@ -206,11 +214,8 @@ fn extract_tar<R: Read>(
             .create_new(true)
             .open(&out)
             .map_err(|e| e.to_string())?;
-        let n = std::io::copy(
-            &mut (&mut entry).take(size.saturating_add(1)),
-            &mut f,
-        )
-        .map_err(|e| e.to_string())?;
+        let n = std::io::copy(&mut (&mut entry).take(size.saturating_add(1)), &mut f)
+            .map_err(|e| e.to_string())?;
         if n != size {
             return Err(format!(
                 "archive entry {} size does not match its header",
