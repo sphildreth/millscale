@@ -143,32 +143,41 @@ reference host in this session. NOT STARTED is explicit.
    screenshot recorded. No AT-SPI/screen-reader tree and no IME/complex-text
    input: these are documented as explicit limitations in
    `design/ACCESSIBILITY.md` and `docs/accessibility.md`.
-8. [ ] WMV1 decode (MS-021/MS-022) — NOT STARTED. Vendored `wmv-decoder` handles
-   WMV2/WMV3/WVC1 only; WMV1 needs its own picture header, VLC and motion path
-   and a legal FFmpeg-oracle fixture. Also re-verify WMV3/VC-1 coverage.
-9. [x] Packaging MS-301 — VERIFIED. `scripts/repro-rpm.sh` builds twice in the
-   same absolute topdir with the commit's `SOURCE_DATE_EPOCH`; all three RPMs are
-   byte-identical (SHA-256 recorded). `scripts/cleanroom-rpm.sh` builds,
-   installs (`rpm -i --nosignature`), validates the desktop entry, runs
-   `millscale --help`, removes the package and asserts every path is gone inside
-   a disposable rootless Fedora 45 root. Local artifacts and hashes under
-   `dist/` (ignored); evidence in
-   `design/development/evidence/PACKAGING-2026-11-29.md` and
-   `design/PACKAGING.md`. Signing/publication remain maintainer decisions.
-10. [ ] Verification debt — new `--script`/`--script-log` harness exists; still
-    needed: archive inspector/action picker/network add/remove/watch-refresh
-    event-path runs, performance benchmarks, fuzz corpus validation, resource
-    limits, endurance gate.
-11. [~] Security review (MS-301/R12) — IN PROGRESS. Adversarial self-review
+8. [x] WMV1 decode + WMV3/VC-1 verification (MS-021/MS-022) — VERIFIED for the
+   keyframe scope. WMV1 has a dedicated picture-header path over the
+   MS-MPEG4-v3 block layer (49.01 dB vs FFmpeg on the committed synthetic
+   fixture; P/multi-slice/AIC paths are explicit errors). WMV3 50.91 dB and
+   VC-1 Advanced 50.08 dB against public samples. Evidence:
+   `development/evidence/WMV3-VC1-2026-11-29.md`; commit `3e3fe9a` plus the
+   truncation hardening `c4dc56c`.
+9. [x] Packaging MS-301 — VERIFIED at tested commits, final frozen rebuild
+   pending. Reproducible run at `3e3fe9a` produced three byte-identical RPMs
+   (`dist/repro`). Clean-room run at `77f23eb` built, installed, validated the
+   desktop entry, ran `--help` (48 lines, 0 stderr), removed the package and
+   asserted every path gone (`dist/cleanroom`). DNF cache/persist and Wayland
+   BuildRequires gaps were fixed. A single final rebuild at the frozen code
+   commit is required; signing/publication remain maintainer decisions.
+10. [~] Verification debt — UI event paths (archive inspector, action picker,
+    Open With, Add Network, confirm, watcher, Trash) and the scroll-clip fix are
+    VERIFIED; micro/scroll benchmarks and a bounded fuzz campaign (including a
+    post-WMV1 ASF rerun) are recorded; a 33-minute soak showed stable RSS and
+    zero worker failures but frame percentiles were contaminated by an X-server
+    stall. A clean 15-minute soak is running; archive-extraction fuzz target and
+    clean latency rerun remain.
+11. [~] Security review (MS-301/R12) — SELF-REVIEW COMPLETE, independent review
+    BLOCKED (external). Adversarial self-review
     recorded in `security/SELF-REVIEW-2026-11-29.md`: fixed untrusted
     `.trashinfo` restore escape from mounted volumes (mount-confined, absolute,
     traversal-free, no Trash-internal targets) and ZIP extraction trusting the
     declared size (actual bytes now bounded; TAR header/actual size mismatch
     rejected), with regression tests. Cache, worker isolation, network and
-    syscall layers reviewed. Independent review, fuzz campaign and Wayland
-    data-device review remain; this is not a signoff.
-12. [ ] Backlog audit — re-read `design/REQUIREMENTS-RECONCILIATION.md` and every
-    item in `ROADMAP.md`; update statuses and acceptance matrices as items close.
+    syscall layers reviewed; F-S4 added the Trash-listing isolation gate. The
+    external-review package is `security/REVIEW-PACKAGE.md`. Independent review
+    and a Wayland data-device review remain; this is not a signoff.
+12. [~] Backlog audit — `development/ACCEPTANCE-MATRIX.md` now carries the
+    requirement-by-requirement status, evidence and real blockers. Remaining
+    gaps: Wayland fractional scaling, DnD gesture evidence, final packaging
+    pair, clean endurance latency, independent security review.
 
 ## Safety notes
 
