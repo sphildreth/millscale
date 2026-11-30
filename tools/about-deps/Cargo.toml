@@ -1,0 +1,10 @@
+[package]
+name = "millscale-about-deps"
+description = "Build-time generator for the About dialog's embedded Rust dependency metadata."
+version.workspace = true
+publish = false
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde_json = "1"
