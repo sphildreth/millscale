@@ -153,3 +153,16 @@ file and the target confirmation dialog normally.
 This is a design-level interruption fix, not a substitute for the remaining
 destination-freeze/client-termination matrix; those tests still need a target
 that deliberately stops reading.
+
+## Destination termination during a gesture
+
+An app-source drag was moved over an independent target window, the target
+process was killed with `SIGKILL`, and the pointer was then released. The source
+stayed alive, the fixture `keep.txt` kept its inode/content, and no drop or
+filesystem mutation occurred (`destination-terminated-mid-drag.log`). The
+destination log ends after motion with no `Drop performed`/`Finished`.
+
+This covers destination termination **before** the data transfer. A target that
+stops reading after accepting the offer is handled on the source side by the
+asynchronous `ms-wl-send` worker (F-S9); that stalled-reader matrix still needs a
+target that deliberately pauses its read.
