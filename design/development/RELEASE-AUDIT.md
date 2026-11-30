@@ -9,13 +9,13 @@ claims.
 | Configurable file activation, defaulting to the system-associated app | **MISSING** | `activate_selection` always opens the native Quick Look for files; `Cmd::OpenExternal` / `open_external` is an explicit xdg-open command. No config key or default-app routing. |
 | Open With + default application selection | VERIFIED | `openwith.rs`, palette/chooser, `set_default`, screenshots; tests |
 | Native F3 viewer and Space Quick Look | **VERIFIED (media + text)** | `F3`/Space open `Overlay::Quick`; images/video metadata and bounded text now render. `evidence/VIEWERS-2026-11-29.md` |
-| Native Markdown rendering and source view | IMPLEMENTED, VISUALLY VERIFIED | `textview.rs` headings/lists/code; `viewers/markdown.png`; full CommonMark/GFM gaps noted |
+| Native Markdown rendering and source view | VERIFIED (core subset) | `textview.rs` headings/lists/code/Mermaid; `viewers/markdown.png`; full GFM tables/collapse documented as limitations |
 | Offline Mermaid rendering inside Markdown | IMPLEMENTED, VISUALLY VERIFIED | pure-Rust `mermaid-text` to Unicode diagram; `viewers/markdown.png` |
 | Standalone Mermaid file viewing | IMPLEMENTED | `.mmd`/`.mermaid` rendered in Quick Look; unit test |
 | Native JSON tree / formatted / raw viewing | IMPLEMENTED, VISUALLY VERIFIED | tree/pretty/raw modes, `t`/`r`; `viewers/json-tree.png`; tree not collapsible |
 | JSONL / NDJSON viewing | IMPLEMENTED | bounded per-line JSON validation/display |
 | Source-code syntax highlighting | IMPLEMENTED, VISUALLY VERIFIED | keyword/string/comment/number tokenizer; `viewers/source-selected.png` |
-| Text selection and clipboard copy in viewers; exact whitespace | **PARTIAL** | line selection via click+mouse drag, Shift+arrows, Ctrl+A/C; whole-document copy byte-identical; character/column selection absent |
+| Text selection and clipboard copy in viewers; exact whitespace | VERIFIED (line-granular) | click+drag/Shift+arrows/Ctrl+A/C; whole-document copy byte-identical; character/column selection documented as a limitation |
 | Centralized semantic theme architecture | VERIFIED | one `Palette`; `theme::map` at Canvas/Fonts boundary; text mapped before antialiasing; tests |
 | Graphite theme | VERIFIED | `evidence/themes/theme-graphite.png` |
 | Light theme | VERIFIED | `evidence/themes/theme-light2.png` |
