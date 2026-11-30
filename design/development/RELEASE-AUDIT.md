@@ -8,14 +8,14 @@ claims.
 |---|---|---|
 | Configurable file activation, defaulting to the system-associated app | **MISSING** | `activate_selection` always opens the native Quick Look for files; `Cmd::OpenExternal` / `open_external` is an explicit xdg-open command. No config key or default-app routing. |
 | Open With + default application selection | VERIFIED | `openwith.rs`, palette/chooser, `set_default`, screenshots; tests |
-| Native F3 viewer and Space Quick Look | **PARTIAL** | `F3`/Space open `Overlay::Quick`; image/video thumbnails and metadata render. Text, Markdown, JSON and source files fall back to an icon/“no preview”, not readable content. |
-| Native Markdown rendering and source view | MISSING | no renderer in `render.rs`; `.md` is only an icon/type label |
-| Offline Mermaid rendering inside Markdown | MISSING | no Mermaid parser/layout renderer |
-| Standalone Mermaid file viewing | MISSING | same |
-| Native JSON tree / formatted / raw viewing | MISSING | no JSON parser/viewer |
-| JSONL / NDJSON viewing | MISSING | same |
-| Source-code syntax highlighting | MISSING | no tokenizer/highlighter; `.rs/.py/...` treated as generic files |
-| Text selection and clipboard copy in viewers; exact whitespace | MISSING | Quick Look has no text-selection model; only file-path clipboard exists |
+| Native F3 viewer and Space Quick Look | **VERIFIED (media + text)** | `F3`/Space open `Overlay::Quick`; images/video metadata and bounded text now render. `evidence/VIEWERS-2026-11-29.md` |
+| Native Markdown rendering and source view | IMPLEMENTED, VISUALLY VERIFIED | `textview.rs` headings/lists/code; `viewers/markdown.png`; full CommonMark/GFM gaps noted |
+| Offline Mermaid rendering inside Markdown | IMPLEMENTED, VISUALLY VERIFIED | pure-Rust `mermaid-text` to Unicode diagram; `viewers/markdown.png` |
+| Standalone Mermaid file viewing | IMPLEMENTED | `.mmd`/`.mermaid` rendered in Quick Look; unit test |
+| Native JSON tree / formatted / raw viewing | IMPLEMENTED, VISUALLY VERIFIED | tree/pretty/raw modes, `t`/`r`; `viewers/json-tree.png`; tree not collapsible |
+| JSONL / NDJSON viewing | IMPLEMENTED | bounded per-line JSON validation/display |
+| Source-code syntax highlighting | IMPLEMENTED, VISUALLY VERIFIED | keyword/string/comment/number tokenizer; `viewers/source-selected.png` |
+| Text selection and clipboard copy in viewers; exact whitespace | **PARTIAL** | line selection (click/Shift+arrows), Ctrl+A/C; whole-document copy byte-identical; mouse drag and column selection absent |
 | Centralized semantic theme architecture | **PARTIAL** | all colors flow through `theme.rs` constants, but they are compile-time consts with one palette; no runtime theme object |
 | Graphite theme | VERIFIED (current palette) | current `theme.rs` palette |
 | Light theme | MISSING | — |

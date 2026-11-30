@@ -21,6 +21,7 @@ mod platform;
 mod render;
 mod telemetry;
 mod terminal;
+mod textview;
 mod theme;
 mod watch;
 mod wayland;

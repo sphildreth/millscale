@@ -99,3 +99,16 @@ length and CRCs. A cache version
 bump (decoder behaviour change) makes old entries miss and self-heal. Changing
 thumbnail size or frame position creates a separate cache entry; old entries age out
 under the budget. Deleting the cache is always safe; a new instance recreates it.
+
+## Viewer-only formats
+
+Quick Look and F3 render these natively without external tools:
+- Markdown (`.md`, `.markdown`), including fenced Mermaid diagrams rendered offline as Unicode diagrams
+- Mermaid (`.mmd`, `.mermaid`)
+- JSON (tree, pretty and raw), JSONL and NDJSON
+- Source files (`.rs`, `.py`, `.js`, `.ts`, `.sh`, `.c`, `.h`, `.toml`, `.yaml`, `.css`, `.html`, `.go`, `.java`, `.rb`) with keyword/string/comment/number highlighting
+- Plain UTF-8 text
+
+Text previews are bounded to 512 KiB; larger files show the first bounded
+portion and never block the UI thread. The raw document is retained for exact
+clipboard copies.

@@ -769,6 +769,15 @@ pub struct QuickState {
     pub viewer: bool,
     pub text: Option<Result<(String, bool), String>>,
     pub text_nonce: u64,
+    /// Parsed/rendered document for text-like files.
+    pub doc: Option<crate::textview::Doc>,
+    pub scroll: usize,
+    /// Inclusive line selection.
+    pub sel: Option<(usize, usize)>,
+    /// Show the exact source instead of the rendered Markdown/JSON view.
+    pub raw: bool,
+    /// JSON display: tree (true) or pretty formatted (false).
+    pub json_tree: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -2483,6 +2492,11 @@ impl App {
             viewer,
             text: None,
             text_nonce: nonce,
+            doc: None,
+            scroll: 0,
+            sel: None,
+            raw: false,
+            json_tree: true,
         });
         self.overlay = Overlay::Quick;
         // Thumbnail requests are paused while the preview is open; any queued
@@ -2504,7 +2518,7 @@ impl App {
                 generation: tab_gen,
                 nonce,
                 path,
-                max_bytes: 64 * 1024,
+                max_bytes: 512 * 1024,
             });
             if !ok && let Some(q) = &mut self.quick {
                 q.text = Some(Err("text preview queue is busy".into()));
@@ -5744,7 +5758,19 @@ impl App {
                     }
                 }
                 Overlay::Quick => {
-                    self.quick_step(dir);
+                    let text = self.quick.as_ref().and_then(|q| q.doc.as_ref()).is_some();
+                    if text {
+                        if let Some(q) = &mut self.quick {
+                            let n = q.doc.as_ref().map(|d| d.lines.len()).unwrap_or(0);
+                            q.scroll = q
+                                .scroll
+                                .saturating_add_signed(dir as isize * 3)
+                                .min(n.saturating_sub(1));
+                        }
+                        self.invalidate_all();
+                    } else {
+                        self.quick_step(dir);
+                    }
                 }
                 Overlay::Help => {
                     self.help_scroll = self.help_scroll.saturating_add_signed(dir as isize);
@@ -7327,16 +7353,100 @@ impl App {
                 }
                 _ => {}
             },
-            Overlay::Quick => match sym {
-                KEY_ESCAPE | KEY_SPACE => {
-                    self.overlay = Overlay::None;
-                    self.quick = None;
+            Overlay::Quick => {
+                let has_text = self.quick.as_ref().and_then(|q| q.doc.as_ref()).is_some();
+                if has_text {
+                    match sym {
+                        KEY_ESCAPE => {
+                            self.overlay = Overlay::None;
+                            self.quick = None;
+                            return;
+                        }
+                        KEY_UP | KEY_DOWN => {
+                            if let Some(q) = &mut self.quick
+                                && let Some(doc) = &q.doc
+                            {
+                                let n = doc.lines.len().saturating_sub(1);
+                                let step: isize = if sym == KEY_UP { -1 } else { 1 };
+                                let cur = q.sel.map(|(_, b)| b).unwrap_or(0);
+                                let next = cur.saturating_add_signed(step).min(n);
+                                q.sel = Some(match (shift, q.sel) {
+                                    (true, Some((a, _))) => (a, next),
+                                    _ => (next, next),
+                                });
+                                if next < q.scroll {
+                                    q.scroll = next;
+                                } else if next >= q.scroll + 40 {
+                                    q.scroll = next.saturating_sub(30);
+                                }
+                            }
+                            self.invalidate_all();
+                        }
+                        KEY_PRIOR => self.quick_scroll(-20),
+                        KEY_NEXT => self.quick_scroll(20),
+                        KEY_HOME => {
+                            if let Some(q) = &mut self.quick {
+                                q.scroll = 0;
+                                q.sel = None;
+                            }
+                            self.invalidate_all();
+                        }
+                        KEY_END => {
+                            if let Some(q) = &mut self.quick {
+                                let n = q.doc.as_ref().map(|d| d.lines.len()).unwrap_or(0);
+                                q.scroll = n.saturating_sub(1);
+                            }
+                            self.invalidate_all();
+                        }
+                        0x61 if ctrl => {
+                            if let Some(q) = &mut self.quick
+                                && let Some(doc) = &q.doc
+                            {
+                                q.sel = Some((0, doc.lines.len().saturating_sub(1)));
+                            }
+                            self.invalidate_all();
+                        }
+                        0x63 if ctrl => self.quick_copy(),
+                        0x74 => {
+                            if let Some(q) = &mut self.quick
+                                && let Some(doc) = &q.doc
+                                && doc.kind == crate::textview::Kind::Json
+                            {
+                                q.json_tree = !q.json_tree;
+                                q.scroll = 0;
+                                q.sel = None;
+                            }
+                            self.invalidate_all();
+                        }
+                        0x72 => {
+                            if let Some(q) = &mut self.quick
+                                && let Some(doc) = &q.doc
+                                && doc.toggleable
+                            {
+                                q.raw = !q.raw;
+                                q.scroll = 0;
+                                q.sel = None;
+                            }
+                            self.invalidate_all();
+                        }
+                        KEY_LEFT => self.quick_step(-1),
+                        KEY_RIGHT => self.quick_step(1),
+                        KEY_RETURN => self.run_command(Cmd::OpenExternal),
+                        _ => {}
+                    }
+                } else {
+                    match sym {
+                        KEY_ESCAPE | KEY_SPACE => {
+                            self.overlay = Overlay::None;
+                            self.quick = None;
+                        }
+                        KEY_LEFT => self.quick_step(-1),
+                        KEY_RIGHT => self.quick_step(1),
+                        KEY_RETURN => self.run_command(Cmd::OpenExternal),
+                        _ => {}
+                    }
                 }
-                KEY_LEFT => self.quick_step(-1),
-                KEY_RIGHT => self.quick_step(1),
-                KEY_RETURN => self.run_command(Cmd::OpenExternal),
-                _ => {}
-            },
+            }
             Overlay::Props | Overlay::Help | Overlay::Diagnostics => {
                 if sym == KEY_ESCAPE || sym == KEY_SPACE {
                     self.overlay = Overlay::None;
@@ -8035,7 +8145,7 @@ impl App {
             generation: tab_gen,
             nonce,
             path,
-            max_bytes: 64 * 1024,
+            max_bytes: 512 * 1024,
         });
         if !ok
             && let Some(q) = &mut self.quick
@@ -8296,6 +8406,54 @@ impl App {
         close.contains(x, y)
     }
 
+    fn quick_scroll(&mut self, delta: isize) {
+        if let Some(q) = &mut self.quick {
+            let n = q.doc.as_ref().map(|d| d.lines.len()).unwrap_or(0);
+            q.scroll = q
+                .scroll
+                .saturating_add_signed(delta)
+                .min(n.saturating_sub(1));
+        }
+        self.invalidate_all();
+    }
+
+    fn quick_copy(&mut self) {
+        let Some(q) = &self.quick else { return };
+        let Some(doc) = &q.doc else { return };
+        let text = match q.sel {
+            Some((a, b)) => {
+                let (a, b) = (a.min(b), a.max(b));
+                if a == 0 && b + 1 >= doc.lines.len() {
+                    doc.raw.clone()
+                } else {
+                    let lines: Vec<&str> = doc
+                        .raw
+                        .lines()
+                        .skip(a)
+                        .take(b.saturating_sub(a) + 1)
+                        .collect();
+                    lines.join("\n")
+                }
+            }
+            None => doc.raw.clone(),
+        };
+        if text.is_empty() {
+            self.set_msg("Nothing to copy", false);
+            return;
+        }
+        self.clipboard = Some(text.clone());
+        self.clipboard_files = None;
+        self.x.set_clipboard(Some(&text), None, false);
+        self.set_msg(
+            &if q.sel.is_some() {
+                "Copied selected source lines".to_string()
+            } else {
+                "Copied document source".to_string()
+            },
+            false,
+        );
+    }
+
     fn quick_click(&mut self, x: i32, y: i32) {
         if self.point_in_close(x, y) {
             self.overlay = Overlay::None;
@@ -8331,6 +8489,23 @@ impl App {
                 }
                 self.invalidate_all();
                 return;
+            }
+        }
+        if let Some(q) = &mut self.quick
+            && let Some(doc) = &q.doc
+        {
+            let body = Rect::new(r.x + 16, r.y + 56, r.w - 32, footer.y - r.y - 68);
+            let split = if q.viewer {
+                body.w
+            } else {
+                (body.w * 68 / 100).max(280)
+            };
+            let area = Rect::new(body.x, body.y, split, body.h);
+            if area.contains(x, y) {
+                let line = q.scroll + ((y - area.y - 8).max(0) / 16) as usize;
+                let line = line.min(doc.lines.len().saturating_sub(1));
+                q.sel = Some((line, line));
+                self.invalidate_all();
             }
         }
     }
@@ -9428,7 +9603,14 @@ impl App {
                     };
                     if ok {
                         if let Some(q) = &mut self.quick {
+                            if let Ok((text, _)) = &result {
+                                q.doc = Some(crate::textview::build(&path.to_string_lossy(), text));
+                            }
                             q.text = Some(result);
+                            q.scroll = 0;
+                            q.sel = None;
+                            q.raw = false;
+                            q.json_tree = true;
                         }
                         self.invalidate_all();
                     }

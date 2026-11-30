@@ -2890,20 +2890,115 @@ fn draw_quick(app: &App, p: &mut Pen) {
                 );
             }
             Some(Ok((text, _))) => {
-                let line_h = 18;
-                let max_lines = ((img_area.h - 20) / line_h).max(1) as usize;
-                let mut y = img_area.y + 16;
-                for line in text.lines().take(max_lines) {
-                    p.text_fit(
-                        p.m.type_.small,
-                        false,
-                        img_area.x + 14,
-                        y,
-                        line.replace('\t', "    ").as_str(),
-                        img_area.w - 28,
-                        th::TEXT,
-                    );
+                let line_h = 16;
+                let max_lines = ((img_area.h - 16) / line_h).max(1) as usize;
+                let doc = q.doc.as_ref();
+                let raw_lines;
+                let lines: &[crate::textview::Line] = if let Some(d) = doc {
+                    if q.raw {
+                        raw_lines = crate::textview::raw_lines(d);
+                        &raw_lines
+                    } else if d.kind == crate::textview::Kind::Json && q.json_tree {
+                        &d.tree
+                    } else {
+                        &d.lines
+                    }
+                } else {
+                    raw_lines = text
+                        .lines()
+                        .map(|l| crate::textview::Line {
+                            text: l.to_string(),
+                            style: crate::textview::Style::Body,
+                            spans: Vec::new(),
+                        })
+                        .collect();
+                    &raw_lines
+                };
+                let start = q.scroll.min(lines.len().saturating_sub(1));
+                let mut y = img_area.y + 12;
+                for (i, line) in lines.iter().enumerate().skip(start).take(max_lines) {
+                    if q.sel.is_some_and(|(a, b)| {
+                        let (a, b) = (a.min(b), a.max(b));
+                        i >= a && i <= b
+                    }) {
+                        p.fill(img_area.x + 4, y - 11, img_area.w - 8, line_h, th::SEL_ROW);
+                    }
+                    let (base, bold) = match line.style {
+                        crate::textview::Style::Heading => (th::TEXT, true),
+                        crate::textview::Style::Diagram => (th::ORANGE_TEXT, false),
+                        crate::textview::Style::Code => (th::C_DOC, false),
+                        crate::textview::Style::Error => (th::ERR, false),
+                        crate::textview::Style::Quote => (th::TEXT_DIM, false),
+                        _ => (th::TEXT, false),
+                    };
+                    let mut x = img_area.x + 14;
+                    let mut pos = 0usize;
+                    let right = img_area.right() - 14;
+                    for (range, token) in &line.spans {
+                        if range.start > pos && range.start <= line.text.len() {
+                            let seg = &line.text[pos..range.start];
+                            let w = p.width(p.m.type_.small, bold, seg);
+                            p.text_fit(p.m.type_.small, bold, x, y, seg, (right - x).max(1), base);
+                            x += w;
+                        }
+                        if range.end <= line.text.len() && range.start <= range.end {
+                            let seg = &line.text[range.clone()];
+                            let color = match token {
+                                crate::textview::Token::Keyword => th::ORANGE_TEXT,
+                                crate::textview::Token::String => th::OK,
+                                crate::textview::Token::Comment => th::TEXT_FAINT,
+                                crate::textview::Token::Number => th::C_IMAGE,
+                            };
+                            let w = p.width(p.m.type_.small, bold, seg);
+                            p.text_fit(p.m.type_.small, bold, x, y, seg, (right - x).max(1), color);
+                            x += w;
+                            pos = range.end;
+                        }
+                        if x >= right {
+                            break;
+                        }
+                    }
+                    if pos < line.text.len() && x < right {
+                        p.text_fit(
+                            p.m.type_.small,
+                            bold,
+                            x,
+                            y,
+                            &line.text[pos..],
+                            (right - x).max(1),
+                            base,
+                        );
+                    }
                     y += line_h;
+                }
+                if let Some(d) = doc {
+                    let label = if d.kind == crate::textview::Kind::Json {
+                        let view = if q.raw {
+                            "raw"
+                        } else if q.json_tree {
+                            "tree"
+                        } else {
+                            "formatted"
+                        };
+                        format!("Json · t {view} · r raw · Ctrl+A/C copy")
+                    } else if d.toggleable {
+                        let view = if q.raw || !d.rendered {
+                            "raw"
+                        } else {
+                            "rendered"
+                        };
+                        format!("{:?} · r {view} · Ctrl+A/C copy", d.kind)
+                    } else {
+                        format!("{:?} · Ctrl+A/C copy", d.kind)
+                    };
+                    p.text_right(
+                        p.m.type_.tiny,
+                        false,
+                        img_area.right() - 12,
+                        img_area.bottom() - 8,
+                        &label,
+                        th::TEXT_FAINT,
+                    );
                 }
             }
             None => {
