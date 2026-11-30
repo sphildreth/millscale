@@ -27,7 +27,7 @@ build.
 | MS-301c | Local release artifacts produced and hashed | IN PROGRESS | will be copied to `dist/repro` / `dist/cleanroom` | pending |
 | R12 | Adversarial security review + remediation + reviewer evidence | SELF-REVIEW COMPLETE; INDEPENDENT REVIEW BLOCKED (external) | `security/SELF-REVIEW-2026-11-29.md` (F-S1..F-S4 fixed); `security/REVIEW-PACKAGE.md`; independent reviewer not available in-session | `e655622`, `004e5e7`, `3a03e84` |
 | V-1 | UI event paths: overlays, watcher, Trash, scroll clipping | VERIFIED | `ui-overlays.jsonl`, `ui-watcher.jsonl`, `ui-trash.jsonl`; `scroll-clip-fix.png`; clip unit test | `004e5e7`, `d68637a` |
-| V-2 | Fuzz corpus validation | VERIFIED (bounded) | 4 targets, 60 s each; no new artifacts; `VERIFICATION-2026-11-29.md` | `f38579a` |
+| V-2 | Fuzz corpus validation | VERIFIED (bounded) | 4 targets, 60 s each; no new artifacts; ASF target rebuilt and rerun after WMV1 (1,172 execs, 36 new units, no artifact); `VERIFICATION-2026-11-29.md` | `f38579a`, `581514e` |
 | V-3 | Benchmarks | VERIFIED | microbench log + scroll telemetry in `evidence/` | `f38579a` |
 | V-4 | Resource limits | VERIFIED (worker isolation) | worker address-space/timeout/panic containment tests; `worker_isolation` suite | earlier |
 | V-5 | 30-minute endurance | IN PROGRESS | post-fix soak PID 195723, `/tmp/millscale-soak-10`; telemetry pending | pending |
