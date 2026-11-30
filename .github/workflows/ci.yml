@@ -15,6 +15,10 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
+      - name: Install Wayland system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libwayland-dev libxkbcommon-dev
       - name: Install stable Rust with clippy and rustfmt
         run: |
           rustup toolchain install stable --profile minimal

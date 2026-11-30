@@ -7,6 +7,7 @@
 | OS | Linux x86_64. x86_64 raw syscalls are currently assumed. |
 | Display | Native X11, or native Wayland (xdg-shell/wl_shm). XWayland is not required and not used when a Wayland session is detected. |
 | Rust | Current stable toolchain with Cargo (2024 edition). |
+| Native build libraries | `libwayland-dev` and `libxkbcommon-dev` (the `wayland-client` and `xkbcommon` pkg-config files). The native Wayland backend is always compiled in, so these are required even on X11-only systems. Debian/Ubuntu package names are shown; Fedora uses `wayland-devel` and `libxkbcommon-devel`. |
 | Fonts | One system TTF sans font: DejaVu, Liberation, Noto or FreeSans. Inter and Open Sans are also accepted. |
 | Disk | A writable XDG cache directory for thumbnails (optional; browsing works without it). |
 | Media | No FFmpeg, GStreamer, libjpeg/libavcodec or external thumbnailer is used at runtime. |
