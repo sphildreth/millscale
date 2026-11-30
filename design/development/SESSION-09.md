@@ -5,6 +5,10 @@ session began from clean tree `a369848` (Session 08) and is part of the active
 release-candidate goal. Work is committed incrementally; the checklist at the end
 is the durable continuation record.
 
+## Acceptance matrix
+
+See `ACCEPTANCE-MATRIX.md` for the requirement-by-requirement status, evidence and blockers. It is updated as packaging and endurance evidence lands.
+
 ## Commits
 
 | Commit | Scope |
