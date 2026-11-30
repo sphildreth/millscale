@@ -123,3 +123,32 @@ mechanism itself is verified.
 The clean-room run is being retried with DNF cache/persist paths redirected
 inside the disposable root (the first attempt failed because DNF tried to write
 host `/var/lib/dnf`, which is root-owned). Results will be appended.
+
+## Clean-room build and install/uninstall (source `77f23eb`)
+
+Rootless Fedora 45 root via `unshare -U --map-users ... dnf --installroot`,
+build performed inside the chroot by `rpmbuild`, package installed and removed
+inside that same root. The run covers the current binary code (includes WMV1
+and the scroll-clip fix; only documentation/evidence commits follow it).
+
+```text
+da6c998eb49861fa8d3134a52fb1d3a7124fd58686e3d74f173f01d765cf5ca2  millscale-0.0.1-1.fc45.x86_64.rpm
+e049c5a9e5513eff2cd6f7ec690ff9e860577d1689196e87682ee02812ddb843  millscale-debuginfo-0.0.1-1.fc45.x86_64.rpm
+9297d41f38edc2afdb193cc1ed5bab8afdb9a63bfd59ad462a3d4909c27acb08  millscale-debugsource-0.0.1-1.fc45.x86_64.rpm
+```
+
+Installed and validated inside the disposable root:
+
+- `rpm -qp`: `version=0.0.1-1.fc45 arch=x86_64`;
+- file list contains the binary, `.build-id`, desktop entry and 512 px icon;
+- `rpm -i --nosignature` succeeded;
+- `desktop-file-validate` completed without errors (silent);
+- `/usr/bin/millscale --help` exited 0, 48 lines, 0 bytes stderr;
+- `rpm -e millscale` removed every installed path; `rpm -q millscale` reported
+  not installed.
+
+First clean-room attempts failed because DNF tried to use the root-owned host
+`/var/lib/dnf` cache; the bootstrap now redirects `cachedir`/`persistdir` into
+the disposable root and installs `wayland-devel libxkbcommon-devel` (required
+by the spec). A final cleanup bug (removing subuid-owned root files as the host
+user) was fixed by deleting through the same user-namespace mapping.

@@ -39,9 +39,7 @@ tarball="millscale-$version.tar.gz"
 commit=$(git rev-parse HEAD)
 epoch=${SOURCE_DATE_EPOCH:-$(git log -1 --format=%ct "$commit")}
 
-rm -rf "$work" "$dist"
 mkdir -p "$work" "$dist" "$work/sources"
-git archive --format=tar.gz --prefix="millscale-$version/" -o "$work/sources/$tarball" "$commit"
 mkdir -p "$root"
 
 ns=(
@@ -52,6 +50,12 @@ ns=(
   --map-groups="1:${subgid_start}:${subgid_count}"
   -m
 )
+
+# A previous failed run leaves files owned by the subuid range, which the host
+# user cannot remove. Remove them through the same mapping.
+"${ns[@]}" rm -rf "$work" 2>/dev/null || true
+mkdir -p "$work" "$dist" "$work/sources" "$root"
+git archive --format=tar.gz --prefix="millscale-$version/" -o "$work/sources/$tarball" "$commit"
 
 echo "cleanroom: bootstrapping Fedora $releasever under $root"
 "${ns[@]}" bash -c "
@@ -128,5 +132,5 @@ cp "$work/install.log" "$dist/install.log"
 echo "cleanroom: artifacts in $dist"
 cat "$dist/SHA256SUMS"
 if [ "${KEEP:-0}" != "1" ]; then
-  rm -rf "$root"
+  "${ns[@]}" rm -rf "$root" 2>/dev/null || echo "cleanroom: root left at $root (cleanup denied)" >&2
 fi
