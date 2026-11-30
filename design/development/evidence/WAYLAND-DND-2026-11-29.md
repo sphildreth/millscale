@@ -83,12 +83,28 @@ motion/button/frame requests used to drive the gesture. Sway's tree geometry
 was read through its IPC socket; no direct invocation of Millscale's internal
 DnD handlers was used.
 
+## Rejected destination and repeated drags
+
+Dragging a selected Millscale row to `wev` (a client that displays offers but
+never accepts data) performed a real compositor gesture. Sway delivered
+`dnd_drop_performed` to the source and then `cancelled`; the source destroyed
+the data source, no data was read, and the fixture inode/mtime records were
+unchanged (`wayland-dnd/rejected-drag-trace.log`, `rejected-wev.log`).
+
+That test exposed a second defect: after a rejected Wayland drag the app never
+received a button release, so `wayland_drag` remained set and the **next** drag
+silently did nothing. `W::DragFinished` now clears the grab and row-drag state.
+Two consecutive drags to the reject window then produced two independent
+`start_drag` requests (`repeated-cancel-trace.log`). Commit `1cfe1e7`.
+
 ## Remaining DnD verification
 
 - Copy vs move action negotiation: Millscale's Wayland source currently offers
   only `DndAction::Copy`; a move-requesting target, Shift-drag semantics and
   source cleanup after a move need implementation and tests.
-- Rejected destination, cancellation before release, interrupted transfer and
-  client termination during a transfer.
+- Interrupted transfer and client termination during a transfer.
+- Releasing over a surface that is itself the source can loop back into the
+  app; the pre-release cancellation gesture therefore needs a neutral non-target
+  surface in the harness.
 - A committed deterministic `scripts/wayland-dnd.sh` that builds the peer and
   drives the full matrix; current evidence used a manually built SCTK peer.

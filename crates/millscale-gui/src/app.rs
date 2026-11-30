@@ -5150,7 +5150,13 @@ impl App {
                     "Copy",
                 );
             }
-            W::DragFinished => {}
+            W::DragFinished => {
+                // A rejected/cancelled Wayland drag never delivers the button
+                // release to us, so clear the grab state here as well.
+                self.wayland_drag = false;
+                self.drag = None;
+                self.invalidate_all();
+            }
             W::ClipboardUris(text) => {
                 self.foreign_paste_pending = false;
                 let paths: Vec<PathBuf> = text
