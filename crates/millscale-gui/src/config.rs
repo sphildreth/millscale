@@ -1474,7 +1474,8 @@ mod tests {
     #[test]
     fn activation_round_trips_and_defaults_to_system() {
         assert_eq!(Config::default().activation, Activation::System);
-        let dir = std::env::temp_dir().join(format!("ms-cfg-act-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("ms-cfg-activation-policy-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("config");
@@ -1603,7 +1604,7 @@ mod tests {
 
     #[test]
     fn custom_actions_roundtrip_and_invalid_lines_are_rejected() {
-        let dir = std::env::temp_dir().join(format!("ms-cfg-act-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("ms-cfg-activation-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("config");

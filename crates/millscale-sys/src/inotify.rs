@@ -23,7 +23,7 @@ pub const IN_MODIFY: u32 = 0x0000_0002;
 pub const IN_MOVE_SELF: u32 = 0x0000_0800;
 pub const IN_MOVED_FROM: u32 = 0x0000_0040;
 pub const IN_MOVED_TO: u32 = 0x0000_0080;
-pub const IN_IGNORED: u32 = 0x0000_0010;
+pub const IN_IGNORED: u32 = 0x0000_8000;
 pub const IN_Q_OVERFLOW: u32 = 0x0000_4000;
 
 /// The watch mask the file manager needs: completed writes, creations,
@@ -36,8 +36,7 @@ pub const WATCH_MASK: u32 = IN_ATTRIB
     | IN_DELETE_SELF
     | IN_MOVE_SELF
     | IN_MOVED_FROM
-    | IN_MOVED_TO
-    | IN_IGNORED;
+    | IN_MOVED_TO;
 
 pub const POLLIN: i16 = 0x0001;
 
@@ -148,3 +147,19 @@ pub fn parse(buf: &[u8]) -> Vec<Event<'_>> {
 // Silence the unused Errno import when callers map errors themselves.
 #[allow(unused)]
 fn _e(_: Errno) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn constants_match_the_linux_abi() {
+        assert_eq!(IN_IGNORED, 0x0000_8000);
+        assert_eq!(IN_CLOSE_WRITE, 0x0000_0008);
+        // IN_CLOSE_NOWRITE (0x10) must never be requested: opening a
+        // directory for a scan would otherwise look like a change and cause a
+        // second, visible sort of the freshly loaded listing.
+        assert_eq!(WATCH_MASK & 0x0000_0010, 0);
+        assert_eq!(WATCH_MASK & IN_IGNORED, 0);
+    }
+}

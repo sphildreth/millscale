@@ -152,12 +152,24 @@ impl WatchState {
                         let Some(dir) = self.by_wd.get(&ev.wd).cloned() else {
                             continue;
                         };
-                        if ev.mask
-                            & (inotify::IN_IGNORED
-                                | inotify::IN_DELETE_SELF
-                                | inotify::IN_MOVE_SELF)
-                            != 0
-                        {
+                        if ev.mask & inotify::IN_IGNORED != 0 {
+                            // IN_IGNORED means the kernel dropped this watch;
+                            // it does not itself mean the directory contents
+                            // changed. Re-establish the watch in place, without
+                            // scheduling a redundant rescan (which used to
+                            // flash an already-sorted listing on load).
+                            self.by_wd.remove(&ev.wd);
+                            self.by_path.remove(&dir);
+                            let bytes = path_bytes(&dir);
+                            if let Ok(wd) = unsafe {
+                                inotify::add_watch(self.fd, bytes.as_ptr(), inotify::WATCH_MASK)
+                            } {
+                                self.by_path.insert(dir.clone(), wd);
+                                self.by_wd.insert(wd, dir);
+                            }
+                            continue;
+                        }
+                        if ev.mask & (inotify::IN_DELETE_SELF | inotify::IN_MOVE_SELF) != 0 {
                             // The watched directory itself changed identity.
                             self.by_wd.remove(&ev.wd);
                             self.by_path.remove(&dir);
@@ -258,6 +270,37 @@ mod tests {
         let evs = inotify::parse(&buf);
         assert_eq!(evs.len(), 1);
         assert_eq!(evs[0].name, None);
+    }
+
+    #[test]
+    fn ignored_watch_is_reestablished_without_a_false_change() {
+        let root = std::env::temp_dir().join(format!("ms-watch-ign-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir = root.join("watched");
+        std::fs::create_dir_all(&dir).unwrap();
+        let fd = inotify::init1(inotify::IN_NONBLOCK | inotify::IN_CLOEXEC)
+            .expect("inotify available on Linux");
+        let mut st = WatchState {
+            fd,
+            by_wd: HashMap::new(),
+            by_path: HashMap::new(),
+        };
+        st.apply_set(std::slice::from_ref(&dir));
+        let wd = st.by_path[&dir];
+        inotify::rm_watch(fd, wd).expect("remove watch");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let changed = st.drain();
+        assert!(
+            !changed.contains(&dir),
+            "IN_IGNORED alone must not schedule a redundant rescan"
+        );
+        assert!(st.by_path.contains_key(&dir), "watch re-established");
+        std::fs::write(dir.join("after.txt"), b"x").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let changed = st.drain();
+        assert!(changed.contains(&dir), "live changes still reported");
+        let _ = inotify::close(fd);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

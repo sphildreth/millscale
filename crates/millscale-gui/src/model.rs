@@ -176,6 +176,9 @@ pub struct Tab {
     pub sort: SortKey,
     pub desc: bool,
     pub folders_first: bool,
+    /// A metadata-dependent sort is waiting for the first full stat pass so
+    /// the initial paint already has the requested order.
+    pub sort_pending: bool,
     pub mode: Mode,
     pub show_hidden: bool,
     pub filter: String,
@@ -235,6 +238,7 @@ impl Tab {
             sort: SortKey::Name,
             desc: false,
             folders_first: true,
+            sort_pending: false,
             mode: Mode::Detailed,
             show_hidden,
             filter: String::new(),
@@ -365,6 +369,11 @@ impl Tab {
         let n = table.len();
         self.table = table;
         self.order = order;
+        // A rescan reuses this Tab; stale "all metadata loaded" state would
+        // make the scheduler request only visible rows and a metadata-dependent
+        // sort could wait forever for entries it never asks about.
+        self.full_meta = false;
+        self.sort_pending = false;
         self.meta.clear();
         self.meta.resize(n, Meta::default());
         self.thumbs.clear();
@@ -1124,6 +1133,32 @@ mod tests {
         t.install(NameTable::default(), Vec::new());
         assert_eq!(t.len(), 0);
         assert!(t.order.is_empty());
+    }
+
+    #[test]
+    fn install_resets_metadata_sort_state_for_a_rescan() {
+        let mut t = Tab::new(1, PathBuf::from("/"), false, ThumbSize::Medium);
+        t.full_meta = true;
+        t.sort_pending = true;
+        t.install(table_of(&["b", "a"]), vec![0, 1]);
+        assert!(!t.full_meta, "a rescan must request metadata again");
+        assert!(!t.sort_pending, "a rescan clears the previous sort gate");
+    }
+
+    #[test]
+    fn resort_applies_direction_and_folders_first_immediately() {
+        let mut t = Tab::new(1, PathBuf::from("/"), false, ThumbSize::Medium);
+        t.sort = SortKey::Name;
+        t.desc = true;
+        t.folders_first = false;
+        t.install(table_of(&["a", "b"]), vec![0, 1]);
+        t.resort();
+        let names: Vec<&[u8]> = t
+            .view
+            .iter()
+            .map(|&e| t.table.ents[e as usize].name(&t.table))
+            .collect();
+        assert_eq!(names, vec![b"b".as_slice(), b"a".as_slice()]);
     }
 
     #[test]

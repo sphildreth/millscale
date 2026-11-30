@@ -1296,6 +1296,19 @@ fn draw_pane(app: &App, p: &mut Pen, id: PaneId, pr: Rect) {
             "Loading…",
             th::TEXT_DIM,
         );
+    } else if tab.sort_pending {
+        let label = match tab.sort {
+            crate::model::SortKey::Mtime => "Sorting by modified time…",
+            _ => "Sorting by size…",
+        };
+        p.text_center(
+            p.m.type_.body,
+            false,
+            lr.x + lr.w / 2,
+            lr.y + lr.h / 2,
+            label,
+            th::TEXT_DIM,
+        );
     } else if tab.len() == 0 {
         let (icon, title, sub) = if !tab.filter.is_empty() {
             (

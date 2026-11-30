@@ -3171,6 +3171,7 @@ impl App {
         tab.reason.clear();
         tab.src_dims.clear();
         tab.full_meta = false;
+        tab.sort_pending = false;
         tab.last_preview = 0;
         tab.last_sel = Instant::now() - Duration::from_millis(300);
         self.scan_now(key, tab_gen, path);
@@ -3306,6 +3307,9 @@ impl App {
         }
         tab.sort = key;
         tab.full_meta = false;
+        tab.sort_pending = tab.len() > 0
+            && matches!(key, SortKey::Size | SortKey::Mtime)
+            && !tab.meta.iter().all(|m| m.loaded);
         tab.resort();
         tab.sel = 0;
         tab.select_cursor();
@@ -3325,6 +3329,9 @@ impl App {
             tab.sort = key;
             tab.desc = false;
             tab.full_meta = false;
+            tab.sort_pending = tab.len() > 0
+                && matches!(key, SortKey::Size | SortKey::Mtime)
+                && !tab.meta.iter().all(|m| m.loaded);
         }
         tab.resort();
         tab.sel = 0;
@@ -9527,9 +9534,17 @@ impl App {
                     return;
                 };
                 tab.install(table, order);
-                if tab.sort != SortKey::Name || tab.desc || !tab.folders_first {
-                    tab.resort();
-                }
+                // Apply this tab's full sort state before the first paint. The
+                // worker only returns a name-ordered index, so relying on it
+                // shows a brief unsorted/folder-mixed frame on every load.
+                tab.resort();
+                // Size and modified-time ordering cannot be correct until the
+                // stat pass has completed; hold the rows behind an explicit
+                // sorting state instead of painting a name-ordered frame and
+                // reordering a moment later.
+                tab.sort_pending = tab.len() > 0
+                    && matches!(tab.sort, SortKey::Size | SortKey::Mtime)
+                    && !tab.meta.iter().all(|m| m.loaded);
                 tab.err = err;
                 tab.scanning = false;
                 tab.sel = tab.sel.min(tab.len().saturating_sub(1));
@@ -9573,6 +9588,9 @@ impl App {
                         m.loaded = true;
                         m.err = !ok;
                     }
+                }
+                if tab.sort_pending && tab.meta.iter().all(|m| m.loaded) {
+                    tab.sort_pending = false;
                 }
                 if tab.sort != SortKey::Name {
                     tab.resort();
