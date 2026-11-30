@@ -7404,7 +7404,9 @@ impl MacroblockDecoder {
         for mb_row in 0..mb_h {
             for mb_col in 0..mb_w {
                 if br.is_empty() {
-                    break;
+                    return Err(DecoderError::InvalidData(
+                        "truncated WMV1 macroblock data".into(),
+                    ));
                 }
                 let code = self.wmv2_mb_i_vlc.decode(&mut br).unwrap_or(0) as u32;
                 let mut cbp: u8 = 0;
