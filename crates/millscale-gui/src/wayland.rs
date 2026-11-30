@@ -557,6 +557,7 @@ impl State {
             return;
         };
         let (x, y) = (offer.x.round() as i32, offer.y.round() as i32);
+        self.drop_offer = Some(offer.clone());
         let (tx, rx) = mpsc::channel();
         std::thread::Builder::new()
             .name("ms-wl-drop".into())
