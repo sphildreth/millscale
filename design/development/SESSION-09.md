@@ -117,9 +117,12 @@ reference host in this session. NOT STARTED is explicit.
    source stride) and verified a correct 2x UI; pointer Enter/Motion verified,
    click/drag still unverified under synthetic injection. Wayland clipboard is
    implemented and verified both directions with wl-copy/wl-paste (URI list out,
-   external URI list in -> confirmation). Data-device drag-and-drop (source and
-   target) is implemented but unverified pending a scripted two-client drag
-   harness; fractional scaling remains. Evidence: `design/WAYLAND.md`,
+   external URI list in -> confirmation). Fractional scaling is implemented via
+   wp_viewporter (1.25/1.5 at output scale 1, 2.0 at scale 2 verified with
+   screenshots); automatic fractional output needs a compositor advertising
+   wp_fractional_scale_v1, which Weston 15 lacks. Data-device drag-and-drop
+   (source and target) is implemented but unverified pending a compositor with
+   synthetic pointer-drag injection. Evidence: `design/WAYLAND.md`,
    `design/development/evidence/wayland-app.txt`, screenshots.
    Phase 1 detail:
    Added Smithay client toolkit + wayland-client; `examples/wayland-smoke.rs`
