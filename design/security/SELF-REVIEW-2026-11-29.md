@@ -94,3 +94,51 @@ hardlinks, devices and FIFOs are skipped and counted, never reproduced.
 - **Residual:** normal (non-test) operation still lists mounted Trash by design
   (MS-206); that is read-only and never deletes. The gate is documented as a test
   isolation mechanism, not a user-facing safety switch.
+
+## Findings added during the expanded release qualification (2026-11-29)
+
+### F-S5 — Wayland drop target never finished the data offer
+
+- **Severity:** medium for interoperability, not memory safety. The target read
+  the URI list but did not retain the `DragOffer`, so `wl_data_offer.finish()`
+  was never sent. Real sources stayed in the dropped state and received
+  `cancelled` instead of `dnd_finished`.
+- **Fix:** retain the offer until the worker returns the URI list, then call
+  `finish()` (commit `1acfad4`). Verified with an independent SCTK source: peer
+  log now shows `Finished`.
+- **Residual:** data is read before user confirmation, which is normal Wayland
+  DnD; the confirmation governs filesystem writes, not the byte transfer.
+
+### F-S6 — rejected Wayland drag left the source grab armed
+
+- **Severity:** low (availability/usability). After a drag was rejected or
+  cancelled, the app did not receive a button release, so `wayland_drag`
+  remained true and the next drag silently did nothing.
+- **Fix:** clear `wayland_drag` and the row-drag state on `W::DragFinished`
+  (commit `0e8dd6f`), which is emitted for both `cancelled` and `dnd_finished`.
+  Two consecutive rejected drags now issue two `start_drag` requests.
+- **Residual:** a release over the source's own surface can loop back through
+  the app's target handler; not a deletion path, but the harness needs a neutral
+  non-target surface to classify pre-release cancellation cleanly.
+
+### F-S7 — new untrusted text/Mermaid/JSON viewer paths
+
+- **Severity:** informational/needs review. Viewer content is untrusted file
+  data. Reads are bounded to 512 KiB, parsing is on the UI thread only after the
+  bounded read, JSON recursion is bounded by serde_json's default depth and the
+  tree projection is capped at 4,000 lines, and the Mermaid renderer is pure Rust
+  with no filesystem/network access. Markdown rendering is a line-oriented
+  display projection and does not execute HTML or links.
+- **Verification:** `cargo test --bin millscale textview`; `cargo deny check`
+  passes with the new `mermaid-text` and `serde_json` dependencies; viewer
+  screenshots in `development/evidence/VIEWERS-2026-11-29.md`.
+- **Residual:** no dedicated fuzz target for the Markdown/Mermaid/JSON viewer
+  projections; recommended for the external reviewer.
+
+## Updated remaining items
+
+- The archive-extraction fuzz target now exists (`fuzz/fuzz_targets/archive.rs`)
+  and completed 153,351 execs / 2,628 units with no artifacts; this is still a
+  bounded campaign, not proof.
+- Independent review of the unsafe/syscall layer, Trash engine, DnD lifecycle and
+  viewer parsers remains external. This document is self-review only.
