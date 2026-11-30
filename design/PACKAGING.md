@@ -95,3 +95,16 @@ The clean-room script performs the equivalent without touching the host root.
 Publishing, signing, tagging, uploads and repository metadata are explicitly out
 of scope without maintainer authorization. The local artifacts and hashes exist
 for that decision; they are not a release.
+
+## Final local artifacts (2026-11-29)
+
+Built at `d1c4c0a` (`SOURCE_DATE_EPOCH=1795998703`):
+
+- `dist/repro/` — two byte-identical builds; main RPM
+  `e288a6279c35d6eb120af1979c105b0753e381958eb11cc3775d1eb9dac07e5b`.
+- `dist/cleanroom/` — rootless Fedora 45 build/install/uninstall evidence; main
+  RPM `97d9b858da885078382db8fbd1ca7a2313c9d1ce2eae987c4f704fe3a9199340`.
+- Both are unsigned. Full hashes, file lists, validation and install/remove logs:
+  `design/development/evidence/PACKAGING-2026-11-29.md`.
+
+They are locally validated artifacts, not a published release.
