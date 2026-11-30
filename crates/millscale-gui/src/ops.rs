@@ -805,10 +805,6 @@ fn delete(
     Ok(summary)
 }
 
-const ARCHIVE_MAX_ENTRIES: u64 = 100_000;
-const ARCHIVE_MAX_TOTAL: u64 = 64 << 30;
-const ARCHIVE_MAX_ENTRY: u64 = 8 << 30;
-
 fn compress(
     plan: &Plan,
     tx: &Sender<Msg>,
@@ -1016,19 +1012,7 @@ fn add_tar_tree<W: Write>(
 }
 
 fn safe_archive_path(path: &Path) -> Option<PathBuf> {
-    let mut out = PathBuf::new();
-    for c in path.components() {
-        match c {
-            std::path::Component::Normal(s) => out.push(s),
-            std::path::Component::CurDir => {}
-            _ => return None,
-        }
-    }
-    if out.as_os_str().is_empty() {
-        None
-    } else {
-        Some(out)
-    }
+    millscale_archive::safe_relative_path(path)
 }
 
 fn extract(
@@ -1060,32 +1044,21 @@ fn extract(
     };
     let temp = temp_path(&target);
     fs::create_dir(&temp)?;
-    let result = (|| -> Result<(u64, usize), OpError> {
-        let ext = archive
-            .file_name()
-            .map(|s| s.to_string_lossy().to_ascii_lowercase())
-            .unwrap_or_default();
-        if ext.ends_with(".zip") {
-            extract_zip(archive, &temp, cancel, tx)
-        } else if ext.ends_with(".tar.gz") || ext.ends_with(".tgz") {
-            let f = File::open(archive)?;
-            let gz = GzDecoder::new(f);
-            extract_tar(gz, &temp, cancel, tx)
-        } else if ext.ends_with(".tar.zst") || ext.ends_with(".tzst") {
-            let f = File::open(archive)?;
-            let dec = ruzstd::decoding::StreamingDecoder::new(f)
-                .map_err(|e| OpError::Failed(format!("tar.zst: {e}")))?;
-            extract_tar(dec, &temp, cancel, tx)
-        } else if ext.ends_with(".tar") {
-            let f = File::open(archive)?;
-            extract_tar(f, &temp, cancel, tx)
-        } else {
-            Err(OpError::Failed(format!(
-                "unsupported archive type: {}",
-                archive.display()
-            )))
-        }
-    })();
+    let mut progress = |done: u64, total: u64, current: &str| {
+        let _ = tx.send(Msg::Progress {
+            done: done.min(u32::MAX as u64) as u32,
+            total: total.min(u32::MAX as u64) as u32,
+            current: current.to_string(),
+        });
+    };
+    let result = millscale_archive::extract(
+        archive,
+        &temp,
+        cancel,
+        millscale_archive::Limits::default(),
+        &mut progress,
+    )
+    .map_err(OpError::Failed);
     let (bytes, skipped) = match result {
         Ok((n, skipped)) => (n, skipped),
         Err(e) => {
@@ -1103,146 +1076,6 @@ fn extract(
         skipped,
         bytes,
     })
-}
-
-fn extract_zip(
-    archive: &Path,
-    dest: &Path,
-    cancel: &AtomicBool,
-    tx: &Sender<Msg>,
-) -> Result<(u64, usize), OpError> {
-    let file = File::open(archive)?;
-    let mut z = ZipArchive::new(file).map_err(|e| OpError::Failed(e.to_string()))?;
-    let entries = z.len();
-    let mut total = 0u64;
-    let mut skipped = 0usize;
-    for i in 0..entries {
-        check_cancel(cancel)?;
-        let mut entry = z.by_index(i).map_err(|e| OpError::Failed(e.to_string()))?;
-        let Some(rel) = entry.enclosed_name() else {
-            return Err(OpError::Failed("archive entry escapes destination".into()));
-        };
-        let Some(rel) = safe_archive_path(&rel) else {
-            return Err(OpError::Failed("archive entry escapes destination".into()));
-        };
-        let out = dest.join(&rel);
-        if entry.is_dir() {
-            fs::create_dir_all(&out)?;
-            continue;
-        }
-        if entry.is_symlink() {
-            // Links stored in archives are not reproduced; the entry is
-            // skipped and reported, never written as a link or followed.
-            skipped += 1;
-            let _ = tx.send(Msg::Progress {
-                done: i as u32,
-                total: entries as u32,
-                current: format!("skipped symlink {}", rel.display()),
-            });
-            continue;
-        }
-        if entry.size() > ARCHIVE_MAX_ENTRY || total + entry.size() > ARCHIVE_MAX_TOTAL {
-            return Err(OpError::Failed("archive exceeds extraction limits".into()));
-        }
-        if let Some(parent) = out.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        let mut f = OpenOptions::new().write(true).create_new(true).open(&out)?;
-        // Trust the bytes actually written, not only the declared size: a
-        // malformed archive must not stream past the entry/total bound before
-        // the post-copy check.
-        let remaining = (ARCHIVE_MAX_ENTRY.min(ARCHIVE_MAX_TOTAL - total)).saturating_add(1);
-        let n = std::io::copy(&mut (&mut entry).take(remaining), &mut f)?;
-        if n > ARCHIVE_MAX_ENTRY || total + n > ARCHIVE_MAX_TOTAL {
-            return Err(OpError::Failed("archive exceeds extraction limits".into()));
-        }
-        total += n;
-        let _ = tx.send(Msg::Progress {
-            done: i as u32,
-            total: entries as u32,
-            current: rel.display().to_string(),
-        });
-        if total > ARCHIVE_MAX_TOTAL {
-            return Err(OpError::Failed("archive exceeds extraction limits".into()));
-        }
-    }
-    Ok((total, skipped))
-}
-
-fn extract_tar<R: Read>(
-    reader: R,
-    dest: &Path,
-    cancel: &AtomicBool,
-    tx: &Sender<Msg>,
-) -> Result<(u64, usize), OpError> {
-    let mut archive = tar::Archive::new(reader);
-    let mut total = 0u64;
-    let mut skipped = 0usize;
-    let mut count = 0u64;
-    for entry in archive
-        .entries()
-        .map_err(|e| OpError::Failed(e.to_string()))?
-    {
-        check_cancel(cancel)?;
-        count += 1;
-        if count > ARCHIVE_MAX_ENTRIES {
-            return Err(OpError::Failed("archive has too many entries".into()));
-        }
-        let mut entry = entry.map_err(|e| OpError::Failed(e.to_string()))?;
-        let rel = entry.path().map_err(|e| OpError::Failed(e.to_string()))?;
-        let Some(rel) = safe_archive_path(&rel) else {
-            return Err(OpError::Failed("archive entry escapes destination".into()));
-        };
-        let out = dest.join(&rel);
-        let kind = entry.header().entry_type();
-        if kind.is_dir() {
-            fs::create_dir_all(&out)?;
-            continue;
-        }
-        if !kind.is_file() {
-            // Symlinks, hardlinks, devices and FIFOs are refused by default;
-            // the entry is counted as skipped rather than silently dropped.
-            skipped += 1;
-            let _ = tx.send(Msg::Progress {
-                done: count as u32,
-                total: 0,
-                current: format!(
-                    "skipped {} entry {}",
-                    if kind.is_symlink() {
-                        "symlink"
-                    } else if kind.is_hard_link() {
-                        "hardlink"
-                    } else {
-                        "non-file"
-                    },
-                    rel.display()
-                ),
-            });
-            continue;
-        }
-        let size = entry.header().size().unwrap_or(0);
-        if size > ARCHIVE_MAX_ENTRY || total + size > ARCHIVE_MAX_TOTAL {
-            return Err(OpError::Failed("archive exceeds extraction limits".into()));
-        }
-        if let Some(parent) = out.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        let mut f = OpenOptions::new().write(true).create_new(true).open(&out)?;
-        let n = std::io::copy(&mut (&mut entry).take(size.saturating_add(1)), &mut f)?;
-        if n != size {
-            return Err(OpError::Failed(format!(
-                "archive entry {} size does not match its header",
-                rel.display()
-            )));
-        }
-        total += n;
-        let _ = tx.send(Msg::Progress {
-            done: count as u32,
-            total: 0,
-            current: rel.display().to_string(),
-        });
-    }
-    Ok((total, skipped))
 }
 
 fn trash(

@@ -30,6 +30,7 @@ millscale-sys = { path = "crates/millscale-sys" }
 millscale-io = { path = "crates/millscale-io" }
 millscale-index = { path = "crates/millscale-index" }
 millscale-media = { path = "crates/millscale-media" }
+millscale-archive = { path = "crates/millscale-archive" }
 x11rb = { version = "0.14", default-features = false, features = ["randr"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "bmp", "tiff", "webp"] }
 jpeg-decoder = { version = "0.3", default-features = false }
@@ -50,6 +51,7 @@ members = [
     "crates/millscale-index",
     "crates/millscale-bench",
     "crates/millscale-media",
+    "crates/millscale-archive",
 ]
 
 [workspace.package]
@@ -61,6 +63,10 @@ license = "MIT"
 millscale-sys = { path = "crates/millscale-sys" }
 millscale-io = { path = "crates/millscale-io" }
 millscale-index = { path = "crates/millscale-index" }
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+tar = "0.4"
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+ruzstd = "0.9"
 
 [profile.release]
 lto = "fat"

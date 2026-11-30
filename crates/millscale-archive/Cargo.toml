@@ -1,0 +1,13 @@
+[package]
+name = "millscale-archive"
+description = "Bounded, path-safe ZIP/TAR extraction primitives for Millscale."
+version.workspace = true
+publish = false
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+flate2 = { workspace = true }
+ruzstd = { workspace = true }
+tar = { workspace = true }
+zip = { workspace = true }

@@ -22,8 +22,8 @@ build.
 | MS-203f | Accessibility: keyboard/focus/contrast; AT boundary stated | VERIFIED (visual only) | `keyboard-navigation.jsonl`, `accessibility-focus-ring.png`, theme contrast tests; `ACCESSIBILITY.md` explicitly excludes AT-SPI/IME | earlier |
 | MS-209 | Bounded, user-initiated SMB/NFS discovery; no credentials; mounted FS retained | VERIFIED (fixture); live network intentionally not scanned | `discover.rs` parser/runner/UI tests; `network-discovery.png`; no live queries against maintainer infrastructure | earlier |
 | MS-021/022 | Pure-Rust media: WMV1 keyframes; WMV3/VC-1 verification; container matrix | VERIFIED for keyframe scope | WMV1 49.01 dB; WMV3 50.91 dB; VC-1 50.08 dB vs FFmpeg; `evidence/WMV3-VC1-2026-11-29.md`; correctness suite | `3e3fe9a` |
-| MS-301a | Reproducible RPM (two builds byte-identical) | VERIFIED at final `d1c4c0a` | all three RPMs MATCH; hashes and `epoch.txt` in `dist/repro/`; `evidence/PACKAGING-2026-11-29.md` | pending |
-| MS-301b | Clean-room rootless build, install, desktop validation, uninstall | VERIFIED at final `d1c4c0a` | disposable Fedora 45 root, rpmbuild, install, desktop-file-validate, `--help` 48/0, rpm -e clean; hashes in `evidence/PACKAGING-2026-11-29.md` | pending |
+| MS-301a | Reproducible RPM (two builds byte-identical) | MECHANISM VERIFIED; rebuild needed for the archive-refactor commit | three MATCH at `d1c4c0a`; the archive-library refactor changes code, so the frozen artifacts must be rebuilt once | pending |
+| MS-301b | Clean-room rootless build, install, desktop validation, uninstall | MECHANISM VERIFIED; rebuild needed for the archive-refactor commit | passed at `d1c4c0a`; rerun after the library refactor | pending |
 | MS-301c | Local release artifacts produced and hashed | VERIFIED | final-commit unsigned RPMs in `dist/repro/` (reproducible pair) and `dist/cleanroom/` (clean-room), each with SHA256SUMS; signing/publication is a maintainer decision | pending |
 | R12 | Adversarial security review + remediation + reviewer evidence | SELF-REVIEW COMPLETE; INDEPENDENT REVIEW BLOCKED (external) | `security/SELF-REVIEW-2026-11-29.md` (F-S1..F-S4 fixed); `security/REVIEW-PACKAGE.md`; independent reviewer not available in-session | `e655622`, `004e5e7`, `3a03e84` |
 | V-1 | UI event paths: overlays, watcher, Trash, scroll clipping | VERIFIED | `ui-overlays.jsonl`, `ui-watcher.jsonl`, `ui-trash.jsonl`; `scroll-clip-fix.png`; clip unit test | `004e5e7`, `d68637a` |
@@ -31,7 +31,7 @@ build.
 | V-3 | Benchmarks | VERIFIED | microbench log + scroll telemetry in `evidence/` | `f38579a` |
 | V-4 | Resource limits | VERIFIED (worker isolation) | worker address-space/timeout/panic containment tests; `worker_isolation` suite | earlier |
 | V-5 | 30-minute endurance | VERIFIED | clean 900 s rerun: 18,011 frames, app p95 8.0 ms/p99 16.4 ms/max 25.1 ms, RSS 72/86 MiB, worker 104/125 MiB, 0 crashes/timeouts, cache 240 entries 0 corrupt, pending 0; plus a 33-min RSS/leak run with the earlier X-stall caveat; `evidence/endurance-clean-2026-11-29.*` | pending |
-| V-6 | Archive-extraction fuzz target | NOT STARTED | no dedicated target; extraction is covered by unit/safety tests | — |
+| V-6 | Archive-extraction fuzz target | VERIFIED | extraction moved to `millscale-archive`; new `archive` fuzz target: 153,351 execs, 2,628 new units, 431 MB, 0 artifacts; ops safety tests pass | pending |
 | FO-06 | Undo/redo coverage | PARTIAL | undo for rename/move/Trash/new-folder/copy/extract; redo absent. Not claimed complete | earlier |
 | Packaging/release publication | Publish, sign, tag, push | BLOCKED (maintainer authorization required) | no remote action taken | — |
 

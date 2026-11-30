@@ -10,6 +10,7 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "0.4"
 millscale-media = { path = "../crates/millscale-media" }
+millscale-archive = { path = "../crates/millscale-archive" }
 millscale = { path = ".." }
 
 [[bin]]
@@ -24,6 +25,13 @@ bench = false
 [[bin]]
 name = "mp4"
 path = "fuzz_targets/mp4.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "archive"
+path = "fuzz_targets/archive.rs"
 test = false
 doc = false
 bench = false

@@ -159,3 +159,19 @@ Telemetry: `endurance-clean-2026-11-29.json`; samples:
 This replaces the contaminated frame-latency numbers from the earlier run; the
 33-minute run remains useful for RSS/leak evidence. No X clients were used
 during this rerun.
+
+## Archive-extraction fuzz target
+
+Archive extraction was moved into the `millscale-archive` library so the parser
+and safety rules can be fuzzed without a window. New `fuzz/fuzz_targets/archive.rs`
+treats every input as ZIP/TAR/tar.gz/tar.zst, extracts into a fresh temporary
+directory with tiny budgets (1 MiB per entry / 4 MiB total / 1,000 entries), and
+discards the result. 60 s campaign:
+
+| Executions | New units | Peak RSS | Crashes/artifacts |
+|---|---|---|---|
+| 153,351 | 2,628 | 431 MB | 0 |
+
+No escape, panic, artifact or unbounded write occurred. The existing ops tests
+(round-trip, traversal refusal, symlink skipping, limits, listing truncation)
+continue to pass against the library-backed extraction path.

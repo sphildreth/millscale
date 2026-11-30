@@ -568,6 +568,7 @@ dependencies = [
  "fontdue",
  "image",
  "jpeg-decoder",
+ "millscale-archive",
  "millscale-index",
  "millscale-io",
  "millscale-media",
@@ -581,11 +582,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "millscale-archive"
+version = "0.0.1"
+dependencies = [
+ "flate2",
+ "ruzstd",
+ "tar",
+ "zip",
+]
+
+[[package]]
 name = "millscale-fuzz"
 version = "0.0.0"
 dependencies = [
  "libfuzzer-sys",
  "millscale",
+ "millscale-archive",
  "millscale-media",
 ]
 
