@@ -157,3 +157,16 @@ hardlinks, devices and FIFOs are skipped and counted, never reproduced.
   retain standards-compliant Move trust. Document the chosen policy in
   `docs/file-operations.md`; do not silently claim source-side verification is
   a safety guarantee.
+
+### F-S9 — DnD writes must not block the compositor thread
+
+- **Severity:** low/medium availability. `send_request` wrote the complete URI
+  list synchronously. A destination that accepted the offer but never drained
+  the pipe could block the Wayland event loop and therefore the UI for an
+  unbounded time.
+- **Fix:** the write runs on a short-lived worker named `ms-wl-send`; `EPIPE` and
+  partial writes terminate only that worker. The source data remains bounded by
+  the selected-path URI string already held by the app.
+- **Residual:** the destination-side `read_to_end` still has no timeout; a
+  malicious source can keep a worker thread alive until the transfer is
+  cancelled. Reviewers should consider a timeout/cancellation path.

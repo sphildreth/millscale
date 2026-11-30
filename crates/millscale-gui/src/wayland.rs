@@ -1056,14 +1056,21 @@ impl DataSourceHandler for State {
         write_pipe: WritePipe,
     ) {
         use std::io::Write;
-        let mut pipe = write_pipe;
         let body = if mime == "text/uri-list" {
-            &self.clipboard_uris
+            self.clipboard_uris.clone()
         } else {
-            &self.clipboard_text
+            self.clipboard_text.clone()
         };
-        let _ = pipe.write_all(body.as_bytes());
-        let _ = pipe.flush();
+        // A destination that stops reading must never block the compositor
+        // thread (and therefore the whole UI). The pipe keeps the transfer
+        // alive independently; a dead destination yields EPIPE in the worker.
+        let _ = std::thread::Builder::new()
+            .name("ms-wl-send".into())
+            .spawn(move || {
+                let mut pipe = write_pipe;
+                let _ = pipe.write_all(body.as_bytes());
+                let _ = pipe.flush();
+            });
     }
     fn cancelled(
         &mut self,

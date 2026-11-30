@@ -140,3 +140,16 @@ before finishing the transfer; Millscale's confirmation model cannot guarantee
 that. The app target therefore continues to prefer Copy and never requests Move.
 `F-S8` records the destination-trust decision; target-side Move is left for a
 future explicit design (for example a stage-then-commit protocol).
+
+## Interrupted transfers and UI responsiveness
+
+Wayland source `send_request` previously wrote the URI list synchronously on the
+compositor event thread. A destination that stopped reading could therefore
+block the entire UI. The write now runs on a short-lived `ms-wl-send` worker; a
+dead destination produces `EPIPE` there and the source remains responsive. A
+fresh app-source → app-target copy with the worker produced a byte-identical
+file and the target confirmation dialog normally.
+
+This is a design-level interruption fix, not a substitute for the remaining
+destination-freeze/client-termination matrix; those tests still need a target
+that deliberately stops reading.
