@@ -8,7 +8,7 @@ signature, registry submission or remote push was performed.
 | Item | Value |
 |---|---|
 | Source revision used for RPM builds | `36f1c781ab8f7d1571850910b2d348c309f68a39` |
-| Clean-room source revision | `52bd7d3` (documentation commits after `0578f9a`; code identical) |
+| Clean-room source revision | `36f1c78` (same code revision as the reproducible RPM) |
 | Code revision for the release binary | `36f1c78` (contrast-test/palette commit) |
 | Toolchain | rustc 1.100.1 (20ddd0171 2026-11-25) |
 | Version | 0.0.1 |
@@ -23,9 +23,9 @@ signature, registry submission or remote push was performed.
 | `dist/repro/millscale-0.0.1-1.fc45.x86_64.rpm` | `76c540ac88bc880d899971a9aaca96f59bbe2d7077c5d3d1f1af5489956744ac` | reproducible pair MATCH |
 | `dist/repro/millscale-debuginfo-…rpm` | `d5f971150211080e8dfc2b4efd8f2daf93b56c5fade3bef4745c592d779461ef` | reproducible pair MATCH |
 | `dist/repro/millscale-debugsource-…rpm` | `b6292290e3887058927a2ba58eaeb419ef304fba5903124e1a03cd52bd7fdc78` | reproducible pair MATCH |
-| `dist/cleanroom/millscale-0.0.1-1.fc45.x86_64.rpm` | `dace93430d168efe71fa99db7a1e8378a5b645ccca8db7951aa79bdf78bc9511` | clean-room build; different buildhost |
-| `dist/cleanroom/millscale-debuginfo-…rpm` | `56e3ad88c93dded4c1795ade519e6de796156ea45ef0961775533dd4b690668e` | clean-room |
-| `dist/cleanroom/millscale-debugsource-…rpm` | `ad7a0627e077253ac3c153ac9de5f87f2e1c0f7abaa29d0e00fd3064e1f1a3b8` | clean-room |
+| `dist/cleanroom/millscale-0.0.1-1.fc45.x86_64.rpm` | `df43718b6b84d9be38d6a88356e8ccc23aef3eb1563c80897a577deeb517015f` | clean-room build; different buildhost |
+| `dist/cleanroom/millscale-debuginfo-…rpm` | `25181b4fcca11fc27b5e7ad211287a1eb0c242df58193373c814476d6e3adbc1` | clean-room |
+| `dist/cleanroom/millscale-debugsource-…rpm` | `ebcb2fbeb8ab58000950b98274387f17b1454c6ccc9259cded72ade41ec0ea5b` | clean-room |
 
 ## Reproduce
 
