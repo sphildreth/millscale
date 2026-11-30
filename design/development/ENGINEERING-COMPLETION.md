@@ -22,7 +22,7 @@ code and has been rebuilt in this qualification round.
 | Wayland DnD rejection/repeated drag lifecycle | VERIFIED + fixed | `rejected-drag-trace.log`, `repeated-cancel-trace.log`; commit `0e8dd6f` | self-surface loop classification |
 | Wayland fractional/integer scaling 100–250% | VERIFIED via `wp_viewporter`/integer scale; compositor `wp_fractional_scale_v1` unavailable in test compositor | `evidence/wayland-app.txt`, scale screenshots, `WAYLAND.md` | rerun on a compositor advertising `wp_fractional_scale_v1`; dynamic transition/leak assertions |
 | Text/Markdown/Mermaid/JSON/JSONL/source viewer | PARTIAL, visually verified | `evidence/VIEWERS-2026-11-29.md` | mouse-drag/column selection, full CommonMark/GFM, collapsible JSON; viewer cross-scale matrix |
-| Six themes + live switch/persistence | VERIFIED visually | `evidence/THEMES-2026-11-29.md`, `evidence/themes/` | formal contrast/forced-colours audit |
+| Six themes + live switch/persistence | VERIFIED; WCAG-AA semantic pairs tested | `evidence/THEMES-2026-11-29.md`, `evidence/themes/` | forced-colours/desktop high-contrast integration |
 | Activation/Open With/F3/Space/bookmarks/sorting/thumbnails/shortcuts/existing features | VERIFIED | acceptance matrix; prior evidence; tests | none identified |
 | Performance 8k+/100k/1M, scroll, thumbnails, startup, memory, Wayland, endurance | VERIFIED | `PERF-2026-11-29.md`, `evidence/perf/endurance-final.json` | rerun after any further code change; no threshold weakened |
 | Code gates | VERIFIED at current code | `scripts/check.sh`, clippy, tests, `cargo deny` | repeat after final edits |
@@ -54,7 +54,7 @@ code and has been rebuilt in this qualification round.
 
 - Wayland target-side Move policy, interruption and client-termination tests.
 - Viewer mouse-drag/column selection, full CommonMark/GFM, collapsible JSON.
-- Theme contrast/forced-colours audit.
+- Forced-colours/desktop high-contrast integration.
 - ARM64 syscall port (engineering, unless declared out of initial scope).
 - Rebuild and record final artifacts after these changes.
 - Regenerate acceptance matrix/security package for any further commit.
