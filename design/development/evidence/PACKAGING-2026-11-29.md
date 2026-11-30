@@ -152,3 +152,31 @@ First clean-room attempts failed because DNF tried to use the root-owned host
 the disposable root and installs `wayland-devel libxkbcommon-devel` (required
 by the spec). A final cleanup bug (removing subuid-owned root files as the host
 user) was fixed by deleting through the same user-namespace mapping.
+
+## Final frozen-commit builds (`d1c4c0a`)
+
+Both scripts were rerun against the exact final tree
+`d1c4c0afe7bcb029d7a287a1293547591e2805b5`, `SOURCE_DATE_EPOCH=1795998703`.
+
+**Reproducible pair (host toolchain):** all three RPMs matched byte-for-byte:
+
+```text
+MATCH millscale-0.0.1-1.fc45.x86_64.rpm        e288a6279c35d6eb120af1979c105b0753e381958eb11cc3775d1eb9dac07e5b
+MATCH millscale-debuginfo-...rpm                56eeb433142ae191ec2b29dd1cca88c9134baf8ff49687001042de8fdb102e80
+MATCH millscale-debugsource-...rpm              b947b05d6104e2cb18f02304e8e803a398ad21755517472e488d9e7747f33e6f
+```
+
+**Clean-room final (rootless Fedora 45, rustc 1.100.0):**
+
+```text
+97d9b858da885078382db8fbd1ca7a2313c9d1ce2eae987c4f704fe3a9199340  millscale-0.0.1-1.fc45.x86_64.rpm
+9f9e7870e07aef16b681bde14c7ebde54878b467b24cdaec51d41ee2242b57de  millscale-debuginfo-...rpm
+d201ef41fcd2d11f174ee2590f69416d652dfce751fe73f2da76ec8471c40046  millscale-debugsource-...rpm
+```
+
+Install/uninstall inside the disposable root: file list includes binary, build-id,
+desktop entry and icon; `rpm -i --nosignature` succeeded;
+`desktop-file-validate` silent; `--help` 48 lines/0 stderr; `rpm -e` removed all
+paths; `rpm -q` reports not installed. Artifacts and hashes are in
+`dist/repro/` and `dist/cleanroom/`; unsigned, publication remains a maintainer
+decision.
