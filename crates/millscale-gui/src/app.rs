@@ -1195,6 +1195,7 @@ impl App {
         x.set_scale(ui_scale);
         x.w = ((args.w as f32) / ui_scale).round().max(1.0) as u16;
         x.h = ((args.h as f32) / ui_scale).round().max(1.0) as u16;
+        x.set_physical_size(args.w, args.h);
         let observed_geom = x.window_geometry();
         let initial_window_state = x.initial_state;
         let fonts = Fonts::load();
@@ -5073,10 +5074,11 @@ impl App {
         use crate::wayland::Event as W;
         match ev {
             W::Configure { width, height } => {
-                self.x.w = width;
-                self.x.h = height;
-                let pw = (width as f32 * self.ui_scale).round() as i32;
-                let ph = (height as f32 * self.ui_scale).round() as i32;
+                let s_out = self.x.output_scale();
+                self.x.w = ((width as f32 * s_out) / self.ui_scale).round().max(1.0) as u16;
+                self.x.h = ((height as f32 * s_out) / self.ui_scale).round().max(1.0) as u16;
+                let pw = (width as f32 * s_out).round() as i32;
+                let ph = (height as f32 * s_out).round() as i32;
                 self.window_normal = Some(Rect::new(0, 0, pw.max(1), ph.max(1)));
                 self.window_state = self.x.window_state();
                 self.window_dirty = true;
@@ -5176,6 +5178,9 @@ impl App {
                 if self.cfg.ui_scale.is_none() {
                     self.ui_scale = (scale as f32).clamp(1.0, 2.5);
                     self.x.set_scale(self.ui_scale);
+                    self.x.w = ((self.args.w as f32) / self.ui_scale).round().max(1.0) as u16;
+                    self.x.h = ((self.args.h as f32) / self.ui_scale).round().max(1.0) as u16;
+                    self.x.set_physical_size(self.args.w, self.args.h);
                     self.brand = BrandMark::load((28.0 * self.ui_scale).round() as u32);
                     self.content.bump_generation();
                     self.invalidate_all();

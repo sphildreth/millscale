@@ -14,6 +14,9 @@ use std::io::Read;
 use std::sync::mpsc::{self, Receiver};
 use std::time::Duration;
 
+use smithay_client_toolkit::reexports::protocols::wp::viewporter::client::{
+    wp_viewport::WpViewport, wp_viewporter::WpViewporter,
+};
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState},
     data_device_manager::{
@@ -133,8 +136,12 @@ impl Wayland {
         let xdg_shell = XdgShell::bind(&globals, &qh)?;
         let shm = Shm::bind(&globals, &qh)?;
         let data_device_manager = DataDeviceManagerState::bind(&globals, &qh).ok();
+        let viewporter = globals.bind::<WpViewporter, _, _>(&qh, 1..=1, ()).ok();
         let surface = compositor.create_surface(&qh);
         let window = xdg_shell.create_window(surface, WindowDecorations::RequestServer, &qh);
+        let viewport = viewporter
+            .as_ref()
+            .map(|v| v.get_viewport(window.wl_surface(), &qh, ()));
         window.set_title(title);
         window.set_app_id("org.millscale.Millscale");
         window.set_min_size(Some((320, 200)));
@@ -156,7 +163,7 @@ impl Wayland {
             fb: vec![0; width as usize * height as usize],
             fb_w: width as u32,
             fb_h: height as u32,
-            scale: 1,
+            scale: 1.0,
             surface_scale: 1,
             maximized: false,
             fullscreen: false,
@@ -165,6 +172,10 @@ impl Wayland {
             keys: 0,
             pointer: (0, 0),
             data_device_manager,
+            viewport,
+            physical_w: width as u32,
+            physical_h: height as u32,
+            output_scale: 1.0,
             data_device: None,
             copy_source: None,
             drag_source: None,
@@ -341,9 +352,8 @@ impl Wayland {
     }
 
     fn sync_framebuffer(&mut self) {
-        let scale = self.state.scale.max(1) as u32;
-        let w = self.state.width as u32 * scale;
-        let h = self.state.height as u32 * scale;
+        let w = self.state.physical_w.max(1);
+        let h = self.state.physical_h.max(1);
         if self.state.fb_w != w || self.state.fb_h != h {
             self.state.fb_w = w;
             self.state.fb_h = h;
@@ -354,20 +364,44 @@ impl Wayland {
                 .pool
                 .resize((w as usize * h as usize * 8).max(4096));
         }
-        if self.state.surface_scale != self.state.scale {
-            self.state.surface_scale = self.state.scale;
-            self.state
-                .window
-                .wl_surface()
-                .set_buffer_scale(self.state.scale);
+        let buf_scale = if self.state.viewport.is_some() {
+            1
+        } else {
+            self.state.output_scale.round().max(1.0) as i32
+        };
+        if self.state.surface_scale != buf_scale {
+            self.state.surface_scale = buf_scale;
+            self.state.window.wl_surface().set_buffer_scale(buf_scale);
+        }
+        if let Some(vp) = &self.state.viewport {
+            vp.set_destination(self.state.width as i32, self.state.height as i32);
         }
     }
 
+    /// Physical buffer size requested by the user (`--w/--h`). The surface
+    /// logical size is derived from it and the compositor output scale.
+    pub fn set_physical_size(&mut self, width: u16, height: u16) {
+        self.state.physical_w = width as u32;
+        self.state.physical_h = height as u32;
+        let s = self.state.output_scale.max(1.0);
+        self.state.width = ((width as f32) / s).round().max(1.0) as u16;
+        self.state.height = ((height as f32) / s).round().max(1.0) as u16;
+        self.sync_framebuffer();
+    }
+
+    pub fn output_scale(&self) -> f32 {
+        self.state.output_scale
+    }
+
     pub fn set_scale(&mut self, scale: f32) {
-        let s = scale.clamp(1.0, 3.0).round() as i32;
-        if s != self.state.scale {
+        let s = if self.state.viewport.is_some() {
+            scale.clamp(1.0, 3.0)
+        } else {
+            scale.clamp(1.0, 3.0).round()
+        };
+        if (s - self.state.scale).abs() > f32::EPSILON {
             self.state.scale = s;
-            self.scale = s as f32;
+            self.scale = s;
             self.sync_framebuffer();
         }
     }
@@ -405,16 +439,16 @@ impl Wayland {
     }
 
     pub fn put_image(&mut self, x: i32, y: i32, w: u32, h: u32, px: &[Px]) {
-        let s = self.state.scale.max(1);
+        let s = self.state.scale.max(1.0);
         // The source canvas is already physical: its width is the logical damage
         // width multiplied by the display scale, rounded the same way the
         // presenter rounded it. Using the logical width as the source stride here
         // duplicated rows/columns at scale > 1.
-        let src_w = ((w as f32) * s as f32).round() as i32;
-        let src_h = ((h as f32) * s as f32).round() as i32;
+        let src_w = ((w as f32) * s).round() as i32;
+        let src_h = ((h as f32) * s).round() as i32;
         let (fx, fy) = (
-            ((x as f32) * s as f32).round() as i32,
-            ((y as f32) * s as f32).round() as i32,
+            ((x as f32) * s).round() as i32,
+            ((y as f32) * s).round() as i32,
         );
         if src_w <= 0 || src_h <= 0 {
             return;
@@ -467,7 +501,7 @@ struct State {
     buffer: Option<Buffer>,
     width: u16,
     height: u16,
-    scale: i32,
+    scale: f32,
     surface_scale: i32,
     configured: bool,
     first_configure: bool,
@@ -482,6 +516,10 @@ struct State {
     keys: u32,
     pointer: (i32, i32),
     data_device_manager: Option<DataDeviceManagerState>,
+    viewport: Option<WpViewport>,
+    physical_w: u32,
+    physical_h: u32,
+    output_scale: f32,
     data_device: Option<DataDevice>,
     copy_source: Option<wayland_client::protocol::wl_data_source::WlDataSource>,
     drag_source: Option<DragSource>,
@@ -548,6 +586,9 @@ impl State {
     }
 
     fn present(&mut self, qh: &QueueHandle<Self>) {
+        if let Some(vp) = &self.viewport {
+            vp.set_destination(self.width as i32, self.height as i32);
+        }
         let w = self.fb_w.max(1);
         let h = self.fb_h.max(1);
 
@@ -615,9 +656,19 @@ impl CompositorHandler for State {
         _: &wl_surface::WlSurface,
         factor: i32,
     ) {
-        if factor != self.scale {
-            self.scale = factor.max(1);
-            self.events.push_back(Event::ScaleChanged(self.scale));
+        let factor = factor.max(1) as f32;
+        self.output_scale = factor;
+        if self.viewport.is_some() {
+            self.width = ((self.physical_w as f32) / factor).round().max(1.0) as u16;
+            self.height = ((self.physical_h as f32) / factor).round().max(1.0) as u16;
+        } else {
+            self.physical_w = (self.width as f32 * factor).round().max(1.0) as u32;
+            self.physical_h = (self.height as f32 * factor).round().max(1.0) as u32;
+        }
+        if (factor - self.scale).abs() > f32::EPSILON {
+            self.scale = factor;
+            self.events
+                .push_back(Event::ScaleChanged(factor.round() as i32));
         }
     }
     fn transform_changed(
@@ -682,6 +733,11 @@ impl WindowHandler for State {
         }
         if let Some(h) = configure.new_size.1 {
             self.height = h.get().min(u16::MAX as u32) as u16;
+        }
+        if self.viewport.is_some() {
+            let s = self.output_scale.max(1.0);
+            self.physical_w = (self.width as f32 * s).round().max(1.0) as u32;
+            self.physical_h = (self.height as f32 * s).round().max(1.0) as u32;
         }
         self.maximized = configure
             .state
@@ -1048,6 +1104,30 @@ impl DataOfferHandler for State {
         _: &QueueHandle<Self>,
         _: &mut DragOffer,
         _: wayland_client::protocol::wl_data_device_manager::DndAction,
+    ) {
+    }
+}
+
+impl wayland_client::Dispatch<WpViewporter, ()> for State {
+    fn event(
+        _: &mut State,
+        _: &WpViewporter,
+        _: <WpViewporter as wayland_client::Proxy>::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<State>,
+    ) {
+    }
+}
+
+impl wayland_client::Dispatch<WpViewport, ()> for State {
+    fn event(
+        _: &mut State,
+        _: &WpViewport,
+        _: <WpViewport as wayland_client::Proxy>::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<State>,
     ) {
     }
 }

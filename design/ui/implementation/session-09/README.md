@@ -16,6 +16,9 @@ or caches are visible.
 | `archive-inspector.png` | Archive contents overlay opened through the command palette for a synthetic ZIP fixture |
 | `trash-listing.png` | Trash overlay with a single synthetic `.trashinfo` entry, run with mount-trash enumeration disabled for isolation |
 | `wayland-app-paste.png` | Native Wayland clipboard: an external `wl-copy` URI list was pasted with Ctrl+V and routed into the normal confirmation dialog |
+| `wayland-scale-1.25.png` | Native Wayland at 125% using wp_viewporter and `--ui-scale 1.25`; full two-pane UI in a 1000×700 physical window |
+| `wayland-scale-1.50.png` | Native Wayland at 150% (`--ui-scale 1.5`); window extends under the Weston panel at the capture edge |
+| `wayland-scale-2.00.png` | Native Wayland on a 200% output after the physical/logical surface split; correct 2x UI, no tiling or crop |
 | `wayland-app-scale-2.png` | The same native Wayland application on a 200% Weston output; one correctly scaled UI after the source-stride fix, with pointer-hover tooltip visible |
 | `wayland-app-palette.png` | Native Wayland keyboard path: Ctrl+K delivered through wl_keyboard/xkbcommon opened the real command palette |
 | `wayland-smoke.png` | Native Wayland: the protocol/dependency smoke client (Smithay client toolkit, xdg-shell, wl_shm) rendering an animated test pattern in a nested Weston compositor. This validates the backend plumbing, not yet the full application |

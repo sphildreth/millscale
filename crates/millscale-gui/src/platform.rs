@@ -159,6 +159,19 @@ impl Window {
             Backend::Wayland(w) => w.set_title(title),
         }
     }
+    pub fn set_physical_size(&mut self, width: u16, height: u16) {
+        if let Backend::Wayland(w) = &mut self.backend {
+            w.set_physical_size(width, height);
+        }
+    }
+
+    pub fn output_scale(&self) -> f32 {
+        match &self.backend {
+            Backend::Wayland(w) => w.output_scale(),
+            Backend::X11(_) => 1.0,
+        }
+    }
+
     pub fn set_scale(&mut self, scale: f32) {
         match &mut self.backend {
             Backend::X11(x) => x.set_scale(scale),

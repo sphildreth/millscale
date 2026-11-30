@@ -85,3 +85,20 @@ Known defects / not yet verified
      XTest button press/release events do not reach Wayland clients, so the SCTK
      data-device example never receives Press and no source→target drag can be
      driven. A compositor with virtual-pointer support is required.
+
+8. Fractional and integer scaling via wp_viewporter (verified 2026-11-29)
+   - Weston 15 has no wp_fractional_scale_v1, so automatic fractional scale is
+     unavailable; the app supports the user scale override through viewporter.
+   - The backend now keeps physical buffer size and surface-logical size
+     separate: buffer = physical (args.w/h), viewport destination = logical
+     surface = physical / output_scale, buffer_scale = 1. The renderer uses the
+     app ui_scale for damage layout.
+   - Verified with nested Weston:
+       --ui-scale 1.25 --w 1000 --h 700  -> 1400x900 capture, full two-pane UI,
+         no clipping (design/ui/implementation/session-09/wayland-scale-1.25.png)
+       --ui-scale 1.5  --w 1400 --h 900  -> full UI, footer reaches the window
+         edge (window itself extends below the Weston panel; capture artifact)
+         (wayland-scale-1.50.png)
+       --w 1600 --h 900 on a --scale=2 output -> correct 2x UI filling the
+         window, no tiling/crop (wayland-scale-2.00.png)
+   - X11 still validates 100/125/150/200/250% independently.

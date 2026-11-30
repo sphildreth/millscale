@@ -69,9 +69,12 @@ XWayland:
 - Integer scale 2 is verified after fixing a defect: presentation used the
   logical damage width as the source stride of an already-physical canvas,
   which duplicated rows/columns. The source stride is now the scaled width;
-  `weston --scale=2` renders one correct 2x UI
-  (`wayland-app-scale-2.png`). Fractional scale still requires
-  wp_fractional_scale_v1/wp_viewporter.
+  `weston --scale=2` renders one correct 2x UI.
+- Fractional scaling uses wp_viewporter (Weston advertises it; it does not
+  advertise wp_fractional_scale_v1). The backend keeps physical buffer size and
+  surface-logical size separate, sets buffer_scale=1 and a viewport destination
+  of physical/output_scale. Verified at `--ui-scale` 1.25 and 1.5 on a 1x output
+  and 2.0 on a 2x output, with full screenshots; X11 covers all five factors.
 - X11 regression checked with `--backend x11` on `:0`.
 
 Screenshots: `design/ui/implementation/session-09/wayland-app-auto.png`,
