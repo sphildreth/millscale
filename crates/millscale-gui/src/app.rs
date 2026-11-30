@@ -9611,7 +9611,7 @@ impl App {
                 // Apply this tab's full sort state before the first paint. The
                 // worker only returns a name-ordered index, so relying on it
                 // shows a brief unsorted/folder-mixed frame on every load.
-                tab.resort();
+                tab.apply_scan_sort();
                 // Size and modified-time ordering cannot be correct until the
                 // stat pass has completed; hold the rows behind an explicit
                 // sorting state instead of painting a name-ordered frame and

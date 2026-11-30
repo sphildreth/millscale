@@ -423,6 +423,37 @@ impl Tab {
         }
     }
 
+    /// Apply the tab sort immediately after a scan. The worker's index is
+    /// already name-ascending; for the default name/folders-first state a
+    /// stable partition is enough and avoids a full comparison sort of large
+    /// directories on the critical first-paint path.
+    pub fn apply_scan_sort(&mut self) {
+        if self.sort == SortKey::Name && !self.desc {
+            if self.folders_first {
+                let dirs: Vec<bool> = self
+                    .table
+                    .ents
+                    .iter()
+                    .map(|e| e.dtype == millscale_io::DT_DIR)
+                    .collect();
+                let mut front = Vec::with_capacity(self.order.len());
+                let mut rest = Vec::with_capacity(self.order.len());
+                for &e in &self.order {
+                    if dirs[e as usize] {
+                        front.push(e);
+                    } else {
+                        rest.push(e);
+                    }
+                }
+                front.extend(rest);
+                self.order = front;
+            }
+            self.rebuild_view();
+        } else {
+            self.resort();
+        }
+    }
+
     /// Rebuild the filtered/sorted display order. The sort pass runs over
     /// entries; the filter pass is a cheap linear scan.
     pub fn resort(&mut self) {
@@ -1090,6 +1121,46 @@ mod tests {
             off += n.len() as u32 + 1;
         }
         table
+    }
+
+    #[test]
+    fn scan_sort_partitions_folders_while_keeping_the_worker_name_order() {
+        use millscale_io::dirent::Ent;
+        let mut table = NameTable::default();
+        let mut off = 0u32;
+        for (name, dtype) in [
+            ("a-file", millscale_io::DT_REG),
+            ("b-dir", millscale_io::DT_DIR),
+            ("c-file", millscale_io::DT_REG),
+            ("d-dir", millscale_io::DT_DIR),
+        ] {
+            table.names.extend_from_slice(name.as_bytes());
+            table.names.push(0);
+            table.ents.push(Ent {
+                off,
+                len: name.len() as u32,
+                dtype,
+            });
+            off += name.len() as u32 + 1;
+        }
+        // Worker index is already name-ascending.
+        let mut t = Tab::new(1, PathBuf::from("/"), false, ThumbSize::Medium);
+        t.install(table, vec![0, 1, 2, 3]);
+        t.apply_scan_sort();
+        let names: Vec<&[u8]> = t
+            .view
+            .iter()
+            .map(|&e| t.table.ents[e as usize].name(&t.table))
+            .collect();
+        assert_eq!(
+            names,
+            vec![
+                b"b-dir".as_slice(),
+                b"d-dir".as_slice(),
+                b"a-file".as_slice(),
+                b"c-file".as_slice()
+            ]
+        );
     }
 
     #[test]
