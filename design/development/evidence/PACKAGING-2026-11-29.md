@@ -96,3 +96,30 @@ Verified inside the clean root:
   network calls at runtime.
 - The reproducibility guarantee is for a fixed build root and toolchain, as a
   distribution build environment provides.
+
+## Session 09 refresh — reproducible build at `3e3fe9a`
+
+Local rootless reproducible build (`scripts/repro-rpm.sh`) ran twice from the
+same git-archive tarball and the same absolute build directory with
+`SOURCE_DATE_EPOCH=1795996760` (commit time). All three artifacts matched
+byte-for-byte:
+
+```text
+MATCH x86_64/millscale-0.0.1-1.fc45.x86_64.rpm        bd2971015dc5c1a431541a01dc2e8e7dbac32b2ad2b62cdff6f2e302c755227c
+MATCH x86_64/millscale-debuginfo-0.0.1-1.fc45.x86_64.rpm 3601a6656899faf07e6d376124e54854368eee6e4e458ee0d09d456126cd776d
+MATCH x86_64/millscale-debugsource-0.0.1-1.fc45.x86_64.rpm f67ca32c856ab4e01d7b6fb07fdfde537ef4be64b447bbd11a15d4f97b6f74f9
+```
+
+Artifacts are in `dist/repro/` with `SHA256SUMS`, `repro.txt` and `epoch.txt`.
+The host build includes the Wayland backend dependencies (SCTK 0.21 /
+wayland-client 0.31) in the spec's `BuildRequires` and links no native codec
+libraries.
+
+**Caveat:** this build predates the WMV1 truncation hardening (`c4dc56c`) and
+later evidence-only commits; a final rerun at the frozen release commit is
+required before calling the artifacts release candidates. The reproducible
+mechanism itself is verified.
+
+The clean-room run is being retried with DNF cache/persist paths redirected
+inside the disposable root (the first attempt failed because DNF tried to write
+host `/var/lib/dnf`, which is root-owned). Results will be appended.

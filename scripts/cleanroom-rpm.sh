@@ -59,6 +59,8 @@ echo "cleanroom: bootstrapping Fedora $releasever under $root"
   mount -t proc proc '$root/proc' 2>/dev/null || true
   export HOME=/root
   dnf --installroot='$root' --releasever='$releasever' --use-host-config \
+    --setopt=cachedir='$root/var/cache/dnf' \
+    --setopt=persistdir='$root/var/lib/dnf' \
     --setopt=install_weak_deps=False --setopt=tsflags=nodocs -y install \
     rpm-build cargo rust gcc gcc-c++ make tar gzip findutils coreutils diffutils \
     desktop-file-utils hicolor-icon-theme util-linux
