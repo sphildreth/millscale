@@ -997,7 +997,6 @@ pub enum Drag {
 pub struct ExternalDrag {
     pub target: u32,
     pub paths: Vec<PathBuf>,
-    pub action: u32,
     pub accepted: bool,
     pub last: (i16, i16),
     pub dropped: bool,
@@ -5580,24 +5579,27 @@ impl App {
             }
             Event::SelectionRequest(ev) => {
                 if ev.selection == self.x.xdnd.selection {
-                    // Only our current drop target may read the URI list.
-                    // Other clients (desktop clipboard monitors) are answered
-                    // with a refusal but must not consume the drag.
-                    let target = self
-                        .xdnd_out
-                        .as_ref()
-                        .filter(|s| s.target == ev.requestor)
-                        .map(|s| (s.paths.clone(), s.action));
+                    // Only our current drop target's client may read the URI
+                    // list; unrelated desktop clipboard monitors are refused.
+                    // GTK (Firefox) requests from a child or another toplevel
+                    // owned by the target client; Chromium requests from the
+                    // target itself. Accept either.
+                    let target = self.xdnd_out.as_ref().and_then(|s| {
+                        self.x
+                            .xdnd_requestor_is_allowed(ev.requestor, s.target)
+                            .then(|| s.paths.clone())
+                    });
                     match target {
-                        Some((paths, action)) => {
+                        Some(paths) => {
+                            // Chromium fetches the URI list during XdndPosition,
+                            // before the button is released. Serve it but keep
+                            // the drag alive for XdndDrop and XdndFinished.
                             let uris: Vec<String> = paths
                                 .iter()
                                 .filter(|p| p.is_absolute())
                                 .map(|p| crate::x11::path_to_uri(p))
                                 .collect();
-                            if self.x.respond_xdnd_selection(&ev, &uris, action) {
-                                self.xdnd_out = None;
-                            }
+                            self.x.respond_xdnd_selection(&ev, &uris);
                         }
                         None => self.x.refuse_selection(&ev),
                     }
@@ -6674,7 +6676,7 @@ impl App {
             self.set_msg("XDND harness: nothing selected", true);
             return;
         }
-        let types = [self.x.clipboard_atoms.uri_list, self.x.clipboard_atoms.utf8];
+        let types = [self.x.clipboard_atoms.uri_list];
         self.x.own_xdnd_selection();
         self.x.xdnd_enter(target, &types);
         self.x.xdnd_position(
@@ -6687,7 +6689,6 @@ impl App {
         self.xdnd_out = Some(ExternalDrag {
             target,
             paths,
-            action: self.x.xdnd.action_copy,
             accepted: false,
             last: (100, 100),
             dropped: false,
@@ -6706,7 +6707,7 @@ impl App {
         };
         let target = self.x.find_xdnd_target();
         let current = self.xdnd_out.as_ref().map(|d| d.target);
-        let offers = [self.x.clipboard_atoms.uri_list, self.x.clipboard_atoms.utf8];
+        let offers = [self.x.clipboard_atoms.uri_list];
         match (current, target) {
             (Some(old), Some(new)) if old == new => {
                 let moved = self
@@ -6731,7 +6732,6 @@ impl App {
                 self.xdnd_out = Some(ExternalDrag {
                     target: new,
                     paths: paths.to_vec(),
-                    action: self.x.xdnd.action_copy,
                     accepted: false,
                     last: (rx, ry),
                     dropped: false,
@@ -6752,7 +6752,6 @@ impl App {
                 self.xdnd_out = Some(ExternalDrag {
                     target: new,
                     paths: paths.to_vec(),
-                    action: self.x.xdnd.action_copy,
                     accepted: false,
                     last: (rx, ry),
                     dropped: false,
@@ -6797,7 +6796,7 @@ impl App {
             .unwrap_or(false);
         if expired {
             self.xdnd_out = None;
-            self.set_msg("The drop target did not accept the file list", true);
+            self.set_msg("The drop target did not finish the drop", true);
             self.invalidate_all();
         }
     }
@@ -6910,8 +6909,11 @@ impl App {
             return;
         }
         if c.type_ == self.x.xdnd.finished {
-            self.xdnd_out = None;
-            self.invalidate_all();
+            // Only the current drop target may end the session.
+            if self.xdnd_out.as_ref().map(|s| s.target) == Some(d[0]) {
+                self.xdnd_out = None;
+                self.invalidate_all();
+            }
             return;
         }
         if c.type_ == self.x.xdnd.status

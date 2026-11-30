@@ -1,0 +1,6 @@
+WINDOW 0x06600000
+ENTER source=0x06400000 offers=true
+POSITION prefetch time=0
+DATA "file:///tmp/ms-dnd-evidence/%C3%BC%C3%B1%C3%AF.txt\r\nfile:///tmp/ms-dnd-evidence/photo%20one.png\r\n"
+DROP fetched=true
+PASS

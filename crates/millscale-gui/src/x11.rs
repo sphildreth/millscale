@@ -28,6 +28,8 @@ pub struct WmAtoms {
     pub max_vert: Atom,
     pub max_horz: Atom,
     pub fullscreen: Atom,
+    pub net_wm_pid: Atom,
+    pub wm_client_machine: Atom,
 }
 
 /// XDND (version 5) atoms. The protocol is a client-message handshake on top of
@@ -196,6 +198,7 @@ impl X11 {
         let net_wm_name = atom("_NET_WM_NAME")?;
         let utf8 = atom("UTF8_STRING")?;
         let net_wm_pid = atom("_NET_WM_PID")?;
+        let wm_client_machine = atom("WM_CLIENT_MACHINE")?;
         let net_wm_type = atom("_NET_WM_WINDOW_TYPE")?;
         let type_normal = atom("_NET_WM_WINDOW_TYPE_NORMAL")?;
         let net_wm_icon = atom("_NET_WM_ICON")?;
@@ -326,6 +329,8 @@ impl X11 {
                 max_vert,
                 max_horz,
                 fullscreen,
+                net_wm_pid,
+                wm_client_machine,
             },
             xdnd,
             clipboard_atoms: ClipboardAtoms {
@@ -747,23 +752,31 @@ impl X11 {
         self.flush();
     }
 
-    /// Answer the drop target's `XdndSelection` request. Returns `true` when a
-    /// `text/uri-list` was served (the drop is complete); a `TARGETS` probe is
-    /// answered with the supported type list and returns `false`.
-    pub fn respond_xdnd_selection(
-        &self,
-        ev: &SelectionRequestEvent,
-        uris: &[String],
-        action: Atom,
-    ) -> bool {
+    /// Answer the drop target's `XdndSelection` request. File drags advertise
+    /// and serve `text/uri-list` only: Chromium prefetches every advertised type
+    /// during `XdndPosition` and does not expose dropped files when plain-text
+    /// types are also offered. A target may fetch this data before `XdndDrop`
+    /// (Chromium does) and still expects the Drop afterwards, so serving data
+    /// must not end the drag: the source keeps ownership and state until the
+    /// target sends `XdndFinished`.
+    pub fn respond_xdnd_selection(&self, ev: &SelectionRequestEvent, uris: &[String]) {
         let none: Atom = AtomEnum::NONE.into();
         let property = if ev.property == none {
             self.xdnd.data_prop
         } else {
             ev.property
         };
-        let served_uris = ev.target != self.clipboard_atoms.targets;
-        let ok = if served_uris {
+        let ok = if ev.target == self.clipboard_atoms.targets {
+            self.conn
+                .change_property32(
+                    PropMode::REPLACE,
+                    ev.requestor,
+                    property,
+                    AtomEnum::ATOM,
+                    &[self.clipboard_atoms.uri_list],
+                )
+                .is_ok()
+        } else if ev.target == self.clipboard_atoms.uri_list && !uris.is_empty() {
             let body = format!("{}\r\n", uris.join("\r\n"));
             self.conn
                 .change_property8(
@@ -775,23 +788,69 @@ impl X11 {
                 )
                 .is_ok()
         } else {
-            let atoms = [self.clipboard_atoms.uri_list, self.clipboard_atoms.utf8];
-            self.conn
-                .change_property32(
-                    PropMode::REPLACE,
-                    ev.requestor,
-                    property,
-                    AtomEnum::ATOM,
-                    &atoms,
-                )
-                .is_ok()
+            false
         };
         self.send_selection_notify(ev, property, ok);
-        if ok && served_uris {
-            self.xdnd_finished(ev.requestor, true, action);
-        }
         self.flush();
-        ok && served_uris
+    }
+
+    /// May `requestor` read the drag? GTK-based targets (Firefox) request
+    /// `XdndSelection` from a child window or another toplevel owned by the same
+    /// client, so exact-window matching refuses legitimate drops. Accept the
+    /// target, its descendants, and windows that report the same client
+    /// identity. This is not an X11 security boundary (a client can spoof
+    /// `_NET_WM_PID`); it keeps unrelated clipboard monitors from consuming the
+    /// drag while allowing multi-window toolkits.
+    pub fn is_drop_requestor(&self, requestor: Window, target: Window) -> bool {
+        if self.is_within(requestor, target) {
+            return true;
+        }
+        matches!(
+            (self.client_identity(requestor), self.client_identity(target)),
+            (Some(a), Some(b)) if a == b
+        )
+    }
+
+    fn client_identity(&self, window: Window) -> Option<(u32, String)> {
+        let pid = self
+            .atom_property_on(window, self.atoms.net_wm_pid)?
+            .first()
+            .copied()?;
+        let machine = self.string_property_on(window, self.atoms.wm_client_machine)?;
+        Some((pid, machine))
+    }
+
+    fn string_property_on(&self, window: Window, atom: Atom) -> Option<String> {
+        let reply = self
+            .conn
+            .get_property(false, window, atom, AtomEnum::ANY, 0, 1024)
+            .ok()?
+            .reply()
+            .ok()?;
+        if reply.value.is_empty() {
+            return None;
+        }
+        Some(String::from_utf8_lossy(&reply.value).to_string())
+    }
+
+    fn is_within(&self, window: Window, ancestor: Window) -> bool {
+        let mut w = window;
+        for _ in 0..64 {
+            if w == ancestor {
+                return true;
+            }
+            if w == 0 {
+                return false;
+            }
+            let Some(tree) = self.conn.query_tree(w).ok().and_then(|c| c.reply().ok()) else {
+                return false;
+            };
+            if tree.parent == 0 || tree.parent == w {
+                return false;
+            }
+            w = tree.parent;
+        }
+        false
     }
 
     /// Politely refuse an `XdndSelection` request from a client that is not our

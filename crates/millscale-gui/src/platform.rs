@@ -338,14 +338,14 @@ impl Window {
             x.xdnd_finished(source, success, action);
         }
     }
-    pub fn respond_xdnd_selection(
-        &self,
-        ev: &SelectionRequestEvent,
-        uris: &[String],
-        action: Atom,
-    ) -> bool {
+    pub fn respond_xdnd_selection(&self, ev: &SelectionRequestEvent, uris: &[String]) {
+        if let Backend::X11(x) = &self.backend {
+            x.respond_xdnd_selection(ev, uris);
+        }
+    }
+    pub fn xdnd_requestor_is_allowed(&self, requestor: u32, target: u32) -> bool {
         match &self.backend {
-            Backend::X11(x) => x.respond_xdnd_selection(ev, uris, action),
+            Backend::X11(x) => x.is_drop_requestor(requestor, target),
             Backend::Wayland(_) => false,
         }
     }
@@ -375,6 +375,8 @@ fn zero_wm_atoms() -> WmAtoms {
         max_vert: 0,
         max_horz: 0,
         fullscreen: 0,
+        net_wm_pid: 0,
+        wm_client_machine: 0,
     }
 }
 fn zero_clipboard_atoms() -> ClipboardAtoms {
