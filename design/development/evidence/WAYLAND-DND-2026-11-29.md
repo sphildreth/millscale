@@ -166,3 +166,18 @@ This covers destination termination **before** the data transfer. A target that
 stops reading after accepting the offer is handled on the source side by the
 asynchronous `ms-wl-send` worker (F-S9); that stalled-reader matrix still needs a
 target that deliberately pauses its read.
+
+## Stalled reader / interrupted transfer
+
+An independent target accepted the URI list, called `receive`, then held the
+pipe without reading for 30 seconds. A 20k-file selection (~20,002 entries)
+was dragged onto it. The source's `ms-wl-send` worker blocked on the full pipe,
+while the source UI remained interactive; screenshot
+`stalled-reader-source-ui.png` and target log `stalled-reader-target.log`
+(`HOLDING PIPE WITHOUT READING`).
+
+The target was then killed. The source process stayed alive, the 20,002-entry
+fixture was unchanged, and no files were removed (the target requested Move but
+never completed `dnd_finished`). This verifies the interruption path at the UI
+level. A destination-side read timeout remains a code-review improvement (F-S9);
+the worker thread can persist until the destination closes the pipe.

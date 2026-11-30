@@ -18,7 +18,7 @@ code and has been rebuilt in this qualification round.
 
 | Area | Status | Evidence | Remaining engineering |
 |---|---|---|---|
-| Wayland DnD source/target, single/multi/dir/Unicode/space, filesystem, copy, source-side Move | VERIFIED under headless Sway | `evidence/WAYLAND-DND-2026-11-29.md`, screenshots/logs/inode records, move-target.log | target-side Move is deliberately not enabled (confirmation model cannot complete before source deletion; see F-S8); transfer interruption; destination client termination; neutral-surface pre-release cancellation |
+| Wayland DnD source/target, single/multi/dir/Unicode/space, filesystem, copy, source-side Move | VERIFIED under headless Sway | `evidence/WAYLAND-DND-2026-11-29.md`, screenshots/logs/inode records, move-target.log | target-side Move is deliberately not enabled (confirmation model cannot complete before source deletion; see F-S8); destination termination and stalled-reader interruption verified |
 | Wayland DnD rejection/repeated drag lifecycle | VERIFIED + fixed | `rejected-drag-trace.log`, `repeated-cancel-trace.log`; commit `0e8dd6f` | self-surface loop classification |
 | Wayland fractional/integer scaling 100–250% | VERIFIED via `wp_viewporter`/integer scale; compositor `wp_fractional_scale_v1` unavailable in test compositor | `evidence/wayland-app.txt`, scale screenshots, `WAYLAND.md` | rerun on a compositor advertising `wp_fractional_scale_v1`; dynamic transition/leak assertions |
 | Text/Markdown/Mermaid/JSON/JSONL/source viewer | PARTIAL, visually verified | `evidence/VIEWERS-2026-11-29.md` (mouse-drag line selection) | character/column selection, full CommonMark/GFM, collapsible JSON; viewer cross-scale matrix |

@@ -167,6 +167,9 @@ hardlinks, devices and FIFOs are skipped and counted, never reproduced.
 - **Fix:** the write runs on a short-lived worker named `ms-wl-send`; `EPIPE` and
   partial writes terminate only that worker. The source data remains bounded by
   the selected-path URI string already held by the app.
+- **Verified:** a target held the pipe without reading while a 20k-file source
+  transfer was active; the source UI remained interactive, and killing the
+  target left the source and fixture intact (`WAYLAND-DND-2026-11-29.md`).
 - **Residual:** the destination-side `read_to_end` still has no timeout; a
   malicious source can keep a worker thread alive until the transfer is
   cancelled. Reviewers should consider a timeout/cancellation path.
