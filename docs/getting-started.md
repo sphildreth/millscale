@@ -120,7 +120,6 @@ remembered per tab.
 - Internal drags between panes continue to copy or move (Shift) as before.
 - Dragging multiple files sends one URI per file; spaces, percent signs and
   non-ASCII names are encoded reversibly.
-- There is no playback, audio decode, timeline scrubber or transcoding.
 
 ## Tabs and panes
 
