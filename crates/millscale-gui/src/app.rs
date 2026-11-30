@@ -3204,9 +3204,10 @@ impl App {
         }
         let item = tab.sel.min(tab.len() - 1);
         if !tab.is_dir(item) {
-            // Files are never launched implicitly: Enter/double-click opens the
-            // native preview. "Open externally" stays an explicit command.
-            self.open_quick(false);
+            match self.cfg.activation {
+                crate::config::Activation::System => self.open_external(),
+                crate::config::Activation::Preview => self.open_quick(false),
+            }
             return;
         }
         let path = tab.path(item);

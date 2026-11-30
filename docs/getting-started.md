@@ -20,7 +20,7 @@ now but transfer commands remain disabled until M3.
 ## Navigate
 
 - Arrow keys move the cursor; `Home`/`End` and `PgUp`/`PgDn` jump.
-- `Enter` enters a directory. On a file it opens the native Quick Look preview;
+- `Enter` enters a directory. On a file it opens the desktop-associated application by default (`activation = system`); set `activation = preview` to make Enter open the native Quick Look instead. `F3` always opens the native viewer.
   files are never launched implicitly.
 - `Backspace` or `Alt+Up` goes to the parent; `Alt+Left`/`Alt+Right` walk history.
 - X11 side buttons 8/9 navigate back/forward by default. Mouse buttons are

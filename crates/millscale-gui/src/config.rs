@@ -14,6 +14,31 @@ use crate::commands::{self, Cmd};
 use crate::keymap::{self, Builtin, Chord, Keymap, Profile};
 use crate::theme::{Density, THUMB_MAX, THUMB_MIN, TextScale, ThumbSize};
 
+/// What activating a file with Enter/double-click does.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Activation {
+    /// Open through the desktop's MIME association (xdg-open).
+    System,
+    /// Open Millscale's native Quick Look.
+    Preview,
+}
+
+impl Activation {
+    pub fn key(self) -> &'static str {
+        match self {
+            Activation::System => "system",
+            Activation::Preview => "preview",
+        }
+    }
+    pub fn from_key(v: &str) -> Option<Self> {
+        match v {
+            "system" | "default" | "xdg-open" => Some(Activation::System),
+            "preview" | "quick-look" | "internal" => Some(Activation::Preview),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum StartLocation {
     Home,
@@ -215,6 +240,8 @@ pub fn bookmark_move(list: &mut Vec<Bookmark>, from: usize, to: usize) -> bool {
 pub struct Config {
     pub start_location: StartLocation,
     pub restore_session: bool,
+    /// File activation policy: system MIME association (default) or preview.
+    pub activation: Activation,
     pub show_hidden: bool,
     pub sidebar: SidebarMode,
     pub fkey_strip: bool,
@@ -264,6 +291,7 @@ impl Default for Config {
         Self {
             start_location: StartLocation::LastSession,
             restore_session: true,
+            activation: Activation::System,
             show_hidden: false,
             sidebar: SidebarMode::Expanded,
             fkey_strip: true,
@@ -484,6 +512,10 @@ impl Config {
                         _ => bad(&mut warnings),
                     }
                 }
+                "activation" => match Activation::from_key(v) {
+                    Some(a) => cfg.activation = a,
+                    None => bad(&mut warnings),
+                },
                 "folders_first" => cfg.folders_first = v != "false" && v != "0",
                 "trash_visible" => cfg.trash_visible = v != "false" && v != "0",
                 "network_visible" => cfg.network_visible = v != "false" && v != "0",
@@ -630,6 +662,7 @@ impl Config {
         s.push_str("version = 3\n");
         s.push_str(&format!("start_location = {}\n", self.start_location.key()));
         s.push_str(&format!("restore_session = {}\n", self.restore_session));
+        s.push_str(&format!("activation = {}\n", self.activation.key()));
         s.push_str(&format!("show_hidden = {}\n", self.show_hidden));
         s.push_str(&format!("sidebar = {}\n", self.sidebar.key()));
         s.push_str(&format!("fkey_strip = {}\n", self.fkey_strip));
@@ -1403,6 +1436,30 @@ mod tests {
         .unwrap();
         let (got, _) = Config::load_from(&path);
         assert_eq!((got.mouse_back_button, got.mouse_forward_button), (9, 8));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn activation_round_trips_and_defaults_to_system() {
+        assert_eq!(Config::default().activation, Activation::System);
+        let dir = std::env::temp_dir().join(format!("ms-cfg-act-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config");
+        let cfg = Config {
+            activation: Activation::Preview,
+            ..Config::default()
+        };
+        cfg.save_to(&path).unwrap();
+        let (got, warns) = Config::load_from(&path);
+        assert!(warns.is_empty(), "{warns:?}");
+        assert_eq!(got.activation, Activation::Preview);
+        std::fs::write(&path, "version = 3\nactivation = system\n").unwrap();
+        assert_eq!(Config::load_from(&path).0.activation, Activation::System);
+        std::fs::write(&path, "version = 3\nactivation = nonsense\n").unwrap();
+        let (got, warns) = Config::load_from(&path);
+        assert_eq!(got.activation, Activation::System);
+        assert!(warns.iter().any(|w| w.contains("activation")));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

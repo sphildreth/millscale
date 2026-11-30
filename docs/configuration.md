@@ -27,6 +27,7 @@ The file is a small `key = value` format. Escape sequences in bookmark paths use
 
 ```ini
 version = 3
+activation = system
 start_location = last-session
 restore_session = true
 show_hidden = false
@@ -164,6 +165,17 @@ off-screen: a removed monitor, negative-coordinate layout or changed arrangement
 clamped to an available display. On Wayland the compositor may choose position; size
 and state are still restored. `window_placement = manager` delegates placement
 entirely.
+
+### File activation (`activation =`)
+
+`activation` controls what `Enter`/double-click does to a file:
+
+- `system` (default) — open it with the desktop's MIME association via
+  `xdg-open`; directories still navigate.
+- `preview` — open Millscale's native Quick Look.
+
+`F3` always opens the native viewer and `Space` always opens Quick Look,
+independent of this setting. Invalid values warn and keep the default.
 
 ## Settings that apply immediately
 
