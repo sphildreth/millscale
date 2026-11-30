@@ -115,3 +115,15 @@ FFmpeg or native archive library is invoked at runtime.
 `cargo deny check` passes after the addition. The archive implementation enforces
 traversal, link, entry-count, per-entry and total-size bounds; see
 `design/development/SESSION-07.md`.
+
+## Viewer dependencies (2026-11-29)
+
+- `serde_json` (MIT OR Apache-2.0): bounded JSON parsing for the tree/formatted
+  viewer and JSONL validation. No preserve-order/arbitrary-precision features;
+  parser recursion follows serde_json's default limit.
+- `mermaid-text` (MIT): pure-Rust Mermaid-to-Unicode layout for Markdown fences
+  and standalone `.mmd` files. It has no filesystem/network access. Its
+  transitive `chrono` dependency is unmaintained (RUSTSEC-2026-0543) and is used
+  only for Gantt date arithmetic; this is a documented exception in `deny.toml`,
+  not a vulnerability waiver. Viewer input is bounded to 512 KiB. Revisit if a
+  maintained text renderer becomes available.

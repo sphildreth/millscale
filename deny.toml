@@ -31,4 +31,12 @@ wildcards = "deny"
 # safe upgrade and no maintained pure-Rust drop-in with the current API.
 # Mitigation: only locally supplied font files are parsed; the parser is not
 # fed network/user media. Reviewed in Session 05 / THIRD_PARTY.md.
-ignore = ["RUSTSEC-2026-0192"]
+ignore = [
+    "RUSTSEC-2026-0192",
+    # RUSTSEC-2026-0543: chrono is unmaintained (via mermaid-text, only for
+    # Gantt date arithmetic). No advisory for a vulnerability; no maintained
+    # pure-Rust Mermaid-to-text renderer without it. Viewer input is bounded to
+    # 512 KiB, dated Gantt output is local-only, and the dependency is pinned by
+    # Cargo.lock. Reviewed in SELF-REVIEW-2026-11-29.md (F-S7).
+    "RUSTSEC-2026-0543",
+]
