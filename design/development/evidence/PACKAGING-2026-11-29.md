@@ -205,3 +205,24 @@ b3a9654a53d9205edf712fea7a1e06b120f5bbf26b9d0274ceae0723ea92a95f  millscale-debu
 Install/uninstall in the disposable root passed again (`--help` 48 lines,
 `rpm -e` clean, desktop validation silent). These are the release-candidate
 artifacts; later commits are documentation/evidence only.
+
+## Final release artifacts (`8b2f5a9`, includes Wayland viewporter scaling)
+
+`SOURCE_DATE_EPOCH=1796001655`. Reproducible pair: all MATCH.
+
+```text
+ea969e1c4c01b52cb5787bb637256b5c586fa093a7ff8549042225a560845694  millscale-0.0.1-1.fc45.x86_64.rpm
+5461b13de3826c164a1d2fd30bbfcc619eab87bb5a517c421bb33a8618c35b24  millscale-debuginfo-...rpm
+8bfc0a64a1f0d15292cacba7fa8f3a9556d744e84df54019e55c375536e9b9e4  millscale-debugsource-...rpm
+```
+
+Clean-room (same source commit):
+
+```text
+d60962173eec14dd109ba4321f6daafad68e5b87d35f8747752acdd017f04e6b  millscale-0.0.1-1.fc45.x86_64.rpm
+320766c94371dae106d9f7584dd148b782403be0c31f830c3073b29faee4a787  millscale-debuginfo-...rpm
+9e6f992c6ee191a8a4ee7330373a94e63a7d5f26e8d343080368c1923d8d7071  millscale-debugsource-...rpm
+```
+
+Install/uninstall passed again (`--help` 48 lines/0 stderr, `rpm -e` clean).
+These supersede the earlier `e27c9f9` pair; later commits are documentation.
