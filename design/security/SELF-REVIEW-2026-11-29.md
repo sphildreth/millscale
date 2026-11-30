@@ -142,3 +142,18 @@ hardlinks, devices and FIFOs are skipped and counted, never reproduced.
   bounded campaign, not proof.
 - Independent review of the unsafe/syscall layer, Trash engine, DnD lifecycle and
   viewer parsers remains external. This document is self-review only.
+
+### F-S8 — Move DnD lets the destination request source deletion
+
+- **Severity:** by design, but a real trust boundary. A Wayland destination that
+  selects `DndAction::Move` can read the URI list without copying the files, and
+  Millscale deletes the source paths after `dnd_finished`. This is standard
+  drag-and-drop move semantics (the destination is trusted to complete the
+  move), but a malicious or buggy destination could cause data loss.
+- **Verification:** an independent SCTK peer selected Move and logged the URI
+  data; the source file was then removed (`WAYLAND-DND-2026-11-29.md`).
+- **Required reviewer action:** decide whether the initial release should offer
+  Move only with an explicit modifier, require a destination confirmation, or
+  retain standards-compliant Move trust. Document the chosen policy in
+  `docs/file-operations.md`; do not silently claim source-side verification is
+  a safety guarantee.
