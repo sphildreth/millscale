@@ -147,10 +147,12 @@ are no published packages or releases yet; build from source.
   supports integer and fractional `--ui-scale` rendering through `wp_viewporter`,
   clipboard and compositor-mediated file drag-and-drop. XWayland is not used
   when a Wayland session is detected. Windows and macOS are not supported.
-- Remaining qualification gaps: Wayland move-action drag negotiation, full
-  mouse-drag/column text selection, full CommonMark/GFM and collapsible JSON
-  trees, formal theme contrast auditing, and external ARM64/COPR/AUR
-  verification.
+- Release-candidate limitations: target-side Wayland Move is intentionally
+  disabled (copy-only target), viewer selection is line-granular, Markdown covers
+  the core subset rather than every GFM construct, JSON trees are fully expanded,
+  and forced-colours/high-contrast integration is untested. ARM64 binaries and
+  COPR/AUR/crates.io publication remain external. Independent security signoff
+  and maintainer publication authorization are pending.
 - HiDPI: X11 honours `Xft.dpi` or `--ui-scale`; Wayland honours the compositor
   integer scale, `--ui-scale`, `wp_viewporter` destinations and
   `wp_fractional_scale_v1` when advertised. Fonts, thumbnails, hitboxes and

@@ -31,7 +31,7 @@ build.
 | MS-204 | Viewer formats and clipboard | VERIFIED for approved scope | Markdown + offline Mermaid, JSON tree/formatted/raw, JSONL, source highlighting, line selection and exact whole-doc Ctrl+C; line-granular selection; core Markdown subset; JSON tree expanded (documented limitations) | viewer commits |
 | MS-205 | Six semantic themes and live switching | VERIFIED; WCAG-AA semantic pairs | Graphite/Light/MC Classic/Breeze Dark/Commander Classic/Nordic; runtime palette mapping incl. antialiased text; Settings live switch persisted `theme = light`; screenshots `evidence/themes/` | theme commit |
 | V-7 | Performance regression on >=8k fixtures | VERIFIED | 20k/100k/1M, scroll, thumbnails, startup, RSS, Wayland parity; `PERF-2026-11-29.md` + telemetry | perf commit |
-| R12 | Adversarial security review + remediation + reviewer evidence | SELF-REVIEW COMPLETE; INDEPENDENT REVIEW BLOCKED (external) | `security/SELF-REVIEW-2026-11-29.md` (F-S1..F-S4 fixed); `security/REVIEW-PACKAGE.md`; independent reviewer not available in-session | `e655622`, `004e5e7`, `3a03e84` |
+| R12 | Adversarial security review + remediation + reviewer evidence | SELF-REVIEW COMPLETE (F-S1..F-S9); INDEPENDENT SIGN-OFF EXTERNAL | `security/SELF-REVIEW-2026-11-29.md`, `security/REVIEW-PACKAGE.md`; independent reviewer not available in-session | `e655622`, `004e5e7`, `3a03e84` |
 | V-1 | UI event paths: overlays, watcher, Trash, scroll clipping | VERIFIED | `ui-overlays.jsonl`, `ui-watcher.jsonl`, `ui-trash.jsonl`; `scroll-clip-fix.png`; clip unit test | `004e5e7`, `d68637a` |
 | V-2 | Fuzz corpus validation | VERIFIED (bounded) | 4 targets, 60 s each; no new artifacts; ASF target rebuilt and rerun after WMV1 (1,172 execs, 36 new units, no artifact); `VERIFICATION-2026-11-29.md` | `f38579a`, `581514e` |
 | V-3 | Benchmarks | VERIFIED | microbench log + scroll telemetry in `evidence/` | `f38579a` |
@@ -45,14 +45,14 @@ build.
 
 1. **Independent security reviewer** — external human/agent required; self-review
    must not be presented as signoff.
-2. **Wayland DnD move/cancel completeness** — copy gestures, rejection,
-   repeated drags, multi/Unicode/directories and filesystem results are verified
-   under Sway. Move action negotiation, transfer interruption, destination client
-   termination and a neutral-surface pre-release cancellation remain.
+2. **Wayland target-side Move** — intentionally out of scope until a
+   stage-then-commit protocol can place files before source deletion; copy-target
+   behavior is verified. Source copy/move, rejection, destination termination and
+   stalled-reader interruption are verified.
 3. **Release publication** — explicitly awaits maintainer authorization; local
    artifacts can still be built and validated.
 4. **External distribution channels** — ARM64 local execution needs an aarch64
    syscall port (the sys crate uses x86_64 inline syscalls); COPR/AUR need
    credentials; crates.io publication is a maintainer decision.
-5. **Theme accessibility audit** — six themes are visually verified; formal
-   contrast/forced-colours auditing remains.
+5. **Forced-colours/high-contrast integration** — six themes pass automated
+   semantic-pair WCAG-AA checks; desktop forced-colours behavior is untested.
