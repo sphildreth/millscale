@@ -24,7 +24,7 @@ code and has been rebuilt in this qualification round.
 | Text/Markdown/Mermaid/JSON/JSONL/source viewer | PARTIAL, visually verified | `evidence/VIEWERS-2026-11-29.md` (mouse-drag line selection) | character/column selection, full CommonMark/GFM, collapsible JSON; viewer cross-scale matrix |
 | Six themes + live switch/persistence | VERIFIED; WCAG-AA semantic pairs tested | `evidence/THEMES-2026-11-29.md`, `evidence/themes/` | forced-colours/desktop high-contrast integration |
 | Activation/Open With/F3/Space/bookmarks/sorting/thumbnails/shortcuts/existing features | VERIFIED | acceptance matrix; prior evidence; tests | none identified |
-| Performance 8k+/100k/1M, scroll, thumbnails, startup, memory, Wayland, endurance | VERIFIED | `PERF-2026-11-29.md`, final 100k 72.6 ms; final 900 s endurance in progress | no threshold weakened |
+| Performance 8k+/100k/1M, scroll, thumbnails, startup, memory, Wayland, endurance | VERIFIED | `PERF-2026-11-29.md`, final 100k 72.6 ms; final 900 s endurance p99 5.45 ms | no threshold weakened |
 | Code gates | VERIFIED at current code | `scripts/check.sh`, clippy, tests, `cargo deny` | repeat after final edits |
 | Fuzz regression | VERIFIED (bounded) | archive 65,746 runs in 31 s, no artifacts | extended campaign is reviewer work |
 | RPM reproducible/clean-room | VERIFIED | repro main `482d6331…`; clean-room main `5285ec42…`, install/remove logs | signing/publication only |
