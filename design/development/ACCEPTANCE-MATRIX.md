@@ -26,6 +26,11 @@ build.
 | MS-301a | Reproducible RPM (two builds byte-identical) | VERIFIED at code-freeze `8b2f5a9` | three MATCH (`ea969e1…`, `5461b13…`, `8bfc0a6…`); `dist/repro/` | `8b2f5a9` |
 | MS-301b | Clean-room rootless build, install, desktop validation, uninstall | VERIFIED at code-freeze `8b2f5a9` | clean-room hashes `d609621…`, `320766c…`, `9e6f992…`; install/`--help`/`rpm -e` logs in `dist/cleanroom/` | `8b2f5a9` |
 | MS-301c | Local release artifacts produced and hashed | VERIFIED | final unsigned RPMs in `dist/repro/` and `dist/cleanroom/` with SHA256SUMS; signing/publication is a maintainer decision | `8b2f5a9` |
+| MS-301d | Reproducible DEB and disposable-root install/remove | VERIFIED locally | `scripts/build-deb.sh` produced byte-identical DEBs twice (`6c2fb829…` at the earlier build); `scripts/check-deb.sh` installed, ran and removed the package in an empty dpkg root; evidence `evidence/DISTRIBUTION-2026-11-29.md` | `4dacfa3` |
+| MS-301e | Phase 1 release workflows | PREPARED; external channels blocked | GitHub artifact workflow (no upload), binstall metadata, AUR PKGBUILD, COPR instructions, ARM64 workflow. ARM64 local build blocked by x86_64-only inline syscalls; COPR/AUR need maintainer credentials. | `4dacfa3` |
+| MS-204 | Viewer formats and clipboard | PARTIAL | Markdown + offline Mermaid, JSON tree/formatted/raw, JSONL, source highlighting, line selection and exact whole-doc Ctrl+C; mouse-drag/column selection and full CommonMark/GFM remain | viewer commits |
+| MS-205 | Six semantic themes and live switching | VERIFIED visual | Graphite/Light/MC Classic/Breeze Dark/Commander Classic/Nordic; runtime palette mapping incl. antialiased text; Settings live switch persisted `theme = light`; screenshots `evidence/themes/` | theme commit |
+| V-7 | Performance regression on >=8k fixtures | VERIFIED | 20k/100k/1M, scroll, thumbnails, startup, RSS, Wayland parity; `PERF-2026-11-29.md` + telemetry | perf commit |
 | R12 | Adversarial security review + remediation + reviewer evidence | SELF-REVIEW COMPLETE; INDEPENDENT REVIEW BLOCKED (external) | `security/SELF-REVIEW-2026-11-29.md` (F-S1..F-S4 fixed); `security/REVIEW-PACKAGE.md`; independent reviewer not available in-session | `e655622`, `004e5e7`, `3a03e84` |
 | V-1 | UI event paths: overlays, watcher, Trash, scroll clipping | VERIFIED | `ui-overlays.jsonl`, `ui-watcher.jsonl`, `ui-trash.jsonl`; `scroll-clip-fix.png`; clip unit test | `004e5e7`, `d68637a` |
 | V-2 | Fuzz corpus validation | VERIFIED (bounded) | 4 targets, 60 s each; no new artifacts; ASF target rebuilt and rerun after WMV1 (1,172 execs, 36 new units, no artifact); `VERIFICATION-2026-11-29.md` | `f38579a`, `581514e` |
@@ -40,8 +45,14 @@ build.
 
 1. **Independent security reviewer** — external human/agent required; self-review
    must not be presented as signoff.
-2. **Wayland synthetic drag** — nested Weston's X11 backend does not forward
-   XTest button/drag gestures; a virtual-pointer-capable compositor harness is
-   needed for end-to-end DnD evidence.
+2. **Wayland DnD move/cancel completeness** — copy gestures, rejection,
+   repeated drags, multi/Unicode/directories and filesystem results are verified
+   under Sway. Move action negotiation, transfer interruption, destination client
+   termination and a neutral-surface pre-release cancellation remain.
 3. **Release publication** — explicitly awaits maintainer authorization; local
    artifacts can still be built and validated.
+4. **External distribution channels** — ARM64 local execution needs an aarch64
+   syscall port (the sys crate uses x86_64 inline syscalls); COPR/AUR need
+   credentials; crates.io publication is a maintainer decision.
+5. **Theme accessibility audit** — six themes are visually verified; formal
+   contrast/forced-colours auditing remains.
