@@ -63,3 +63,17 @@ Known defects / not yet verified
   position), but a scripted two-client drag gesture and a positioned target
   window are still needed. Status: IMPLEMENTED BUT UNVERIFIED.
 - Session size restore is wired (logical size) but not exercised.
+
+6. Wayland session restoration (verified)
+   - First run: native Wayland app with `--left dirB --right dirB` (dirB has two
+     files), no `--no-session`, exited normally; it wrote
+     `$XDG_CONFIG_HOME/millscale/session` (version 3, dual-h layout).
+   - Second run: no `--left/--right`, same isolated config, script:
+       wait 1200
+       assert-entries 2
+       quit
+     JSONL: wayland-session-restore.jsonl -> `{"step":"AssertEntries(2)",
+     "ok":true,"detail":"entries=2"}`. This verifies tab/pane session restore
+     through the native backend. Window geometry persistence under Wayland is
+     still not claimed (the X11 window record is used; Wayland placement is
+     compositor-owned).
