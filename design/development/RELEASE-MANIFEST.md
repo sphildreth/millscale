@@ -7,9 +7,9 @@ signature, registry submission or remote push was performed.
 
 | Item | Value |
 |---|---|
-| Source revision used for RPM builds | `6afed5dc2ba149519a236800fc448702f9700876` |
-| Clean-room source revision | `bb3ee13b95c438981aec3f78fee0a057d18a999a` |
-| Code revision for the release binary | `0e8dd6f` plus documentation-only commits; no code difference |
+| Source revision used for RPM builds | `0578f9a96413ca2d723263922dbf56538fdc5936` |
+| Clean-room source revision | pending final clean-room run |
+| Code revision for the release binary | `0578f9a` (subsequent commits are documentation only) |
 | Toolchain | rustc 1.100.1 (20ddd0171 2026-11-25) |
 | Version | 0.0.1 |
 | License | MIT first-party; notices in `THIRD_PARTY.md` |
@@ -18,11 +18,11 @@ signature, registry submission or remote push was performed.
 
 | Artifact | SHA-256 | Notes |
 |---|---|---|
-| `target/release/millscale` (unsigned ELF) | `16fc5437f9b590a331e9cbb9a5f39a638602e85a36ac3020a9e9744d65338700` | 18,556,336 bytes |
-| `dist/deb/millscale_0.0.1_amd64.deb` | `4079efd2cdc10648635d7544e1d64bc397b71d42bb7a76141581fe83d3ae66e3` | byte-identical across two builds |
-| `dist/repro/millscale-0.0.1-1.fc45.x86_64.rpm` | `636fea2f1e6cf81b20a1749217d1ffeb887205f65b44194ddd51d2e02b7b6634` | reproducible pair MATCH |
-| `dist/repro/millscale-debuginfo-…rpm` | `5634d9e03e86e0c5bd173a808dd40b6f34197d57574bdd5d883bc5ccc5870597` | reproducible pair MATCH |
-| `dist/repro/millscale-debugsource-…rpm` | `26d8042b874b9f8a225b5d5c3a42cb9198a523af494b3e262920137d7e7d1b90` | reproducible pair MATCH |
+| `target/release/millscale` (unsigned ELF) | `f6f1413ad1356547e9daed794239bbce91bb75c1d98bc9b0f74d58f8510a6d1b` | release build at `0578f9a` |
+| `dist/deb/millscale_0.0.1_amd64.deb` | `a10be44e1cb42a99d5b8dad0b0850f4f0d7af46134eea51ad94efd783a98804c` | byte-identical across two builds |
+| `dist/repro/millscale-0.0.1-1.fc45.x86_64.rpm` | `b4d78fe4c2964fc554cc1ace1b7a8bedc9ea35aadc18035e017e79d0f2aecd2d` | reproducible pair MATCH |
+| `dist/repro/millscale-debuginfo-…rpm` | `be4822326b8ca33d63ccbf16cf9b2a3e8d3a0ee5e3268fcbc5782e26cd5571e4` | reproducible pair MATCH |
+| `dist/repro/millscale-debugsource-…rpm` | `92a1dd6f5df787d6dabcb86ea0557465100f95f25b3997b9a972c54b2e39471e` | reproducible pair MATCH |
 | `dist/cleanroom/millscale-0.0.1-1.fc45.x86_64.rpm` | `f485a181e1517a4bac6370577a6b7355709a6fc97cb62f054ba281b1aefdacb2` | clean-room build; different buildhost |
 | `dist/cleanroom/millscale-debuginfo-…rpm` | `25e936d0e1eafcca7cb1351f25ec728c421e5f89a6696684f6ce613be26b2087` | clean-room |
 | `dist/cleanroom/millscale-debugsource-…rpm` | `3ca0ed0d2b2a736e6c98e3be0c5a164f259eb4a463e8990fd6074c1e80e8c3f4` | clean-room |
