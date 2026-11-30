@@ -27,8 +27,13 @@ target/x86_64-unknown-linux-gnu/release/<target> \
 | content | 167 | 2 | 0 | 494 MB | 0 |
 | cache | 412,268 | 6,758 | 0 | 150 MB | 0 |
 
+After WMV1 support landed, the ASF target was rebuilt and run again for 60 s:
+**1,172 executions, 36 new units, 472 MB peak RSS, no crash/artifact**. This
+exercises the new WMV1 header and MS-MPEG4-v3 block path through ASF keyframe
+decoding and the thumbnail entry point.
+
 `fuzz/artifacts` still contains only the retained Session 01 ASF OOM regression;
-no artifact was produced by this campaign. The content target is slow because it
+no artifact was produced by either campaign. The content target is slow because it
 loads a 165-file/11 MB corpus with real decodes; the campaign is correspondingly
 shallow and does not replace a longer campaign.
 
