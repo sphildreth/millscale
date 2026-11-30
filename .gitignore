@@ -20,3 +20,4 @@
 .env.*
 !.env.example
 /dist/
+tools/wlr-virtual-pointer/target/

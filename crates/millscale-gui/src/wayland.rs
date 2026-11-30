@@ -185,6 +185,7 @@ impl Wayland {
             serial: 0,
             seats: Vec::new(),
             drop_rx: None,
+            drop_offer: None,
         };
         state.refresh_monitors();
         Ok(Self {
@@ -222,6 +223,9 @@ impl Wayland {
             && let Ok((x, y, data)) = rx.try_recv()
         {
             self.state.drop_rx = None;
+            if let Some(offer) = self.state.drop_offer.take() {
+                offer.finish();
+            }
             return Some(Event::DropUris {
                 x,
                 y,
@@ -529,6 +533,8 @@ struct State {
     serial: u32,
     seats: Vec<wl_seat::WlSeat>,
     drop_rx: Option<Receiver<(i32, i32, Vec<u8>)>>,
+    /// Offer whose data a worker is reading; finished when the read ends.
+    drop_offer: Option<smithay_client_toolkit::data_device_manager::data_offer::DragOffer>,
 }
 
 impl State {
