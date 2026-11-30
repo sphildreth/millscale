@@ -43,15 +43,15 @@ The media path is pure Rust: decoders run in isolated worker processes, thumbnai
 are cached under an application-owned XDG directory, and no FFmpeg or desktop
 thumbnailer is used at runtime.
 
-M0–M2 are closed for the supported format matrix. M3 core file operations,
-Trash, archive compression/extraction and mounted-network browsing are now
-implemented; remaining M3/M4 work is Wayland, packaging, external drag-and-drop
-and desktop change notifications. Browsing, previews, thumbnails, selection, panes,
-tabs, bookmarks, independent sorting, continuous thumbnail sizing, URI and path
-clipboard commands, window placement, terminal launch and the
-keyboard/customization system are enabled. M3 write operations were explicitly
-approved and are implemented with confirmations, conflict decisions, background
-progress and cancellation.
+The supported media matrix, core file operations, Trash, archive
+compression/extraction, mounted-network browsing, native X11/Wayland backends,
+external file drag-and-drop, live change notifications, text/Markdown/JSON
+viewers and six semantic themes are implemented. Browsing, previews, thumbnails,
+selection, panes, tabs, bookmarks, independent sorting, continuous thumbnail
+sizing, URI and path clipboard commands, window placement, terminal launch and the
+keyboard/customization system are enabled. File operations are confirmed,
+conflict-aware, background and cancellable. Release qualification evidence and
+remaining gaps are tracked in `design/development/ACCEPTANCE-MATRIX.md`.
 
 ## Features
 
@@ -106,16 +106,21 @@ progress and cancellation.
 
 ## Quick start
 
-Requirements: Linux x86_64, an X11 session (XWayland may work but is not verified),
-a current stable Rust toolchain, and a system TTF sans font (DejaVu, Liberation,
-Noto or FreeSans; Inter and Open Sans are also accepted). No FFmpeg is needed at
-runtime.
+Requirements: Linux x86_64, a native X11 or Wayland session, a current stable
+Rust toolchain, and a system TTF sans font (DejaVu, Liberation, Noto or FreeSans;
+Inter and Open Sans are also accepted). No FFmpeg or desktop thumbnailer is
+needed at runtime.
 
 ```bash
 git clone https://github.com/sphildreth/millscale.git
 cd millscale
 cargo run --release
 ```
+
+Local RPM and DEB packages can be produced with `scripts/repro-rpm.sh` and
+`scripts/build-deb.sh`; installation is documented in
+[docs/installation.md](docs/installation.md). There are no public releases or
+published packages yet.
 
 The first launch opens the current directory on the left and `$HOME` on the right.
 Later launches restore the previous session when Start location is **Last session**
@@ -138,20 +143,29 @@ are no published packages or releases yet; build from source.
   freedesktop-based for the home filesystem and per-mount `.Trash-uid` roots;
   network filesystems that cannot provide a usable Trash require explicit
   permanent-deletion approval.
-- Remaining daily-driver gaps: native Wayland, external drag-and-drop from other
-  applications, live change notifications and tested distribution packaging.
-- X11 only in this build; native Wayland is a later milestone. The UI itself does
-  not yet auto-scale for HiDPI; thumbnail decode requests honour `Xft.dpi` or an
-  explicit display-scale setting. Windows and macOS are not supported.
+- Native X11 and native Wayland (xdg-shell/wl_shm) are implemented; Wayland
+  supports integer and fractional `--ui-scale` rendering through `wp_viewporter`,
+  clipboard and compositor-mediated file drag-and-drop. XWayland is not used
+  when a Wayland session is detected. Windows and macOS are not supported.
+- Remaining qualification gaps: Wayland move-action drag negotiation, full
+  mouse-drag/column text selection, full CommonMark/GFM and collapsible JSON
+  trees, formal theme contrast auditing, and external ARM64/COPR/AUR
+  verification.
+- HiDPI: X11 honours `Xft.dpi` or `--ui-scale`; Wayland honours the compositor
+  integer scale, `--ui-scale`, `wp_viewporter` destinations and
+  `wp_fractional_scale_v1` when advertised. Fonts, thumbnails, hitboxes and
+  dialogs are scale-aware.
 - Supported media: JPEG, PNG, WebP, GIF, BMP and TIFF images; MP4/H.264,
-  MP4/HEVC, MKV/H.264, MKV/HEVC, AVI/H.264, AVI/MPEG-4, AVI/MJPEG and ASF/WMV2
-  video thumbnails. WMV1 is explicitly refused; WMV3/VC-1 are untested;
-  fragmented MP4, MOV, WebM and MPEG-TS are not supported. See
+  MP4/HEVC, MKV/H.264, MKV/HEVC, AVI/H.264, AVI/MPEG-4, AVI/MJPEG, ASF/WMV2,
+  ASF/WMV1, WMV3 and VC-1 keyframe thumbnails inside the tested matrix. WMV3/VC-1
+  B-frames, interlaced and additional profiles remain outside it; fragmented MP4,
+  MOV, WebM and MPEG-TS are not supported. See
   [supported formats](docs/supported-formats.md) for codec, colour and decoder
   containment details.
 - There is no video playback, audio decode, timeline scrubber or transcoding.
 - Archive browsing without extraction is not yet provided. Archives are created
-  and extracted natively; WMV1 remains unsupported and WMV3/VC-1 unverified.
+  and extracted natively through the fuzzed `millscale-archive` crate.
+- DnD is copy-only at the source; move negotiation is not yet implemented.
 
 ## Screenshots
 

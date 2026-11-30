@@ -143,3 +143,17 @@ Deleting those directories is safe while Millscale is not running. Never point
 `--cache-dir` at a directory containing unrelated files: Millscale refuses to claim
 a non-empty directory without its ownership marker, and `--clear-cache` only removes
 its own shard entries.
+
+## Local packages
+
+Millscale builds two unsigned local package formats from the same binary:
+
+```bash
+scripts/repro-rpm.sh                 # dist/repro/*.rpm + SHA256SUMS
+scripts/build-deb.sh                 # dist/deb/millscale_<version>_amd64.deb
+scripts/check-deb.sh                 # install/run/remove in a disposable root
+```
+
+The DEB installs `/usr/bin/millscale`, a desktop entry, the 512 px icon and the
+MIT copyright. It is byte-reproducible. No package is published or signed by the
+build scripts; publication is a maintainer action.
