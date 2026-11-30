@@ -36,9 +36,9 @@ what is not.
 - **IME and complex text input:** text fields accept Latin keysyms; candidate
   windows, dead-key composition and bidirectional text are not implemented.
 - **Theme/high-contrast:** six semantic themes are available (see
-  [themes.md](themes.md)); desktop high-contrast and reduced-motion preferences
-  are not read, and formal forced-colours/contrast auditing remains tracked
-  below.
+  [themes.md](themes.md)); automated WCAG-AA semantic-pair contrast checks pass
+  for all palettes. Desktop high-contrast and reduced-motion preferences are not
+  read and forced-colours integration remains untested.
 
 These limitations are tracked in `design/ACCESSIBILITY.md`; they are not silently
 treated as complete.

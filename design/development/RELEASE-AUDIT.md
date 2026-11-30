@@ -23,7 +23,7 @@ claims.
 | Breeze-inspired Dark | VERIFIED | `evidence/themes/theme-breeze-dark.png` |
 | Commander Classic | VERIFIED | `evidence/themes/theme-commander-classic.png` |
 | Nordic | VERIFIED | `evidence/themes/theme-nordic.png` |
-| Live theme switching + preference persistence | VERIFIED | Settings → Appearance → Theme applies immediately and writes `theme = light` (config readback); tests |
+| Live theme switching + preference persistence | VERIFIED | Settings → Appearance → Theme applies immediately and writes `theme = light` (config readback); runtime-palette contrast test passes all six themes |
 | Persistent bookmarks + create/remove/rename/reorder | VERIFIED | config version 3, tests, screenshots |
 | Explicit sort field/direction/folders-first | VERIFIED | field menu/commands/tests |
 | Adjustable thumbnail sizes with documented dimensions | VERIFIED | presets/slider/Ctrl+wheel, docs |

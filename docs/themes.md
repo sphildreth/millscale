@@ -32,6 +32,7 @@ thumbnails keep their own colours.
 ## Contrast and accessibility
 
 Selection, focus, warning, error and success states have dedicated palette
-entries. The themes are visually verified; a formal WCAG contrast audit of every
-combination and high-contrast/forced-colours integration is still tracked in
-`design/ACCESSIBILITY.md`. Desktop high-contrast settings are not read.
+entries. An automated WCAG-AA check covers body/dim/accent/category text on all
+semantic surfaces, faint/disabled text, focus indicators and selected text for
+all six themes. Desktop high-contrast/forced-colours integration is not
+implemented or tested; see `design/ACCESSIBILITY.md`.

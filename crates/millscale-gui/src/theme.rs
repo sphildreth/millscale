@@ -538,22 +538,22 @@ impl Palette {
             orange: rgb(0xc7, 0x6a, 0x12),
             orange_hover: rgb(0xa9, 0x56, 0x09),
             orange_soft: rgb(0xfb, 0xe6, 0xd1),
-            orange_text: rgb(0xa9, 0x56, 0x09),
+            orange_text: rgb(0x8f, 0x43, 0x04),
             focus: rgb(0xb3, 0x5d, 0x0a),
             sel_row: rgb(0xf6, 0xd8, 0xb8),
             sel_text: rgb(0x2b, 0x1a, 0x0c),
             sel_muted: rgb(0xef, 0xe1, 0xd1),
             sel_muted_text: rgb(0x3a, 0x2a, 0x1d),
             err: rgb(0xb3, 0x26, 0x1e),
-            warn: rgb(0x8a, 0x5a, 0x00),
-            ok: rgb(0x1e, 0x7a, 0x45),
-            c_dir: rgb(0xa9, 0x5c, 0x00),
+            warn: rgb(0x75, 0x4b, 0x00),
+            ok: rgb(0x17, 0x68, 0x3a),
+            c_dir: rgb(0x92, 0x4e, 0x00),
             c_image: rgb(0x1d, 0x5f, 0x9e),
             c_video: rgb(0x75, 0x3b, 0x9a),
-            c_audio: rgb(0x1e, 0x7a, 0x45),
-            c_archive: rgb(0x8a, 0x5a, 0x00),
+            c_audio: rgb(0x17, 0x68, 0x3a),
+            c_archive: rgb(0x75, 0x4b, 0x00),
             c_doc: rgb(0x53, 0x62, 0x73),
-            c_link: rgb(0x0f, 0x6f, 0x7a),
+            c_link: rgb(0x0c, 0x5f, 0x69),
         }
     }
     fn midnight() -> Self {
@@ -567,14 +567,14 @@ impl Palette {
             border_strong: rgb(0x8f, 0xb3, 0xd1),
             text: rgb(0xd7, 0xe4, 0xf2),
             brand_silver: rgb(0xbf, 0xd4, 0xe6),
-            text_dim: rgb(0xa9, 0xc2, 0xd9),
-            text_faint: rgb(0x7f, 0x9d, 0xb8),
+            text_dim: rgb(0xb5, 0xcd, 0xe2),
+            text_faint: rgb(0x8c, 0xaa, 0xc5),
             orange: rgb(0xf2, 0xc1, 0x4e),
             orange_hover: rgb(0xff, 0xdb, 0x70),
             orange_soft: rgb(0x12, 0x3f, 0x63),
             orange_text: rgb(0xff, 0xe0, 0x8a),
             focus: rgb(0x80, 0xe0, 0xff),
-            sel_row: rgb(0x1f, 0x5f, 0x8f),
+            sel_row: rgb(0x18, 0x4e, 0x77),
             sel_text: rgb(0xff, 0xff, 0xff),
             sel_muted: rgb(0x16, 0x4b, 0x72),
             sel_muted_text: rgb(0xd9, 0xe6, 0xf2),
@@ -583,7 +583,7 @@ impl Palette {
             ok: rgb(0x7e, 0xe7, 0x87),
             c_dir: rgb(0xff, 0xd1, 0x66),
             c_image: rgb(0x9e, 0xc8, 0xff),
-            c_video: rgb(0xd8, 0xa8, 0xff),
+            c_video: rgb(0xe4, 0xbc, 0xff),
             c_audio: rgb(0x7e, 0xe7, 0x87),
             c_archive: rgb(0xff, 0xd1, 0x66),
             c_doc: rgb(0xc9, 0xd7, 0xe8),
@@ -602,26 +602,26 @@ impl Palette {
             text: rgb(0xef, 0xf0, 0xf1),
             brand_silver: rgb(0xbd, 0xc3, 0xc7),
             text_dim: rgb(0xbd, 0xc3, 0xc7),
-            text_faint: rgb(0x7f, 0x8c, 0x8d),
+            text_faint: rgb(0x96, 0xa4, 0xa6),
             orange: rgb(0x3d, 0xae, 0xe9),
             orange_hover: rgb(0x4f, 0xc3, 0xf7),
             orange_soft: rgb(0x1f, 0x3a, 0x4a),
             orange_text: rgb(0x7f, 0xd6, 0xff),
             focus: rgb(0x3d, 0xae, 0xe9),
-            sel_row: rgb(0x2f, 0x5d, 0x7a),
+            sel_row: rgb(0x24, 0x4b, 0x62),
             sel_text: rgb(0xff, 0xff, 0xff),
             sel_muted: rgb(0x29, 0x45, 0x58),
             sel_muted_text: rgb(0xdd, 0xe8, 0xf0),
             err: rgb(0xda, 0x44, 0x53),
             warn: rgb(0xeb, 0xcb, 0x8b),
-            ok: rgb(0x27, 0xae, 0x60),
-            c_dir: rgb(0xf6, 0x7d, 0x00),
-            c_image: rgb(0x3d, 0xae, 0xe9),
-            c_video: rgb(0x9b, 0x59, 0xb6),
-            c_audio: rgb(0x27, 0xae, 0x60),
-            c_archive: rgb(0xf6, 0x7d, 0x00),
+            ok: rgb(0x60, 0xd8, 0x90),
+            c_dir: rgb(0xff, 0xaa, 0x4d),
+            c_image: rgb(0x68, 0xc8, 0xf5),
+            c_video: rgb(0xd2, 0xa4, 0xff),
+            c_audio: rgb(0x60, 0xd8, 0x90),
+            c_archive: rgb(0xff, 0xaa, 0x4d),
             c_doc: rgb(0xbd, 0xc3, 0xc7),
-            c_link: rgb(0x3d, 0xae, 0xe9),
+            c_link: rgb(0x68, 0xc8, 0xf5),
         }
     }
     fn commander() -> Self {
@@ -636,22 +636,22 @@ impl Palette {
             text: rgb(0xdc, 0xdc, 0xdc),
             brand_silver: rgb(0xc0, 0xc0, 0xc0),
             text_dim: rgb(0xa8, 0xa8, 0xa8),
-            text_faint: rgb(0x80, 0x80, 0x80),
+            text_faint: rgb(0x9a, 0x9a, 0x9a),
             orange: rgb(0xff, 0xd7, 0x00),
             orange_hover: rgb(0xff, 0xe6, 0x66),
             orange_soft: rgb(0x2a, 0x2a, 0x0a),
             orange_text: rgb(0xff, 0xe6, 0x66),
             focus: rgb(0x00, 0xff, 0xff),
-            sel_row: rgb(0x00, 0x5f, 0x87),
+            sel_row: rgb(0x00, 0x3f, 0x5f),
             sel_text: rgb(0xff, 0xff, 0xff),
-            sel_muted: rgb(0x00, 0x3f, 0x5f),
+            sel_muted: rgb(0x00, 0x2f, 0x47),
             sel_muted_text: rgb(0xe0, 0xf7, 0xff),
             err: rgb(0xff, 0x5f, 0x5f),
             warn: rgb(0xff, 0xd7, 0x00),
             ok: rgb(0x00, 0xff, 0x5f),
             c_dir: rgb(0xff, 0xff, 0x00),
             c_image: rgb(0x00, 0xff, 0xff),
-            c_video: rgb(0xff, 0x00, 0xff),
+            c_video: rgb(0xff, 0x9d, 0xff),
             c_audio: rgb(0x00, 0xff, 0x5f),
             c_archive: rgb(0xff, 0xd7, 0x00),
             c_doc: rgb(0xdc, 0xdc, 0xdc),
@@ -669,8 +669,8 @@ impl Palette {
             border_strong: rgb(0x61, 0x6e, 0x88),
             text: rgb(0xec, 0xef, 0xf4),
             brand_silver: rgb(0xd8, 0xde, 0xe9),
-            text_dim: rgb(0xae, 0xb8, 0xc8),
-            text_faint: rgb(0x7b, 0x86, 0x99),
+            text_dim: rgb(0xc4, 0xce, 0xde),
+            text_faint: rgb(0x9c, 0xa8, 0xbc),
             orange: rgb(0x88, 0xc0, 0xd0),
             orange_hover: rgb(0x8f, 0xbc, 0xbb),
             orange_soft: rgb(0x3b, 0x4a, 0x5a),
@@ -682,14 +682,14 @@ impl Palette {
             sel_muted_text: rgb(0xd8, 0xde, 0xe9),
             err: rgb(0xbf, 0x61, 0x6a),
             warn: rgb(0xeb, 0xcb, 0x8b),
-            ok: rgb(0xa3, 0xbe, 0x8c),
+            ok: rgb(0xc8, 0xe2, 0xb4),
             c_dir: rgb(0xeb, 0xcb, 0x8b),
-            c_image: rgb(0x88, 0xc0, 0xd0),
-            c_video: rgb(0xb4, 0x8e, 0xad),
-            c_audio: rgb(0xa3, 0xbe, 0x8c),
-            c_archive: rgb(0xd0, 0x87, 0x70),
+            c_image: rgb(0xa6, 0xd8, 0xe5),
+            c_video: rgb(0xf2, 0xda, 0xee),
+            c_audio: rgb(0xc8, 0xe2, 0xb4),
+            c_archive: rgb(0xff, 0xd2, 0xc2),
             c_doc: rgb(0xd8, 0xde, 0xe9),
-            c_link: rgb(0x8f, 0xbc, 0xbb),
+            c_link: rgb(0xac, 0xdb, 0xda),
         }
     }
 }
@@ -761,6 +761,25 @@ pub fn map(c: Px) -> Px {
 mod theme_tests {
     use super::*;
 
+    fn test_contrast(a: Px, b: Px) -> f64 {
+        fn linear(c: u8) -> f64 {
+            let c = c as f64 / 255.0;
+            if c <= 0.04045 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        }
+        fn lum(c: Px) -> f64 {
+            0.2126 * linear(((c >> 16) & 0xff) as u8)
+                + 0.7152 * linear(((c >> 8) & 0xff) as u8)
+                + 0.0722 * linear((c & 0xff) as u8)
+        }
+        let (la, lb) = (lum(a), lum(b));
+        let (hi, lo) = if la >= lb { (la, lb) } else { (lb, la) };
+        (hi + 0.05) / (lo + 0.05)
+    }
+
     #[test]
     fn every_theme_maps_all_semantic_tokens_away_from_graphite() {
         for id in ThemeId::ALL {
@@ -782,6 +801,57 @@ mod theme_tests {
             ] {
                 assert_eq!(map(a), b, "{:?}", id);
             }
+        }
+        set_theme(ThemeId::Graphite);
+    }
+
+    #[test]
+    fn every_runtime_palette_meets_contrast_targets() {
+        fn check(name: &str, fg: Px, bg: Px, min: f64) {
+            let ratio = test_contrast(fg, bg);
+            assert!(
+                ratio >= min,
+                "{name}: {ratio:.2}:1 below {min}:1 ({fg:06x} on {bg:06x})"
+            );
+        }
+        for id in ThemeId::ALL {
+            set_theme(id);
+            let p = current();
+            let surfaces = [
+                ("window", p.window),
+                ("pane", p.pane),
+                ("pane-alt", p.pane_alt),
+                ("elevated", p.elevated),
+                ("hover", p.hover),
+                ("selected", p.sel_row),
+                ("selected-muted", p.sel_muted),
+                ("accent-soft", p.orange_soft),
+            ];
+            for (bg_name, bg) in surfaces {
+                for (fg_name, fg) in [
+                    ("text", p.text),
+                    ("dim", p.text_dim),
+                    ("orange-text", p.orange_text),
+                    ("dir", p.c_dir),
+                    ("image", p.c_image),
+                    ("video", p.c_video),
+                    ("audio", p.c_audio),
+                    ("archive", p.c_archive),
+                    ("doc", p.c_doc),
+                    ("link", p.c_link),
+                ] {
+                    check(&format!("{id:?} {fg_name} on {bg_name}"), fg, bg, 4.5);
+                }
+                check(&format!("{id:?} faint on {bg_name}"), p.text_faint, bg, 3.0);
+                check(&format!("{id:?} focus on {bg_name}"), p.focus, bg, 3.0);
+            }
+            check(&format!("{id:?} selected text"), p.sel_text, p.sel_row, 4.5);
+            check(
+                &format!("{id:?} selected muted text"),
+                p.sel_muted_text,
+                p.sel_muted,
+                4.5,
+            );
         }
         set_theme(ThemeId::Graphite);
     }
