@@ -127,3 +127,16 @@ Two consecutive drags to the reject window then produced two independent
   surface in the harness.
 - A committed deterministic `scripts/wayland-dnd.sh` that builds the peer and
   drives the full matrix; current evidence used a manually built SCTK peer.
+
+## Target-side Move: deliberately not enabled
+
+A target-side Move implementation was prototyped and reverted. The app target
+defers filesystem placement until the user confirms the “Move files here”
+dialog, while a Wayland source is expected to delete its files immediately after
+`dnd_finished`. With Millscale as both source and target, the source therefore
+removed the files **before** the target confirmation could rename them — a
+data-loss ordering bug. Standard DnD requires the destination to complete a Move
+before finishing the transfer; Millscale's confirmation model cannot guarantee
+that. The app target therefore continues to prefer Copy and never requests Move.
+`F-S8` records the destination-trust decision; target-side Move is left for a
+future explicit design (for example a stage-then-commit protocol).
