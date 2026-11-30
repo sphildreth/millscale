@@ -95,7 +95,7 @@ That test exposed a second defect: after a rejected Wayland drag the app never
 received a button release, so `wayland_drag` remained set and the **next** drag
 silently did nothing. `W::DragFinished` now clears the grab and row-drag state.
 Two consecutive drags to the reject window then produced two independent
-`start_drag` requests (`repeated-cancel-trace.log`). Commit `1cfe1e7`.
+`start_drag` requests (`repeated-cancel-trace.log`). Commit `0e8dd6f`.
 
 ## Remaining DnD verification
 
