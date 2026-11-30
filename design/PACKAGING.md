@@ -108,3 +108,12 @@ Built at `d1c4c0a` (`SOURCE_DATE_EPOCH=1795998703`):
   `design/development/evidence/PACKAGING-2026-11-29.md`.
 
 They are locally validated artifacts, not a published release.
+
+### Code-freeze rebuild (`e27c9f9`)
+
+After the archive-library refactor the pair was rebuilt once more:
+`dist/repro/` main
+`8dd5100dde4dfe8f390ece38faa83baacb43892c2f9c4f8271df20a3dcaf8d9f`;
+`dist/cleanroom/` main
+`b24cd6a2b0510baaa6a67f78b367d46a37ac8886dd750b9c4d4d9c8fc0d3a328`.
+Both runs install/uninstall cleanly; these are the release-candidate artifacts.

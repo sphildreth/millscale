@@ -150,8 +150,9 @@ reference host in this session. NOT STARTED is explicit.
    VC-1 Advanced 50.08 dB against public samples. Evidence:
    `development/evidence/WMV3-VC1-2026-11-29.md`; commit `3e3fe9a` plus the
    truncation hardening `c4dc56c`.
-9. [x] Packaging MS-301 — VERIFIED at tested commits, final frozen rebuild
-   pending. Reproducible run at `3e3fe9a` produced three byte-identical RPMs
+9. [x] Packaging MS-301 — VERIFIED at code-freeze `e27c9f9` (reproducible pair
+   matched; clean-room build/install/desktop/--help/uninstall passed; final
+   hashes in the packaging evidence). Reproducible run at `3e3fe9a` produced three byte-identical RPMs
    (`dist/repro`). Clean-room run at `77f23eb` built, installed, validated the
    desktop entry, ran `--help` (48 lines, 0 stderr), removed the package and
    asserted every path gone (`dist/cleanroom`). DNF cache/persist and Wayland
@@ -164,8 +165,9 @@ reference host in this session. NOT STARTED is explicit.
     zero worker failures but frame percentiles were contaminated by an X-server
     stall. A clean 900 s rerun completed: 18,011 frames, app p95 8.0 ms / p99
     16.4 ms / max 25.1 ms, stable RSS, zero worker failures, pending 0. The
-    archive-extraction fuzz target remains; the earlier 33-minute run remains
-    RSS/leak evidence.
+    archive-extraction fuzz target is now implemented over the new
+    `millscale-archive` library (153,351 execs, 2,628 new units, no artifact);
+    the earlier 33-minute run remains RSS/leak evidence.
 11. [~] Security review (MS-301/R12) — SELF-REVIEW COMPLETE, independent review
     BLOCKED (external). Adversarial self-review
     recorded in `security/SELF-REVIEW-2026-11-29.md`: fixed untrusted
