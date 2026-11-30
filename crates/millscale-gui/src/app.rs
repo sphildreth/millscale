@@ -5157,6 +5157,37 @@ impl App {
                     "Copy",
                 );
             }
+            W::DragMove(paths) => {
+                let mut removed = 0usize;
+                let mut failed = 0usize;
+                for path in paths {
+                    let Ok(meta) = std::fs::symlink_metadata(&path) else {
+                        // The destination may already have renamed the source.
+                        continue;
+                    };
+                    let result = if meta.file_type().is_dir() {
+                        std::fs::remove_dir_all(&path)
+                    } else {
+                        std::fs::remove_file(&path)
+                    };
+                    if result.is_ok() {
+                        removed += 1;
+                    } else {
+                        failed += 1;
+                    }
+                }
+                if failed > 0 {
+                    self.set_msg(
+                        &format!(
+                            "Moved {removed} item(s); {failed} source item(s) could not be removed"
+                        ),
+                        true,
+                    );
+                } else if removed > 0 {
+                    self.set_msg(&format!("Moved {removed} source item(s)"), false);
+                }
+                self.invalidate_all();
+            }
             W::DragFinished => {
                 // A rejected/cancelled Wayland drag never delivers the button
                 // release to us, so clear the grab state here as well.

@@ -11,6 +11,7 @@
 
 use std::collections::VecDeque;
 use std::io::Read;
+use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver};
 use std::time::Duration;
 
@@ -108,6 +109,8 @@ pub enum Event {
         y: i32,
         uris: String,
     },
+    /// A compositor-mediated move completed; the destination took ownership.
+    DragMove(Vec<PathBuf>),
     DragFinished,
 }
 
@@ -179,6 +182,8 @@ impl Wayland {
             data_device: None,
             copy_source: None,
             drag_source: None,
+            drag_paths: Vec::new(),
+            drag_action: wayland_client::protocol::wl_data_device_manager::DndAction::Copy,
             dnd_pos: (0, 0),
             clipboard_text: String::new(),
             clipboard_uris: String::new(),
@@ -253,10 +258,13 @@ impl Wayland {
             .iter()
             .map(|p| format!("{}\r\n", crate::x11::path_to_uri(p)))
             .collect();
+        self.state.drag_paths = paths.to_vec();
+        self.state.drag_action = wayland_client::protocol::wl_data_device_manager::DndAction::Copy;
         let source = manager.create_drag_and_drop_source(
             &self.qh,
             ["text/uri-list", "text/plain;charset=utf-8"],
-            wayland_client::protocol::wl_data_device_manager::DndAction::Copy,
+            wayland_client::protocol::wl_data_device_manager::DndAction::Copy
+                | wayland_client::protocol::wl_data_device_manager::DndAction::Move,
         );
         let surface = self.state.window.wl_surface().clone();
         source.start_drag(device, &surface, None, self.state.serial);
@@ -527,6 +535,8 @@ struct State {
     data_device: Option<DataDevice>,
     copy_source: Option<wayland_client::protocol::wl_data_source::WlDataSource>,
     drag_source: Option<DragSource>,
+    drag_paths: Vec<PathBuf>,
+    drag_action: wayland_client::protocol::wl_data_device_manager::DndAction,
     dnd_pos: (i32, i32),
     clipboard_text: String,
     clipboard_uris: String,
@@ -1065,6 +1075,7 @@ impl DataSourceHandler for State {
             old.destroy();
         }
         self.drag_source = None;
+        self.drag_paths.clear();
         self.events.push_back(Event::DragFinished);
     }
     fn dnd_dropped(
@@ -1084,6 +1095,16 @@ impl DataSourceHandler for State {
             old.destroy();
         }
         self.drag_source = None;
+        if self.drag_action
+            & wayland_client::protocol::wl_data_device_manager::DndAction::Move
+            != wayland_client::protocol::wl_data_device_manager::DndAction::None
+            && !self.drag_paths.is_empty()
+        {
+            self.events
+                .push_back(Event::DragMove(std::mem::take(&mut self.drag_paths)));
+        } else {
+            self.drag_paths.clear();
+        }
         self.events.push_back(Event::DragFinished);
     }
     fn action(
@@ -1091,8 +1112,9 @@ impl DataSourceHandler for State {
         _: &Connection,
         _: &QueueHandle<Self>,
         _: &wayland_client::protocol::wl_data_source::WlDataSource,
-        _: wayland_client::protocol::wl_data_device_manager::DndAction,
+        action: wayland_client::protocol::wl_data_device_manager::DndAction,
     ) {
+        self.drag_action = action;
     }
 }
 

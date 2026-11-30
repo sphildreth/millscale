@@ -60,6 +60,25 @@ This covers multiple files, a directory, Unicode (`café-文件`), spaces and
 percent encoding. The screenshot `source-multi-selected.png` shows the four
 selected rows before the drag.
 
+## Move action negotiation (source)
+
+The source now offers `DndAction::Copy | DndAction::Move` and records the
+destination's selected action. An independent SCTK target was changed to select
+`Move`; on a real Sway gesture it logged:
+
+```text
+Selected action: DndAction(Move)
+source_actions: DndAction(Copy | Move)
+selected_action: DndAction(Move)
+Dropped data: Ok("file:///tmp/move-src/move.txt\r\n")
+```
+
+After `dnd_finished`, Millscale removed the source file and reported the move;
+the destination's log is `wayland-dnd/move-target.log`. Copy remains the default
+for this app's own target; an external destination must explicitly select Move.
+`DndAction::Move` source cleanup is guarded by the completed `dnd_finished`
+event, not by `dnd_drop_performed`.
+
 ## Defect found and fixed
 
 The target path read the offer asynchronously but did not retain the
@@ -99,9 +118,9 @@ Two consecutive drags to the reject window then produced two independent
 
 ## Remaining DnD verification
 
-- Copy vs move action negotiation: Millscale's Wayland source currently offers
-  only `DndAction::Copy`; a move-requesting target, Shift-drag semantics and
-  source cleanup after a move need implementation and tests.
+- The source copy/move offer and move cleanup are verified against an external
+  Move-requesting target. Millscale's own drop target still prefers Copy; a
+  target-side Move policy and interruption/client-termination cases remain.
 - Interrupted transfer and client termination during a transfer.
 - Releasing over a surface that is itself the source can loop back into the
   app; the pre-release cancellation gesture therefore needs a neutral non-target
