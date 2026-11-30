@@ -1,0 +1,4 @@
+24103165 1796005895 /tmp/ms-dnd-fixture/café-文件.txt
+24103163 1796005895 /tmp/ms-dnd-fixture/dir with space
+24103167 1796005895 /tmp/ms-dnd-fixture/plain.txt
+24103164 1796005895 /tmp/ms-dnd-fixture/space name.txt
