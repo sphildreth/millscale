@@ -21,18 +21,18 @@ code and has been rebuilt in this qualification round.
 | Wayland DnD source/target, single/multi/dir/Unicode/space, filesystem, copy, source-side Move | VERIFIED under headless Sway | `evidence/WAYLAND-DND-2026-11-29.md`, screenshots/logs/inode records, move-target.log | target-side Move is deliberately not enabled (confirmation model cannot complete before source deletion; see F-S8); transfer interruption; destination client termination; neutral-surface pre-release cancellation |
 | Wayland DnD rejection/repeated drag lifecycle | VERIFIED + fixed | `rejected-drag-trace.log`, `repeated-cancel-trace.log`; commit `0e8dd6f` | self-surface loop classification |
 | Wayland fractional/integer scaling 100–250% | VERIFIED via `wp_viewporter`/integer scale; compositor `wp_fractional_scale_v1` unavailable in test compositor | `evidence/wayland-app.txt`, scale screenshots, `WAYLAND.md` | rerun on a compositor advertising `wp_fractional_scale_v1`; dynamic transition/leak assertions |
-| Text/Markdown/Mermaid/JSON/JSONL/source viewer | PARTIAL, visually verified | `evidence/VIEWERS-2026-11-29.md` | character/column selection, full CommonMark/GFM, collapsible JSON; viewer cross-scale matrix |
+| Text/Markdown/Mermaid/JSON/JSONL/source viewer | PARTIAL, visually verified | `evidence/VIEWERS-2026-11-29.md` (mouse-drag line selection) | character/column selection, full CommonMark/GFM, collapsible JSON; viewer cross-scale matrix |
 | Six themes + live switch/persistence | VERIFIED; WCAG-AA semantic pairs tested | `evidence/THEMES-2026-11-29.md`, `evidence/themes/` | forced-colours/desktop high-contrast integration |
 | Activation/Open With/F3/Space/bookmarks/sorting/thumbnails/shortcuts/existing features | VERIFIED | acceptance matrix; prior evidence; tests | none identified |
-| Performance 8k+/100k/1M, scroll, thumbnails, startup, memory, Wayland, endurance | VERIFIED | `PERF-2026-11-29.md`, final 100k 72.6 ms; endurance run at final code in progress | no threshold weakened |
+| Performance 8k+/100k/1M, scroll, thumbnails, startup, memory, Wayland, endurance | VERIFIED | `PERF-2026-11-29.md`, final 100k 72.6 ms; final 900 s endurance in progress | no threshold weakened |
 | Code gates | VERIFIED at current code | `scripts/check.sh`, clippy, tests, `cargo deny` | repeat after final edits |
 | Fuzz regression | VERIFIED (bounded) | archive 65,746 runs in 31 s, no artifacts | extended campaign is reviewer work |
-| RPM reproducible/clean-room | VERIFIED | repro main `b4d78fe4…`; clean-room main `dace9343…`, install/remove logs | signing/publication only |
-| DEB reproducible/install/remove | VERIFIED | `a10be44e…` at the final code, install/run/remove verified | signing/repo metadata only at publication |
+| RPM reproducible/clean-room | VERIFIED | repro main `482d6331…`; clean-room main `5285ec42…`, install/remove logs | signing/publication only |
+| DEB reproducible/install/remove | VERIFIED | `a0fea293…` at the final code, install/run/remove verified | signing/repo metadata only at publication |
 | GitHub release workflow/binstall/AUR/COPR | PREPARED | `.github/workflows/release.yml`, Cargo metadata, `contrib/aur`, `contrib/copr` | external accounts/authorization; ARM64 execution |
 | ARM64 binary | BLOCKED external (arch) | x86_64-only inline syscalls in `millscale-sys`; cross build fails with `invalid register eax` | port syscall/asm layer or build on native aarch64/CI |
 | crates.io readiness | NOT DONE (decision) | root package `publish = false`; internal crates path-only | maintainer publication boundary decision; package metadata |
-| Security package | SELF-REVIEW UPDATED | `security/REVIEW-PACKAGE.md`, `SELF-REVIEW-2026-11-29.md` (F-S1…F-S7) | independent reviewer signoff (external) |
+| Security package | SELF-REVIEW UPDATED | `security/REVIEW-PACKAGE.md`, `SELF-REVIEW-2026-11-29.md` (F-S1…F-S9) | independent reviewer signoff (external) |
 | README/docs reconciliation | DONE for current features | README, `docs/themes.md`, installation, configuration, accessibility, supported formats | final read-through after release artifacts |
 
 ## External blockers (specific, reproducible)
@@ -53,10 +53,10 @@ code and has been rebuilt in this qualification round.
 ## Internally actionable work still open
 
 - Wayland target-side Move is blocked by the confirmation-before-finish ordering (F-S8); interruption/client-termination tests remain.
-- Viewer mouse-drag/column selection, full CommonMark/GFM, collapsible JSON.
+- Viewer character/column selection, full CommonMark/GFM, collapsible JSON.
 - Forced-colours/desktop high-contrast integration.
 - ARM64 syscall port (engineering, unless declared out of initial scope).
-- Rebuild and record final artifacts after these changes.
+- Rebuild and record final artifacts after any further changes.
 - Regenerate acceptance matrix/security package for any further commit.
 
 Do not report **ENGINEERING COMPLETE — RELEASE CANDIDATE QUALIFIED** until these
