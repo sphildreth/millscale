@@ -295,19 +295,25 @@ pub fn scene(app: &App, p: &mut Pen) {
         draw_mouse_capture(app, p, action);
     }
     if let Some(edit) = &app.edit
-        && matches!(
-            edit.target,
-            EditTarget::BookmarkLabel(_)
-                | EditTarget::ThumbPreset(_)
-                | EditTarget::TerminalPath
-                | EditTarget::WorkspaceSave
-                | EditTarget::WorkspaceRestore
-                | EditTarget::WorkspaceRename
-                | EditTarget::WorkspaceDelete
-        )
+        && uses_modal_edit_prompt(edit.target)
     {
         draw_edit_prompt(app, p, edit);
     }
+}
+
+/// The path, filter, palette and search fields are drawn inline by their owning
+/// surface. Every other edit is a modal prompt; keep this list in sync when
+/// adding an inline editor so a new prompt cannot stay invisible.
+fn uses_modal_edit_prompt(target: EditTarget) -> bool {
+    !matches!(
+        target,
+        EditTarget::Path
+            | EditTarget::Filter
+            | EditTarget::Palette
+            | EditTarget::HelpSearch
+            | EditTarget::KeyboardSearch
+            | EditTarget::OpenWithSearch
+    )
 }
 
 fn draw_mouse_capture(app: &App, p: &mut Pen, action: MouseNav) {
@@ -385,6 +391,35 @@ fn draw_edit_prompt(app: &App, p: &mut Pen, edit: &Edit) {
         EditTarget::WorkspaceDelete => (
             "Delete workspace",
             "Type the saved workspace name to delete. No files are touched.",
+        ),
+        EditTarget::Rename => (
+            "Rename item",
+            "Enter a new name. The item stays in its current folder.",
+        ),
+        EditTarget::NewFolder => ("New folder", "Create a directory in the active pane."),
+        EditTarget::CompressZip => (
+            "Create ZIP archive",
+            "Name the archive. The selected items are the sources.",
+        ),
+        EditTarget::CompressTarGz => (
+            "Create tar.gz archive",
+            "Name the archive. The selected items are the sources.",
+        ),
+        EditTarget::CompressTarZst => (
+            "Create tar.zst archive",
+            "Name the archive. The selected items are the sources.",
+        ),
+        EditTarget::ExtractName => (
+            "Extract archive",
+            "Name the destination folder in the active pane.",
+        ),
+        EditTarget::TrashRestoreTo => (
+            "Restore from Trash",
+            "Enter the absolute destination directory.",
+        ),
+        EditTarget::AddNetwork => (
+            "Add network location",
+            "Enter an absolute path such as smb://server/share.",
         ),
         _ => ("Edit", ""),
     };
@@ -5735,5 +5770,45 @@ fn draw_discovery(app: &App, p: &mut Pen) {
             r.w - 32,
             th::TEXT_DIM,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::uses_modal_edit_prompt;
+    use crate::app::EditTarget;
+
+    #[test]
+    fn file_operation_name_prompts_are_modal_and_visible() {
+        for target in [
+            EditTarget::Rename,
+            EditTarget::NewFolder,
+            EditTarget::CompressZip,
+            EditTarget::CompressTarGz,
+            EditTarget::CompressTarZst,
+            EditTarget::ExtractName,
+            EditTarget::TrashRestoreTo,
+            EditTarget::AddNetwork,
+            EditTarget::BookmarkLabel(0),
+            EditTarget::WorkspaceSave,
+        ] {
+            assert!(
+                uses_modal_edit_prompt(target),
+                "{target:?} must render a visible prompt"
+            );
+        }
+        for target in [
+            EditTarget::Path,
+            EditTarget::Filter,
+            EditTarget::Palette,
+            EditTarget::HelpSearch,
+            EditTarget::KeyboardSearch,
+            EditTarget::OpenWithSearch,
+        ] {
+            assert!(
+                !uses_modal_edit_prompt(target),
+                "{target:?} is drawn inline by its surface"
+            );
+        }
     }
 }
