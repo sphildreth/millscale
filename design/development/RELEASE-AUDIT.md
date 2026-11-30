@@ -15,7 +15,7 @@ claims.
 | Native JSON tree / formatted / raw viewing | IMPLEMENTED, VISUALLY VERIFIED | tree/pretty/raw modes, `t`/`r`; `viewers/json-tree.png`; tree not collapsible |
 | JSONL / NDJSON viewing | IMPLEMENTED | bounded per-line JSON validation/display |
 | Source-code syntax highlighting | IMPLEMENTED, VISUALLY VERIFIED | keyword/string/comment/number tokenizer; `viewers/source-selected.png` |
-| Text selection and clipboard copy in viewers; exact whitespace | **PARTIAL** | line selection (click/Shift+arrows), Ctrl+A/C; whole-document copy byte-identical; mouse drag and column selection absent |
+| Text selection and clipboard copy in viewers; exact whitespace | **PARTIAL** | line selection via click+mouse drag, Shift+arrows, Ctrl+A/C; whole-document copy byte-identical; character/column selection absent |
 | Centralized semantic theme architecture | VERIFIED | one `Palette`; `theme::map` at Canvas/Fonts boundary; text mapped before antialiasing; tests |
 | Graphite theme | VERIFIED | `evidence/themes/theme-graphite.png` |
 | Light theme | VERIFIED | `evidence/themes/theme-light2.png` |

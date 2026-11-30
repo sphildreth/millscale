@@ -1104,6 +1104,8 @@ pub struct App {
     pub xdnd_in: Option<XdndIncoming>,
     /// A compositor-managed Wayland drag is in progress for the row gesture.
     wayland_drag: bool,
+    /// A mouse drag is extending the Quick Look/viewer line selection.
+    quick_drag: bool,
     pub msg: Option<(String, Instant, bool)>,
     pub last_click: Option<(Instant, i32, i32, PaneId, usize)>,
 
@@ -1330,6 +1332,7 @@ impl App {
             xdnd_out: None,
             xdnd_in: None,
             wayland_drag: false,
+            quick_drag: false,
             msg: None,
             last_click: None,
             dirty: Vec::new(),
@@ -5445,6 +5448,21 @@ impl App {
 
     fn motion(&mut self, x: i32, y: i32) {
         self.mouse = (x, y);
+        if self.quick_drag && self.overlay == Overlay::Quick {
+            if let Some(line) = self.quick_text_line_at(x, y)
+                && let Some(q) = &mut self.quick
+            {
+                let anchor = q.sel.map(|(a, _)| a).unwrap_or(line);
+                q.sel = Some((anchor, line));
+                if line < q.scroll {
+                    q.scroll = line;
+                } else if line >= q.scroll + 40 {
+                    q.scroll = line.saturating_sub(30);
+                }
+            }
+            self.invalidate_all();
+            return;
+        }
         if let Some(Drag::Rows { start, moved, .. } | Drag::Bookmark { start, moved, .. }) =
             &mut self.drag
         {
@@ -6650,6 +6668,11 @@ impl App {
     }
 
     fn end_drag(&mut self, x: i32, y: i32, shift: bool, time: u32) {
+        if self.quick_drag {
+            self.quick_drag = false;
+            self.invalidate_all();
+            return;
+        }
         if self.wayland_drag {
             self.wayland_drag = false;
             self.drag = None;
@@ -8499,6 +8522,25 @@ impl App {
         );
     }
 
+    fn quick_text_line_at(&self, x: i32, y: i32) -> Option<usize> {
+        let q = self.quick.as_ref()?;
+        let doc = q.doc.as_ref()?;
+        let r = self.quick_rect();
+        let footer = Rect::new(r.x + 16, r.bottom() - 52, r.w - 32, 36);
+        let body = Rect::new(r.x + 16, r.y + 56, r.w - 32, footer.y - r.y - 68);
+        let split = if q.viewer {
+            body.w
+        } else {
+            (body.w * 68 / 100).max(280)
+        };
+        let area = Rect::new(body.x, body.y, split, body.h);
+        if x < area.x || x >= area.right() || y < area.y || y >= area.bottom() {
+            return None;
+        }
+        let line = q.scroll + ((y - area.y - 8).max(0) / 16) as usize;
+        Some(line.min(doc.lines.len().saturating_sub(1)))
+    }
+
     fn quick_click(&mut self, x: i32, y: i32) {
         if self.point_in_close(x, y) {
             self.overlay = Overlay::None;
@@ -8550,6 +8592,7 @@ impl App {
                 let line = q.scroll + ((y - area.y - 8).max(0) / 16) as usize;
                 let line = line.min(doc.lines.len().saturating_sub(1));
                 q.sel = Some((line, line));
+                self.quick_drag = true;
                 self.invalidate_all();
             }
         }
