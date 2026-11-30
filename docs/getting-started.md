@@ -107,9 +107,12 @@ remembered per tab.
 ## Drag and drop
 
 - Drag selected files out of a Millscale pane onto another application. Millscale
-  offers `text/uri-list` with percent-encoded `file://` URIs and negotiates
-  `XdndActionCopy`, so the other application receives names and paths, never file
-  contents, and Millscale never deletes the originals.
+  offers `text/uri-list` with percent-encoded `file://` URIs. On X11 it
+  negotiates `XdndActionCopy`; on Wayland it offers both Copy and Move, and the
+  destination chooses. If the destination selects **Move**, Millscale removes
+  the source paths after the completed drop — the destination is trusted to
+  have taken ownership, exactly as with other file managers. Use Copy when you
+  do not want the originals removed.
 - Drop files from another application onto a pane. The file manager negotiates
   the drop, requests the source's `text/uri-list`, and shows a confirmation with
   the item count and destination before copying. External *move* requests are
