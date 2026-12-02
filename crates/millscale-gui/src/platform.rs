@@ -250,6 +250,15 @@ impl Window {
             Backend::Wayland(w) => w.start_paste(),
         }
     }
+
+    /// Ask the current selection owner for plain text. Used by a `Ctrl+V` in a
+    /// focused text field, where a file URI list is not a useful answer.
+    pub fn request_clipboard_text(&mut self) {
+        match &mut self.backend {
+            Backend::X11(x) => x.request_text(),
+            Backend::Wayland(w) => w.start_paste_text(),
+        }
+    }
     pub fn read_paste_property(&self) -> Option<String> {
         match &self.backend {
             Backend::X11(x) => x.read_paste_property(),

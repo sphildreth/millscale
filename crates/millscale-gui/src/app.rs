@@ -1103,6 +1103,10 @@ pub struct App {
     pub open_with: Option<OpenWithState>,
     pub discovery: Option<DiscoveryState>,
     foreign_paste_pending: bool,
+    /// A `Ctrl+V` in a text field is waiting for the system clipboard owner to
+    /// deliver plain text. The reply arrives as a SelectionNotify (X11) or
+    /// ClipboardText (Wayland) event; the UI never blocks on it.
+    text_paste_pending: bool,
     pub op_tx: std::sync::mpsc::Sender<crate::ops::Msg>,
     pub op_rx: std::sync::mpsc::Receiver<crate::ops::Msg>,
     pub undo_stack: Vec<crate::ops::Undo>,
@@ -1338,6 +1342,7 @@ impl App {
             open_with: None,
             discovery: None,
             foreign_paste_pending: false,
+            text_paste_pending: false,
             op_tx,
             op_rx,
             undo_stack: Vec::new(),
@@ -3018,6 +3023,9 @@ impl App {
     }
 
     fn commit_edit(&mut self) {
+        // A reply that arrives after the field is gone must not land in the
+        // next field the user happens to open.
+        self.text_paste_pending = false;
         let Some(edit) = self.edit.take() else { return };
         match edit.target {
             EditTarget::Path => {
@@ -5508,7 +5516,14 @@ impl App {
             }
             W::ClipboardText(text) => {
                 self.foreign_paste_pending = false;
-                if text.is_empty() {
+                if self.text_paste_pending {
+                    self.text_paste_pending = false;
+                    if text.is_empty() {
+                        self.set_msg("The system clipboard has no text to paste", true);
+                    } else {
+                        self.paste_into_edit(&text);
+                    }
+                } else if text.is_empty() {
                     self.set_msg("The system clipboard has no file list", true);
                 } else {
                     self.clipboard = Some(text);
@@ -5579,6 +5594,20 @@ impl App {
             }
             Event::SelectionNotify(ev) => {
                 if ev.selection == self.x.xdnd.selection && self.xdnd_selection_notify(&ev) {
+                    return;
+                }
+                if self.text_paste_pending {
+                    self.text_paste_pending = false;
+                    let text = if ev.property == x11rb::NONE {
+                        String::new()
+                    } else {
+                        self.x.read_paste_property().unwrap_or_default()
+                    };
+                    if text.is_empty() {
+                        self.set_msg("The system clipboard has no text to paste", true);
+                    } else {
+                        self.paste_into_edit(&text);
+                    }
                     return;
                 }
                 if !self.foreign_paste_pending {
@@ -7504,26 +7533,15 @@ impl App {
                     return;
                 }
                 Some(0x76) => {
+                    self.edit = Some(edit);
                     if let Some(paste) = self.clipboard.clone() {
-                        if edit.select_all {
-                            edit.text.clear();
-                            edit.cursor = 0;
-                            edit.select_all = false;
-                        }
-                        let byte = char_to_byte(&edit.text, edit.cursor);
-                        edit.text.insert_str(byte, &paste);
-                        edit.cursor += paste.chars().count();
-                        let changed = true;
-                        let target = edit.target;
-                        let text = edit.text.clone();
-                        self.edit = Some(edit);
-                        if changed {
-                            self.apply_edit_text(target, text);
-                        }
-                        self.invalidate_all();
+                        // Millscale owns CLIPBOARD (or still holds the text it
+                        // put there), so the reply needs no round trip.
+                        self.paste_into_edit(&paste);
                     } else {
-                        self.edit = Some(edit);
-                        self.set_msg("Clipboard has no text to paste", false);
+                        self.text_paste_pending = true;
+                        self.x.request_clipboard_text();
+                        self.set_msg("Reading the system clipboard…", false);
                     }
                     return;
                 }
@@ -7535,6 +7553,7 @@ impl App {
             KEY_ESCAPE => {
                 let target = edit.target;
                 let saved = edit.saved;
+                self.text_paste_pending = false;
                 if target == EditTarget::Filter {
                     if let Some(t) = self.active_tab_mut() {
                         t.filter = saved;
@@ -7665,6 +7684,28 @@ impl App {
         if changed {
             self.apply_edit_text(target, text);
         }
+        self.invalidate_all();
+    }
+
+    /// Insert pasted text at the caret of the focused field. Shared by the
+    /// in-process text clipboard and replies from the system clipboard owner,
+    /// so both paths replace a selected value and re-run the same filtering.
+    fn paste_into_edit(&mut self, pasted: &str) {
+        let Some(mut edit) = self.edit.take() else {
+            return;
+        };
+        if edit.select_all {
+            edit.text.clear();
+            edit.cursor = 0;
+            edit.select_all = false;
+        }
+        let byte = char_to_byte(&edit.text, edit.cursor);
+        edit.text.insert_str(byte, pasted);
+        edit.cursor += pasted.chars().count();
+        let target = edit.target;
+        let text = edit.text.clone();
+        self.edit = Some(edit);
+        self.apply_edit_text(target, text);
         self.invalidate_all();
     }
 

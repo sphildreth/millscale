@@ -385,9 +385,12 @@ conflict with thumbnail zoom.
 Path, filter, palette, help-search, keyboard-search, bookmark-label, thumbnail-preset and terminal fields support printable
 characters, `Backspace`, `Delete`, `←`, `→`, `Home`, `End`, `Enter` and `Escape`,
 plus `Ctrl+A` select-all, `Ctrl+C` copy, `Ctrl+X` cut and `Ctrl+V` paste for the
-field text. Text paste uses Millscale's own text clipboard; external text
-selections are not read. A path field starts with its contents selected, so typing
-replaces the path. `Tab` is reserved and never inserts whitespace.
+field text. Paste always reads the system clipboard: text Millscale itself copied
+is inserted immediately; otherwise the current CLIPBOARD owner is asked for
+UTF-8 text and the field is updated when that reply arrives, so the UI never
+blocks on another application. If no owner offers text, the status bar says so.
+A path field starts with its contents selected, so typing or pasting replaces the
+path. `Tab` is reserved and never inserts whitespace.
 
 ## Accessibility
 

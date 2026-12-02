@@ -316,6 +316,17 @@ impl Wayland {
 
     /// Ask the current selection owner for a file list (or text fallback).
     pub fn start_paste(&mut self) {
+        self.start_paste_preferring(false);
+    }
+
+    /// Ask the current selection owner for plain text, for a focused field.
+    /// A URI list is not a useful answer there, so only text types are offered
+    /// and an absent text offer reports an empty paste.
+    pub fn start_paste_text(&mut self) {
+        self.start_paste_preferring(true);
+    }
+
+    fn start_paste_preferring(&mut self, text_only: bool) {
         let Some(device) = &self.state.data_device else {
             self.state
                 .events
@@ -328,26 +339,41 @@ impl Wayland {
                 .push_back(Event::ClipboardText(String::new()));
             return;
         };
-        let mime = offer
-            .with_mime_types(|types| {
-                types
-                    .iter()
-                    .find(|m| m.as_str() == "text/uri-list")
-                    .cloned()
-                    .or_else(|| {
-                        types
-                            .iter()
-                            .find(|m| {
-                                m.as_str() == "text/plain;charset=utf-8"
-                                    || m.as_str() == "UTF8_STRING"
-                                    || m.as_str() == "text/plain"
-                            })
-                            .cloned()
-                    })
-            })
-            .unwrap_or_else(|| "text/plain;charset=utf-8".to_string());
+        let mime = offer.with_mime_types(|types| {
+            let text = types.iter().find(|m| {
+                m.as_str() == "text/plain;charset=utf-8"
+                    || m.as_str() == "UTF8_STRING"
+                    || m.as_str() == "text/plain"
+            });
+            let uris = types.iter().find(|m| m.as_str() == "text/uri-list");
+            if text_only {
+                text.cloned()
+            } else {
+                uris.cloned().or_else(|| text.cloned())
+            }
+        });
+        // A file paste still probes plain text when the offer is unhelpful; a
+        // text-field paste resolves to "nothing to paste" instead of hanging.
+        let mime = mime.unwrap_or_else(|| {
+            if text_only {
+                String::new()
+            } else {
+                "text/plain;charset=utf-8".to_string()
+            }
+        });
+        if mime.is_empty() {
+            self.state
+                .events
+                .push_back(Event::ClipboardText(String::new()));
+            return;
+        }
         let uris = mime == "text/uri-list";
         let Ok(pipe) = offer.receive(mime) else {
+            if text_only {
+                self.state
+                    .events
+                    .push_back(Event::ClipboardText(String::new()));
+            }
             return;
         };
         let (tx, rx) = mpsc::channel();

@@ -447,6 +447,20 @@ impl X11 {
         self.flush();
     }
 
+    /// Ask the current CLIPBOARD owner for plain UTF-8 text. The response is
+    /// delivered as a SelectionNotify event; a focused text field never blocks
+    /// on another application.
+    pub fn request_text(&self) {
+        let _ = self.conn.convert_selection(
+            self.win,
+            self.clipboard_atoms.clipboard,
+            self.clipboard_atoms.utf8,
+            self.clipboard_atoms.paste_prop,
+            x11rb::CURRENT_TIME,
+        );
+        self.flush();
+    }
+
     /// Read the property populated by a SelectionNotify. Returns UTF-8 text.
     pub fn read_paste_property(&self) -> Option<String> {
         let reply = self
