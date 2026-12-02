@@ -41,7 +41,10 @@ cat "$d/record.txt"
 
 Target (other application → Millscale): start Millscale with a script that waits
 for the confirmation, accepts it, and asserts the copied files; then run the
-client's source mode with a URI list and Millscale's window id.
+client's source mode with a URI list and Millscale's window id. Since ADR 0014
+the operation-confirmation dialog is opt-in: these 2026-11-29 runs used the
+then-default overlay. To replay them now, write `confirm_operations = true` into
+an isolated `XDG_CONFIG_HOME/millscale/config` and omit `MILLSCALE_NO_CONFIG=1`.
 
 Chromium-style prefetch (Millscale → browser):
 

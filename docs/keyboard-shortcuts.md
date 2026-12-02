@@ -8,8 +8,8 @@ Press `F1` at any time for the searchable **Keyboard shortcuts** reference.
 Open **Settings → Keyboard Shortcuts** (`Ctrl+,`) to choose a profile, search
 commands and assign or remove shortcuts.
 
-File-changing commands are enabled with confirmation, conflict handling and
-background progress. `F2` rename, `F4` open with the desktop application, `F5`
+File-changing commands are enabled, with optional confirmation, conflict handling
+and background progress. `F2` rename, `F4` open with the desktop application, `F5`
 copy, `F6` move, `F7` new folder, `F8`/`Delete` Trash, `Shift+Delete` permanent
 delete, `Ctrl+V` paste and `Ctrl+Z` undo are active. Archive compress/extract
 commands are in the palette/menu. Native Wayland, external drag-and-drop and
@@ -87,8 +87,9 @@ currently ship a recursive search; the filter does not pretend to be one.
 | `Ctrl+Z` / `Ctrl+Shift+Z` | Undo / redo a supported file operation |
 
 Aliases invoke the same command. `Delete` and `F8` are the same trash command;
-`Shift+Delete` is never treated as ordinary trash. Confirmation and safety
-policies are unchanged.
+`Shift+Delete` is never treated as ordinary trash. The optional operation
+confirmation and the safety rules are described in
+[file-operations.md](file-operations.md).
 
 ### Archives
 

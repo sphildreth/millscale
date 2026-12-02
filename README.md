@@ -49,9 +49,10 @@ external file drag-and-drop, live change notifications, text/Markdown/JSON
 viewers and six semantic themes are implemented. Browsing, previews, thumbnails,
 selection, panes, tabs, bookmarks, independent sorting, continuous thumbnail
 sizing, URI and path clipboard commands, window placement, terminal launch and the
-keyboard/customization system are enabled. File operations are confirmed,
-conflict-aware, background and cancellable. Release qualification evidence and
-remaining gaps are tracked in `design/development/ACCEPTANCE-MATRIX.md`.
+keyboard/customization system are enabled. File operations are conflict-aware,
+background and cancellable; the extra confirmation dialog is opt-in. Release
+qualification evidence and remaining gaps are tracked in
+`design/development/ACCEPTANCE-MATRIX.md`.
 
 ## Features
 
@@ -145,9 +146,9 @@ are no published packages or releases yet; build from source.
 
 ## Status and limits
 
-- File operations are enabled with confirmation and conflict handling. Trash is
-  freedesktop-based for the home filesystem and per-mount `.Trash-uid` roots;
-  network filesystems that cannot provide a usable Trash require explicit
+- File operations are enabled with optional confirmation and conflict handling.
+  Trash is freedesktop-based for the home filesystem and per-mount `.Trash-uid`
+  roots; network filesystems that cannot provide a usable Trash require explicit
   permanent-deletion approval.
 - Native X11 and native Wayland (xdg-shell/wl_shm) are implemented; Wayland
   supports integer and fractional `--ui-scale` rendering through `wp_viewporter`,

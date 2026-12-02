@@ -118,9 +118,12 @@ impl<'a> Pen<'a> {
     pub fn vline(&mut self, x: i32, y: i32, h: i32, c: Px) {
         self.fill(x, y, 1, h, c);
     }
+    /// Draw text and return the advance width. The advance is converted back
+    /// into the logical space shared by every other `Pen` coordinate; the
+    /// font itself is rasterised at physical size.
     #[inline]
     pub fn text(&mut self, size: f32, bold: bool, x: i32, base: i32, s: &str, c: Px) -> i32 {
-        self.f.draw(
+        let advance = self.f.draw(
             self.cv,
             self.fs(size),
             bold,
@@ -128,7 +131,8 @@ impl<'a> Pen<'a> {
             self.px(base) - self.oy,
             s,
             c,
-        )
+        );
+        self.to_logical(advance as f32)
     }
     #[inline]
     #[allow(clippy::too_many_arguments)]
@@ -142,7 +146,7 @@ impl<'a> Pen<'a> {
         max_w: i32,
         c: Px,
     ) -> i32 {
-        self.f.draw_fit(
+        let advance = self.f.draw_fit(
             self.cv,
             self.fs(size),
             bold,
@@ -151,16 +155,26 @@ impl<'a> Pen<'a> {
             s,
             self.px(max_w.max(1)),
             c,
-        )
+        );
+        self.to_logical(advance as f32)
     }
+    /// Advance width in logical pixels. Measuring at `fs(size)` and then
+    /// converting back keeps this comparable with every other coordinate in
+    /// this module; returning the physical width made carets drift by
+    /// `scale - 1` times the text width.
     #[inline]
     pub fn width(&mut self, size: f32, bold: bool, s: &str) -> i32 {
         let size = self.fs(size);
-        if bold {
-            self.f.width_bold(size, s) as i32
+        let w = if bold {
+            self.f.width_bold(size, s)
         } else {
-            self.f.width(size, s) as i32
-        }
+            self.f.width(size, s)
+        };
+        self.to_logical(w)
+    }
+    #[inline]
+    fn to_logical(&self, physical: f32) -> i32 {
+        (physical / self.scale).round() as i32
     }
     #[inline]
     pub fn text_right(&mut self, size: f32, bold: bool, right: i32, base: i32, s: &str, c: Px) {
@@ -2488,16 +2502,7 @@ fn draw_settings(app: &App, p: &mut Pen) {
             th::TEXT_DIM,
         );
         let value = app.setting_value(item.key);
-        let is_toggle = matches!(
-            item.key,
-            SettingKey::RestoreSession
-                | SettingKey::ShowHidden
-                | SettingKey::FkeyStrip
-                | SettingKey::Images
-                | SettingKey::Videos
-                | SettingKey::Diagnostics
-                | SettingKey::FoldersFirst
-        );
+        let is_toggle = setting_is_toggle(item.key);
         let is_action = matches!(item.key, SettingKey::KeyboardHelp | SettingKey::ResetLayout);
         if is_toggle {
             let on = value == "On";
@@ -5775,8 +5780,81 @@ fn draw_discovery(app: &App, p: &mut Pen) {
 
 #[cfg(test)]
 mod tests {
-    use super::uses_modal_edit_prompt;
+    use super::{Pen, uses_modal_edit_prompt};
     use crate::app::EditTarget;
+    use crate::gfx::{BG, Canvas, Fonts};
+    use crate::theme as th;
+
+    /// Every drawing coordinate is logical; text measurements must be too, or
+    /// the caret drifts right of the value as the display scale grows.
+    #[test]
+    fn text_measurements_are_logical_at_every_display_scale() {
+        let mut fonts = Fonts::load();
+        let m = th::Metrics::new(th::Density::Normal, th::TextScale::Normal);
+        let mut cv = Canvas::new();
+        cv.resize(240, 80);
+        let mut reference = None;
+        for scale in [1.0f32, 1.25, 1.5, 2.0, 2.5] {
+            let mut p = Pen {
+                cv: &mut cv,
+                f: &mut fonts,
+                ox: 0,
+                oy: 0,
+                scale,
+                m,
+            };
+            let width = p.width(m.type_.body, false, "this");
+            let advance = p.text(m.type_.body, false, 10, 40, "this", th::TEXT);
+            assert!(
+                (advance - width).abs() <= 1,
+                "scale {scale}: advance {advance} and width {width} must share a unit"
+            );
+            match reference {
+                None => reference = Some(width),
+                Some(base) => assert_eq!(
+                    width, base,
+                    "scale {scale}: logical width must not grow with display scale"
+                ),
+            }
+        }
+    }
+
+    /// The modal prompt paints `edit.text` and then the caret at
+    /// `field.x + 10 + width(text)`. With a scaled width that gap reads as a
+    /// trailing space even though the value has none.
+    #[test]
+    fn modal_prompt_caret_does_not_leave_a_phantom_trailing_space() {
+        let mut fonts = Fonts::load();
+        let m = th::Metrics::new(th::Density::Normal, th::TextScale::Small);
+        let scale = 1.25f32;
+        let mut cv = Canvas::new();
+        cv.resize(320, 100);
+        let mut p = Pen {
+            cv: &mut cv,
+            f: &mut fonts,
+            ox: 0,
+            oy: 0,
+            scale,
+            m,
+        };
+        let x = 20;
+        p.text(m.type_.body, false, x, 40, "this", th::TEXT);
+        let caret = x + p.width(m.type_.body, false, "this");
+        let mut ink_right = 0;
+        for yy in 0..cv.h {
+            for xx in 0..cv.w {
+                if cv.px[(yy * cv.w + xx) as usize] != BG {
+                    ink_right = ink_right.max(xx as i32);
+                }
+            }
+        }
+        let ink_right_logical = ink_right as f32 / scale;
+        let gap = caret as f32 - ink_right_logical;
+        assert!(
+            gap <= 2.0,
+            "scale {scale}: caret at {caret} trails the glyphs at {ink_right_logical} by {gap} logical px"
+        );
+    }
 
     #[test]
     fn file_operation_name_prompts_are_modal_and_visible() {

@@ -248,8 +248,10 @@ current-state evidence and sequencing are in
   overwrites without the conflict workflow.
 - `Delete` defaults to trash; `Shift+Delete` always resolves to the permanent
   command. The delete-key setting changes the default binding only and the result
-  is validated by the keymap conflict checker. Trash/permanent/empty confirmations
-  default on and state recoverability, item count and total size when known.
+  is validated by the keymap conflict checker. The extra operation-confirmation
+  dialog is opt-in (`confirm_operations`, default off) and, when enabled, states
+  recoverability, item count and total size when known. Destination conflicts
+  always prompt regardless of the setting.
 - If no compliant trash exists for the source, the operation stops and explains
   why; permanent deletion requires explicit approval. Symbolic links are operated
   on as links (`lstat`/`rename`/`unlink`), never by following or recursively

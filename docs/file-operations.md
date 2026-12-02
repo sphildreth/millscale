@@ -7,10 +7,10 @@ rename, copy, move, Trash move, archive operation or recursive delete.
 
 | Shortcut | Command | Notes |
 |---|---|---|
-| `F2` | Rename | Prompts for a new name, then confirms |
+| `F2` | Rename | Prompts for a new name; the extra confirmation is opt-in |
 | `F5` | Copy to destination pane | Destination is the `TARGET →` pane |
 | `F6` | Move to destination pane | Source is removed only after the destination is committed |
-| `F7` / `Ctrl+Shift+N` | New folder | Creates in the active directory |
+| `F7` / `Ctrl+Shift+N` | New folder | Creates in the active directory; the extra confirmation is opt-in |
 | `F8` / `Delete` | Move to Trash, or permanent if configured | Recoverable by default; Settings → General can make Delete permanent |
 | `Shift+Delete` | Delete permanently | Explicit irreversible action |
 | `Ctrl+C` / `Ctrl+X` / `Ctrl+V` | Copy / cut / paste | Internal files or a foreign `text/uri-list`; paste targets the active pane |
@@ -26,9 +26,18 @@ Trash/Network appear in the sidebar; `Shift+Delete` is always permanent.
 
 ## Confirmations and conflicts
 
-Every destructive plan is summarized before it starts: action, item count, total
-size when known, and the destination. Cancel is always available. Copy/move never
-silently overwrites.
+Starting a command, or supplying the name in a rename/new-folder/archive prompt,
+is the confirmation in the default flow: the operation starts immediately.
+
+The optional second dialog is enabled by **Settings → General → Confirm
+operations** (`confirm_operations` in the config file, off by default). When it
+is on, every plan is summarized before it starts: action, item count, total size
+when known, and the destination. Cancel is always available and performs no
+filesystem change. The same setting covers every operation, including Move to
+Trash, `Shift+Delete`, Empty Trash and Delete from Trash.
+
+Destination conflicts always ask for a decision, whichever way the setting is
+set. Copy/move never silently overwrites.
 
 When a destination already exists, Millscale asks for a decision:
 

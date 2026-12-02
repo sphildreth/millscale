@@ -177,8 +177,10 @@ the mouse wheel over the dialog never moves the file panes.
 `F2` renames, `F7` creates a folder, `F5`/`F6` copy or move to the `TARGET →`
 pane, `Ctrl+C`/`Ctrl+X`/`Ctrl+V` use the clipboard (including file URIs copied
 from another application), and drag-and-drop between panes copies (hold `Shift`
-to move). Every destructive plan asks for confirmation
-and shows item count/size. Existing destinations produce a conflict dialog:
+to move). By default the command or the name prompt starts the operation
+immediately. The optional **Settings → General → Confirm operations** dialog
+summarizes the plan with item count/size before it starts (off by default).
+Existing destinations always produce a conflict dialog:
 Replace, Skip, Keep both or Cancel. Work runs in the background with progress and
 cancel; see [file-operations.md](file-operations.md).
 
@@ -263,9 +265,10 @@ session** and “Restore session” is enabled. See [workspaces.md](workspaces.m
 
 ## Safety
 
-- File-changing commands are enabled only after a confirmation. Temporary outputs
-  are renamed into place, and a move never deletes its source before the
-  destination has been committed.
+- File-changing commands run on background workers. The optional confirmation
+  dialog can summarize a plan before it starts; temporary outputs are renamed into
+  place, and a move never deletes its source before the destination has been
+  committed.
 - Trash is preferred. If a filesystem cannot provide a usable Trash, Millscale
   explains why and requires explicit approval before permanent deletion.
 - Symlinks are handled as links; recursive deletion never follows a target.

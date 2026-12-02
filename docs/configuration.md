@@ -47,6 +47,7 @@ folders_first = true
 trash_visible = true
 network_visible = true
 delete_key_permanent = false
+confirm_operations = false
 window_placement = restore
 mouse_back_button = 8
 mouse_forward_button = 9
@@ -85,8 +86,12 @@ one of the three built-in profiles. `frame_pct` is 5–90; `prefetch_rows` 0–1
 the effective per-worker limit is the ceiling divided by `workers` (with a 32 MiB
 worker minimum). It applies after restart. `ui_scale` is `auto` or
 0.5–4.0; `window_placement` is `restore`, `primary` or `manager`;
-`trash_visible`, `network_visible` and `delete_key_permanent` are booleans. A permanent Delete key
-still leaves `Shift+Delete` permanently bound.
+`trash_visible`, `network_visible`, `delete_key_permanent` and
+`confirm_operations` are booleans. A permanent Delete key
+still leaves `Shift+Delete` permanently bound. `confirm_operations` defaults to
+false: operations start as soon as the command or name prompt is accepted.
+Setting it to true restores the extra summary dialog before each file change;
+destination-conflict decisions still always prompt.
 `mouse_back_button` and `mouse_forward_button` are X11 button numbers 2–255;
 defaults are 8 and 9. A duplicate pair is corrected to forward=9 with a warning.
 `terminal` is an absolute executable path. Preset dimensions are `WIDTHxHEIGHT` in logical

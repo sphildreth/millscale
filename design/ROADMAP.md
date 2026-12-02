@@ -240,11 +240,13 @@ name the exact commands, fixtures, cold/warm cache state and observed output.
       same-filesystem rename, `.trashinfo` original path/deletion date, restore, and
       refusal when no compliant trash exists. Interoperability is checked against a
       second file manager or the specification's test layout.
-- [ ] Defaults: Delete = trash, Shift+Delete = permanent, all three confirmations on.
+- [ ] Defaults: Delete = trash, Shift+Delete = permanent, operation confirmations
+      off by default (`confirm_operations`, Settings → General).
       `delete_key = permanent` changes only the default map; the resulting map passes
       the conflict checker, and Shift+Delete always resolves to the permanent command.
-- [ ] Confirmations state recoverability, item count and total size when known.
-      Cancel performs no filesystem change. Emptying Trash is separately confirmed.
+- [ ] Confirmations, when enabled, state recoverability, item count and total size
+      when known. Cancel performs no filesystem change. Emptying Trash uses the same
+      setting.
 - [ ] No trash available: explain why and require explicit permanent-deletion
       approval; tests prove there is no silent fallback. Read-only destinations and
       ENOSPC leave sources intact.

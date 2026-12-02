@@ -20,6 +20,7 @@ rewrite decisions when evidence changes.
 | [0011](0011-adaptive-thumbnail-sizing.md) | Per-pane logical thumbnail boxes with scale-aware native-size requests (accepted) |
 | [0012](0012-network-storage-integration.md) | OS-mounted network storage first; bounded discovery later; no credential store |
 | [0013](0013-worker-aggregate-ceiling.md) | Derive per-worker RLIMIT_AS from one aggregate decoder budget |
+| [0014](0014-operation-confirmation-is-opt-in.md) | Operation confirmation is opt-in (`confirm_operations`, default off); conflicts always prompt |
 
 ADRs 0008 (X11 placement), 0011 (thumbnail sizing) and 0013 (worker ceiling) were
 implemented in Sessions 04–05. ADRs 0009, 0010 and 0012 remain proposed because they cover M3 write

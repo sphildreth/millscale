@@ -3931,7 +3931,7 @@ impl App {
     }
 
     fn empty_trash(&mut self) {
-        self.confirm = Some(ConfirmState {
+        let state = ConfirmState {
             title: "Empty Trash".into(),
             detail: "Permanently delete every item in the home Trash. Mounted Trash entries remain and can be deleted individually. This cannot be undone."
                 .into(),
@@ -3939,22 +3939,32 @@ impl App {
             plan: None,
             empty_trash: true,
             delete_trash: false,
-        });
-        self.overlay = Overlay::Confirm;
-        self.invalidate_all();
+        };
+        if self.cfg.confirm_operations {
+            self.confirm = Some(state);
+            self.overlay = Overlay::Confirm;
+            self.invalidate_all();
+        } else {
+            self.run_confirmed(state);
+        }
     }
 
     fn confirm_delete_trash(&mut self) {
-        self.confirm = Some(ConfirmState {
+        let state = ConfirmState {
             title: "Delete permanently".into(),
             detail: "Permanently delete the selected Trash item. This cannot be undone.".into(),
             confirm_label: "Delete",
             plan: None,
             empty_trash: false,
             delete_trash: true,
-        });
-        self.overlay = Overlay::Confirm;
-        self.invalidate_all();
+        };
+        if self.cfg.confirm_operations {
+            self.confirm = Some(state);
+            self.overlay = Overlay::Confirm;
+            self.invalidate_all();
+        } else {
+            self.run_confirmed(state);
+        }
     }
 
     fn prompt_restore_to(&mut self) {
@@ -4313,16 +4323,42 @@ impl App {
         detail: &str,
         confirm_label: &'static str,
     ) {
-        self.confirm = Some(ConfirmState {
+        let state = ConfirmState {
             title: title.to_string(),
             detail: detail.to_string(),
             confirm_label,
             plan: Some(plan),
             empty_trash: false,
             delete_trash: false,
-        });
-        self.overlay = Overlay::Confirm;
-        self.invalidate_all();
+        };
+        if self.cfg.confirm_operations {
+            self.confirm = Some(state);
+            self.overlay = Overlay::Confirm;
+            self.invalidate_all();
+        } else {
+            self.run_confirmed(state);
+        }
+    }
+
+    /// Execute what the confirm dialog would have run. The dialog is optional
+    /// (`confirm_operations`), so the keyboard and pointer handlers must share
+    /// this path with the immediate-start path.
+    fn run_confirmed(&mut self, c: ConfirmState) {
+        if c.empty_trash {
+            let handle = crate::ops::start_empty_trash(self.op_tx.clone());
+            self.progress = Some(OpProgress {
+                done: 0,
+                total: 1,
+                current: "Emptying Trash…".into(),
+                handle,
+            });
+            self.overlay = Overlay::Operation;
+            self.invalidate_all();
+        } else if c.delete_trash {
+            self.delete_trash_selected();
+        } else if let Some(plan) = c.plan {
+            self.start_plan(plan);
+        }
     }
 
     fn start_plan(&mut self, plan: crate::ops::Plan) {
@@ -7884,20 +7920,7 @@ impl App {
                 }
                 KEY_RETURN => {
                     if let Some(c) = self.confirm.take() {
-                        if c.empty_trash {
-                            let handle = crate::ops::start_empty_trash(self.op_tx.clone());
-                            self.progress = Some(OpProgress {
-                                done: 0,
-                                total: 1,
-                                current: "Emptying Trash…".into(),
-                                handle,
-                            });
-                            self.overlay = Overlay::Operation;
-                        } else if c.delete_trash {
-                            self.delete_trash_selected();
-                        } else if let Some(plan) = c.plan {
-                            self.start_plan(plan);
-                        }
+                        self.run_confirmed(c);
                     }
                 }
                 _ => {}
@@ -8631,20 +8654,7 @@ impl App {
                 if buttons[0].contains(x, y) || buttons[1].contains(x, y) {
                     if buttons[1].contains(x, y) {
                         if let Some(c) = self.confirm.take() {
-                            if c.empty_trash {
-                                let handle = crate::ops::start_empty_trash(self.op_tx.clone());
-                                self.progress = Some(OpProgress {
-                                    done: 0,
-                                    total: 1,
-                                    current: "Emptying Trash…".into(),
-                                    handle,
-                                });
-                                self.overlay = Overlay::Operation;
-                            } else if c.delete_trash {
-                                self.delete_trash_selected();
-                            } else if let Some(plan) = c.plan {
-                                self.start_plan(plan);
-                            }
+                            self.run_confirmed(c);
                         }
                     } else {
                         self.confirm = None;
@@ -11168,6 +11178,20 @@ mod tests {
     }
 
     #[test]
+    fn operation_confirmation_is_a_general_setting() {
+        let rows = settings_rows(0);
+        assert!(
+            rows.iter().any(|r| r.key == SettingKey::ConfirmOperations),
+            "the opt-in operation confirmation must be reachable in Settings → General"
+        );
+        assert!(
+            setting_is_toggle(SettingKey::ConfirmOperations),
+            "a boolean setting must render as a switch"
+        );
+        assert!(!Config::default().confirm_operations);
+    }
+
+    #[test]
     fn mouse_buttons_map_to_history_navigation() {
         assert_eq!(mouse_navigation(8, 8, 9), Some(MouseNav::Back));
         assert_eq!(mouse_navigation(9, 8, 9), Some(MouseNav::Forward));
@@ -11619,6 +11643,7 @@ pub enum SettingKey {
     TrashVisible,
     NetworkVisible,
     DeleteKey,
+    ConfirmOperations,
     WindowPlacement,
     Terminal,
     MouseBack,
@@ -11641,6 +11666,22 @@ pub struct SettingRow {
     pub key: SettingKey,
     pub label: &'static str,
     pub desc: &'static str,
+}
+
+/// Boolean settings render as a switch instead of a value chip. Keep this in
+/// sync with `setting_value`'s `on_off` arms.
+pub fn setting_is_toggle(key: SettingKey) -> bool {
+    matches!(
+        key,
+        SettingKey::RestoreSession
+            | SettingKey::ShowHidden
+            | SettingKey::FkeyStrip
+            | SettingKey::Images
+            | SettingKey::Videos
+            | SettingKey::Diagnostics
+            | SettingKey::FoldersFirst
+            | SettingKey::ConfirmOperations
+    )
 }
 
 pub const KEYBOARD_CAT: usize = 5;
@@ -11714,6 +11755,11 @@ pub fn settings_rows(cat: usize) -> &'static [SettingRow] {
             key: SettingKey::DeleteKey,
             label: "Delete key",
             desc: "Move to Trash or delete permanently; Shift+Delete is always permanent",
+        },
+        SettingRow {
+            key: SettingKey::ConfirmOperations,
+            label: "Confirm operations",
+            desc: "Show the extra confirmation dialog before a file change starts",
         },
     ];
     const APPEARANCE: &[SettingRow] = &[
@@ -11917,6 +11963,7 @@ impl App {
                     "Trash".into()
                 }
             }
+            SettingKey::ConfirmOperations => on_off(self.cfg.confirm_operations),
             SettingKey::WindowPlacement => self.cfg.window_placement.label().into(),
             SettingKey::Terminal => self
                 .cfg
@@ -12046,6 +12093,9 @@ impl App {
             }
             SettingKey::DeleteKey => {
                 self.cfg.delete_key_permanent = !self.cfg.delete_key_permanent;
+            }
+            SettingKey::ConfirmOperations => {
+                self.cfg.confirm_operations = !self.cfg.confirm_operations;
             }
             SettingKey::FoldersFirst => {
                 let on = !self.cfg.folders_first;

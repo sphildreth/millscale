@@ -269,6 +269,10 @@ pub struct Config {
     pub trash_visible: bool,
     pub network_visible: bool,
     pub delete_key_permanent: bool,
+    /// Show the "confirm this operation" dialog before a plan starts. Off by
+    /// default: names typed into a prompt are already the user's confirmation,
+    /// and the conflict overlay still asks before overwriting anything.
+    pub confirm_operations: bool,
     pub window_placement: WindowPlacement,
     /// X11 mouse button numbers for history navigation. 8/9 are the standard
     /// X11 side buttons; 4/5 remain vertical wheel unless deliberately remapped.
@@ -317,6 +321,7 @@ impl Default for Config {
             trash_visible: true,
             network_visible: true,
             delete_key_permanent: false,
+            confirm_operations: false,
             window_placement: WindowPlacement::Restore,
             mouse_back_button: 8,
             mouse_forward_button: 9,
@@ -527,6 +532,7 @@ impl Config {
                 "trash_visible" => cfg.trash_visible = v != "false" && v != "0",
                 "network_visible" => cfg.network_visible = v != "false" && v != "0",
                 "delete_key_permanent" => cfg.delete_key_permanent = v == "true" || v == "1",
+                "confirm_operations" => cfg.confirm_operations = v == "true" || v == "1",
                 "window_placement" => match WindowPlacement::from_key(v) {
                     Some(p) => cfg.window_placement = p,
                     None => bad(&mut warnings),
@@ -707,6 +713,10 @@ impl Config {
         s.push_str(&format!(
             "delete_key_permanent = {}\n",
             self.delete_key_permanent
+        ));
+        s.push_str(&format!(
+            "confirm_operations = {}\n",
+            self.confirm_operations
         ));
         s.push_str(&format!(
             "window_placement = {}\n",
@@ -1237,6 +1247,26 @@ mod tests {
                 PathBuf::from("/tmp")
             )]
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn operation_confirmation_is_opt_in_and_round_trips() {
+        let dir = std::env::temp_dir().join(format!("ms-cfg-confirm-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config");
+        let mut cfg = Config::default();
+        assert!(!cfg.confirm_operations, "confirmation must default off");
+        cfg.save_to(&path).unwrap();
+        let (got, warns) = Config::load_from(&path);
+        assert!(warns.is_empty(), "{warns:?}");
+        assert!(!got.confirm_operations);
+        cfg.confirm_operations = true;
+        cfg.save_to(&path).unwrap();
+        let (got, warns) = Config::load_from(&path);
+        assert!(warns.is_empty(), "{warns:?}");
+        assert!(got.confirm_operations);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
