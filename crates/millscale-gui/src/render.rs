@@ -1474,16 +1474,17 @@ fn draw_pane(app: &App, p: &mut Pen, id: PaneId, pr: Rect) {
                 th::TEXT_DIM,
             );
         } else if tab.sort_pending {
+            let pct = tab.loaded_meta_count * 100 / tab.meta.len().max(1);
             let label = match tab.sort {
-                crate::model::SortKey::Mtime => "Sorting by modified time…",
-                _ => "Sorting by size…",
+                crate::model::SortKey::Mtime => format!("Sorting by modified time… ({pct}%)"),
+                _ => format!("Sorting by size… ({pct}%)"),
             };
             p.text_center(
                 p.m.type_.body,
                 false,
                 lr.x + lr.w / 2,
                 lr.y + lr.h / 2,
-                label,
+                &label,
                 th::TEXT_DIM,
             );
         } else if tab.len() == 0 {
@@ -1854,7 +1855,7 @@ fn draw_grid(app: &App, p: &mut Pen, id: PaneId, lr: Rect) {
                                 ("Decoding…", th::TEXT_FAINT)
                             }
                             _ => {
-                                let r = tab.reason.get(e).copied().unwrap_or(0);
+                                let r = tab.reason(e);
                                 if r != 0 {
                                     ("Unavailable", th::WARN)
                                 } else {
@@ -1904,7 +1905,7 @@ fn draw_grid(app: &App, p: &mut Pen, id: PaneId, lr: Rect) {
                 }
             }
             // Duration badge, bottom-right so it does not cover the caption.
-            let dur = tab.duration_ms.get(e).copied().unwrap_or(0);
+            let dur = tab.duration_ms(e);
             if dur > 0 && thumb.is_some() {
                 let label = fmt_duration(dur);
                 let tw = p.width(p.m.type_.tiny, true, &label) + 22;
@@ -1940,11 +1941,12 @@ fn draw_grid(app: &App, p: &mut Pen, id: PaneId, lr: Rect) {
                 fg,
             );
             let meta_base = name_base + 16;
-            let meta = if let Some(r) = tab.reason.get(e).copied().filter(|&r| r != 0) {
-                app.reason_text(r).to_string()
+            let reason = tab.reason(e);
+            let meta = if reason != 0 {
+                app.reason_text(reason).to_string()
             } else if m.loaded && !m.err && !is_dir {
                 if kind == Some(1) {
-                    let dims = tab.src_dims.get(e).copied().unwrap_or((0, 0));
+                    let dims = tab.src_dims(e);
                     if dims.0 > 0 {
                         format!("{} · {}×{}", fmt_size(m.size), dims.0, dims.1)
                     } else {
@@ -3389,7 +3391,7 @@ fn draw_quick(app: &App, p: &mut Pen) {
             th::TEXT,
         );
         let mut y = meta.y + 72;
-        let dims = tab.src_dims.get(e).copied().unwrap_or((0, 0));
+        let dims = tab.src_dims(e);
         let mut rows: Vec<(&str, String)> = vec![
             ("Type", type_label(tab.dtype(pos), tab.ext(pos))),
             (
@@ -3417,14 +3419,14 @@ fn draw_quick(app: &App, p: &mut Pen) {
                 },
             ),
         ];
-        if tab.kind.get(e).copied() == Some(1) {
-            let dur = tab.duration_ms.get(e).copied().unwrap_or(0);
+        if tab.kind(e) == 1 {
+            let dur = tab.duration_ms(e);
             rows.push(("Duration", fmt_duration(dur)));
             rows.push((
                 "Frame",
                 format!("representative still ({}%)", app.cfg.frame_pct),
             ));
-            let codec = tab.codec.get(e).cloned().unwrap_or_default();
+            let codec = tab.codec(e).to_string();
             if !codec.is_empty() {
                 rows.push(("Codec", codec));
             }
@@ -3465,13 +3467,14 @@ fn draw_quick(app: &App, p: &mut Pen) {
             pr.w - 16,
             th::TEXT_DIM,
         );
-        if let Some(r) = tab.reason.get(e).copied().filter(|&r| r != 0) {
+        let reason = tab.reason(e);
+        if reason != 0 {
             p.text_fit(
                 p.m.type_.tiny,
                 false,
                 meta.x + 12,
                 meta.bottom() - 10,
-                &format!("No preview: {}", app.reason_text(r)),
+                &format!("No preview: {}", app.reason_text(reason)),
                 meta.w - 24,
                 th::WARN,
             );
@@ -3552,7 +3555,7 @@ fn draw_props(app: &App, p: &mut Pen) {
     let name = tab.display_name(pos).to_string();
     let path = tab.path(pos);
     let m = tab.meta.get(e).copied().unwrap_or_default();
-    let dims = tab.src_dims.get(e).copied().unwrap_or((0, 0));
+    let dims = tab.src_dims(e);
     let thumb = tab.thumb_px(e);
     let mut y = r.y + 66;
     let thumb_r = Rect::new(r.x + 16, y, 150, 112);
@@ -3629,7 +3632,7 @@ fn draw_props(app: &App, p: &mut Pen) {
         ),
         (
             "Kind",
-            if tab.kind.get(e).copied() == Some(1) {
+            if tab.kind(e) == 1 {
                 "video".into()
             } else if tab.is_dir(pos) {
                 "folder".into()
@@ -3639,21 +3642,21 @@ fn draw_props(app: &App, p: &mut Pen) {
         ),
         (
             "Duration",
-            if tab.kind.get(e).copied() == Some(1) {
-                let d = tab.duration_ms.get(e).copied().unwrap_or(0);
+            if tab.kind(e) == 1 {
+                let d = tab.duration_ms(e);
                 if d > 0 { fmt_duration(d) } else { "…".into() }
             } else {
                 "—".into()
             },
         ),
-        (
-            "Codec",
-            tab.codec
-                .get(e)
-                .cloned()
-                .filter(|c| !c.is_empty())
-                .unwrap_or_else(|| "—".into()),
-        ),
+        ("Codec", {
+            let c = tab.codec(e);
+            if c.is_empty() {
+                "—".into()
+            } else {
+                c.to_string()
+            }
+        }),
         (
             "Mode",
             if m.loaded {

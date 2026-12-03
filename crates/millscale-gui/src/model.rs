@@ -152,6 +152,22 @@ impl History {
     }
 }
 
+/// Per-entry media state, allocated only when an entry acquires media
+/// information. Keeping this sparse avoids nine vectors over every entry in a
+/// million-entry directory that contains no media at all.
+#[derive(Clone, Default)]
+pub struct EntryMedia {
+    pub thumb: Option<ThumbPx>,
+    pub retry_at: Option<Instant>,
+    pub attempts: u8,
+    pub decode_path: &'static str,
+    pub kind: u8,
+    pub duration_ms: u32,
+    pub codec: String,
+    pub reason: u16,
+    pub src_dims: (u32, u32),
+}
+
 pub struct Tab {
     pub key: TabId,
     pub cwd: PathBuf,
@@ -164,17 +180,18 @@ pub struct Tab {
     pub view: Vec<u32>,
     pub meta: Vec<Meta>,
     pub thumbs: Vec<ThumbState>,
-    pub thumb_img: Vec<Option<ThumbPx>>,
-    pub retry_at: Vec<Option<Instant>>,
-    pub attempts: Vec<u8>,
+    /// Sparse per-entry media state; absent entries use defaults.
+    pub media: std::collections::HashMap<u32, EntryMedia>,
     pub preview_img: Option<ThumbPx>,
     pub preview_entry: Option<usize>,
-    pub decode_path: Vec<&'static str>,
-    pub kind: Vec<u8>,
-    pub duration_ms: Vec<u32>,
-    pub codec: Vec<String>,
-    pub reason: Vec<u16>,
-    pub src_dims: Vec<(u32, u32)>,
+    /// Next entry index the metadata batch scheduler will inspect.
+    pub meta_cursor: usize,
+    /// Number of entries whose metadata has arrived.
+    pub loaded_meta_count: usize,
+    /// Number of full resort passes, observable in tests.
+    pub resort_count: u64,
+    /// Last incremental metadata-dependent resort, for throttling.
+    pub last_meta_resort: Instant,
 
     pub sort: SortKey,
     pub desc: bool,
@@ -230,17 +247,14 @@ impl Tab {
             view: Vec::new(),
             meta: Vec::new(),
             thumbs: Vec::new(),
-            thumb_img: Vec::new(),
-            retry_at: Vec::new(),
-            attempts: Vec::new(),
+            media: std::collections::HashMap::new(),
             preview_img: None,
             preview_entry: None,
-            decode_path: Vec::new(),
-            kind: Vec::new(),
-            duration_ms: Vec::new(),
-            codec: Vec::new(),
-            reason: Vec::new(),
-            src_dims: Vec::new(),
+            meta_cursor: 0,
+            loaded_meta_count: 0,
+            resort_count: 0,
+            last_meta_resort: Instant::now(),
+
             sort: SortKey::Name,
             desc: false,
             folders_first: true,
@@ -385,24 +399,10 @@ impl Tab {
         self.meta.resize(n, Meta::default());
         self.thumbs.clear();
         self.thumbs.resize(n, ThumbState::None);
-        self.thumb_img.clear();
-        self.thumb_img.resize_with(n, || None);
-        self.retry_at.clear();
-        self.retry_at.resize(n, None);
-        self.attempts.clear();
-        self.attempts.resize(n, 0);
-        self.decode_path.clear();
-        self.decode_path.resize(n, "");
-        self.kind.clear();
-        self.kind.resize(n, 0);
-        self.duration_ms.clear();
-        self.duration_ms.resize(n, 0);
-        self.codec.clear();
-        self.codec.resize(n, String::new());
-        self.reason.clear();
-        self.reason.resize(n, 0);
-        self.src_dims.clear();
-        self.src_dims.resize(n, (0, 0));
+        self.media.clear();
+        self.meta_cursor = 0;
+        self.loaded_meta_count = 0;
+        self.last_meta_resort = Instant::now();
         self.selected.clear();
         self.anchor = None;
         self.view.clear();
@@ -465,6 +465,7 @@ impl Tab {
     /// Rebuild the filtered/sorted display order. The sort pass runs over
     /// entries; the filter pass is a cheap linear scan.
     pub fn resort(&mut self) {
+        self.resort_count = self.resort_count.saturating_add(1);
         let n = self.order.len();
         if n == 0 {
             self.view.clear();
@@ -628,8 +629,10 @@ impl Tab {
             self.thumb_h = h;
             self.last_thumb_w = 0;
             self.thumbs.iter_mut().for_each(|s| *s = ThumbState::None);
-            self.retry_at.iter_mut().for_each(|r| *r = None);
-            self.attempts.iter_mut().for_each(|a| *a = 0);
+            for m in self.media.values_mut() {
+                m.retry_at = None;
+                m.attempts = 0;
+            }
         }
         self.thumb = preset;
     }
@@ -638,8 +641,38 @@ impl Tab {
         ThumbSize::cell_for(self.thumb_w, self.thumb_h)
     }
 
+    #[inline]
+    pub fn media(&self, e: usize) -> Option<&EntryMedia> {
+        self.media.get(&(e as u32))
+    }
+
+    /// Mutable media record, created on first use.
+    pub fn media_mut(&mut self, e: usize) -> &mut EntryMedia {
+        self.media.entry(e as u32).or_default()
+    }
+
     pub fn thumb_px(&self, e: usize) -> Option<&ThumbPx> {
-        self.thumb_img.get(e).and_then(|o| o.as_ref())
+        self.media(e).and_then(|m| m.thumb.as_ref())
+    }
+
+    pub fn kind(&self, e: usize) -> u8 {
+        self.media(e).map(|m| m.kind).unwrap_or(0)
+    }
+
+    pub fn duration_ms(&self, e: usize) -> u32 {
+        self.media(e).map(|m| m.duration_ms).unwrap_or(0)
+    }
+
+    pub fn codec(&self, e: usize) -> &str {
+        self.media(e).map(|m| m.codec.as_str()).unwrap_or("")
+    }
+
+    pub fn reason(&self, e: usize) -> u16 {
+        self.media(e).map(|m| m.reason).unwrap_or(0)
+    }
+
+    pub fn src_dims(&self, e: usize) -> (u32, u32) {
+        self.media(e).map(|m| m.src_dims).unwrap_or((0, 0))
     }
 }
 
@@ -1009,6 +1042,30 @@ mod tests {
     }
 
     #[test]
+    fn install_leaves_sparse_media_map_empty() {
+        use millscale_io::dirent::Ent;
+        let mut t = Tab::new(1, PathBuf::from("/"), false, ThumbSize::Medium);
+        let n = 10_000usize;
+        let mut table = NameTable::with_capacity(n);
+        let mut off = 0u32;
+        for i in 0..n {
+            let name = format!("file{i:05}.txt");
+            table.names.extend_from_slice(name.as_bytes());
+            table.names.push(0);
+            table.ents.push(Ent {
+                off,
+                len: name.len() as u32,
+                dtype: millscale_io::DT_REG,
+            });
+            off += name.len() as u32 + 1;
+        }
+        t.install(table, (0..n as u32).collect());
+        assert!(t.media.is_empty(), "no per-entry media may be allocated");
+        assert_eq!(t.media.capacity(), 0);
+        assert_eq!(t.thumbs.len(), n, "thumbnail state stays dense at 1 byte");
+    }
+
+    #[test]
     fn layout_arrange_never_produces_negative_or_overlapping_panes_on_tiny_areas() {
         let ids = [1u64, 2, 3, 4];
         for preset in [
@@ -1272,31 +1329,34 @@ mod tests {
     fn set_thumb_box_keeps_existing_pixels_until_replacement_and_resets_state_to_none() {
         let mut t = Tab::new(1, PathBuf::from("/"), false, ThumbSize::Medium);
         t.install(table_of(&["a"]), vec![0]);
-        t.thumb_img[0] = Some((Arc::new(vec![0xff00_0000]), 1, 1));
+        {
+            let m = t.media_mut(0);
+            m.thumb = Some((Arc::new(vec![0xff00_0000]), 1, 1));
+            m.attempts = 3;
+            m.retry_at = Some(Instant::now());
+        }
         t.thumbs[0] = ThumbState::Ready;
-        t.attempts[0] = 3;
-        t.retry_at[0] = Some(Instant::now());
         t.set_thumb_box(240, 180, ThumbSize::Xxl);
         assert_eq!(t.thumbs[0], ThumbState::None, "decode state is requeued");
         assert!(
-            t.thumb_img[0].is_some(),
+            t.media(0).and_then(|m| m.thumb.as_ref()).is_some(),
             "the old thumbnail stays visible until replaced"
         );
         assert_eq!((t.thumb_w, t.thumb_h), (240, 180));
-        assert_eq!(t.attempts[0], 0);
-        assert!(t.retry_at[0].is_none());
+        assert_eq!(t.media(0).map(|m| m.attempts), Some(0));
+        assert!(t.media(0).and_then(|m| m.retry_at).is_none());
     }
 
     #[test]
     fn set_thumb_box_preview_leaves_thumb_states_untouched_during_drag() {
         let mut t = Tab::new(1, PathBuf::from("/"), false, ThumbSize::Medium);
         t.install(table_of(&["a"]), vec![0]);
-        t.thumb_img[0] = Some((Arc::new(vec![0xff00_0000]), 1, 1));
+        t.media_mut(0).thumb = Some((Arc::new(vec![0xff00_0000]), 1, 1));
         t.thumbs[0] = ThumbState::Ready;
         t.set_thumb_box_preview(200, 150, ThumbSize::Large);
         assert_eq!((t.thumb_w, t.thumb_h), (200, 150));
         assert_eq!(t.thumbs[0], ThumbState::Ready, "drag must not requeue");
-        assert!(t.thumb_img[0].is_some());
+        assert!(t.media(0).and_then(|m| m.thumb.as_ref()).is_some());
     }
 
     #[test]

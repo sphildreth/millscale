@@ -85,6 +85,9 @@ pub struct ScanReq {
     pub key: u64,
     pub generation: u64,
     pub path: PathBuf,
+    /// Build the worker-side name index only when the tab will use it. Size,
+    /// modified-time and type sorts apply their own order on the UI side.
+    pub sort_by_name: bool,
 }
 
 pub struct MetaReq {
@@ -193,7 +196,12 @@ impl Work {
                             Err(e) => (NameTable::default(), Some(e)),
                         };
                         let enum_ms = t0.elapsed().as_secs_f64() * 1000.0;
-                        let order: Vec<u32> = SortedIndex::build(&table).order.clone();
+                        let order: Vec<u32> = if req.sort_by_name {
+                            // Move the built order: no clone of a million-entry index.
+                            SortedIndex::build(&table).order
+                        } else {
+                            (0..table.len() as u32).collect()
+                        };
                         if tx
                             .send(Msg::Scanned {
                                 key: req.key,
@@ -357,7 +365,7 @@ impl Work {
     }
 
     /// Returns false when the bounded pool is saturated; the caller retries.
-    pub fn scan(&self, key: u64, generation: u64, path: PathBuf) -> bool {
+    pub fn scan(&self, key: u64, generation: u64, path: PathBuf, sort_by_name: bool) -> bool {
         if self.pending_scan.load(Ordering::Relaxed) >= self.scan_cap {
             return false;
         }
@@ -368,6 +376,7 @@ impl Work {
                 key,
                 generation,
                 path,
+                sort_by_name,
             })
             .is_err()
         {

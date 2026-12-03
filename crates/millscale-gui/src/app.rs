@@ -2914,20 +2914,14 @@ impl App {
         };
         if !meta.loaded
             || tab.thumbs.get(entry) == Some(&ThumbState::Queued)
-            || tab
-                .thumb_img
-                .get(entry)
-                .map(|t| t.is_some())
-                .unwrap_or(false)
+            || tab.thumb_px(entry).is_some()
         {
             return;
         }
         if tab
-            .retry_at
-            .get(entry)
-            .and_then(|r| *r)
-            .map(|at| at > Instant::now())
-            .unwrap_or(false)
+            .media(entry)
+            .and_then(|m| m.retry_at)
+            .is_some_and(|at| at > Instant::now())
         {
             return;
         }
@@ -3527,7 +3521,11 @@ impl App {
     /// Submit a directory scan and fail visibly if the bounded scan pool is
     /// saturated, instead of leaving a tab "scanning" forever.
     fn scan_now(&mut self, key: TabId, generation: u64, path: PathBuf) {
-        if !self.work.scan(key, generation, path)
+        let sort_by_name = self
+            .tab_by_key(key)
+            .map(|t| t.sort == SortKey::Name)
+            .unwrap_or(true);
+        if !self.work.scan(key, generation, path, sort_by_name)
             && let Some(t) = self.tab_by_key_mut(key)
         {
             t.scanning = false;
@@ -3562,17 +3560,11 @@ impl App {
         tab.view.clear();
         tab.meta.clear();
         tab.thumbs.clear();
-        tab.thumb_img.clear();
-        tab.retry_at.clear();
-        tab.attempts.clear();
+        tab.media.clear();
         tab.preview_img = None;
         tab.preview_entry = None;
-        tab.decode_path.clear();
-        tab.kind.clear();
-        tab.duration_ms.clear();
-        tab.codec.clear();
-        tab.reason.clear();
-        tab.src_dims.clear();
+        tab.meta_cursor = 0;
+        tab.loaded_meta_count = 0;
         tab.full_meta = false;
         tab.sort_pending = false;
         tab.last_preview = 0;
@@ -3710,6 +3702,7 @@ impl App {
         }
         tab.sort = key;
         tab.full_meta = false;
+        tab.meta_cursor = 0;
         tab.sort_pending = tab.len() > 0
             && matches!(key, SortKey::Size | SortKey::Mtime)
             && !tab.meta.iter().all(|m| m.loaded);
@@ -3732,6 +3725,7 @@ impl App {
             tab.sort = key;
             tab.desc = false;
             tab.full_meta = false;
+            tab.meta_cursor = 0;
             tab.sort_pending = tab.len() > 0
                 && matches!(key, SortKey::Size | SortKey::Mtime)
                 && !tab.meta.iter().all(|m| m.loaded);
@@ -10118,21 +10112,24 @@ impl App {
                     || t.last_meta_tick.elapsed() < Duration::from_millis(12)
                 {
                     None
-                } else if t.sort != SortKey::Name && !t.full_meta {
+                } else if matches!(t.sort, SortKey::Size | SortKey::Mtime) && !t.full_meta {
+                    // Walk every entry exactly once. The cursor makes repeated
+                    // scheduling ticks O(1) instead of rescanning from zero.
                     let mut batch: Vec<(u32, Box<[u8]>)> = Vec::new();
-                    for e in 0..t.table.ents.len() {
+                    while t.meta_cursor < t.table.ents.len() && batch.len() < 4096 {
+                        let e = t.meta_cursor;
+                        t.meta_cursor += 1;
                         if !t.meta[e].loaded {
                             let name = t.table.ents[e].name(&t.table);
                             let mut b = name.to_vec();
                             b.push(0);
                             batch.push((e as u32, b.into_boxed_slice()));
-                            if batch.len() >= 4096 {
-                                break;
-                            }
                         }
                     }
                     if batch.is_empty() {
-                        t.full_meta = true;
+                        if t.meta_cursor >= t.table.ents.len() {
+                            t.full_meta = true;
+                        }
                         None
                     } else {
                         t.last_meta_tick = now;
@@ -10199,8 +10196,10 @@ impl App {
                             *st = ThumbState::None;
                         }
                     }
-                    t.attempts.fill(0);
-                    t.retry_at.fill(None);
+                    for m in t.media.values_mut() {
+                        m.attempts = 0;
+                        m.retry_at = None;
+                    }
                     width_changed = true;
                 }
             }
@@ -10293,7 +10292,7 @@ impl App {
                 if !t.meta[e].loaded || t.thumbs[e] != ThumbState::None {
                     continue;
                 }
-                if let Some(at) = t.retry_at[e]
+                if let Some(at) = t.media(e).and_then(|m| m.retry_at)
                     && at > now
                 {
                     continue;
@@ -10360,7 +10359,7 @@ impl App {
                                 tab.meta.get(entry as usize).map(|m| m.mtime).unwrap_or(0);
                             let src_dev = tab.meta.get(entry as usize).map(|m| m.dev).unwrap_or(0);
                             let src_ino = tab.meta.get(entry as usize).map(|m| m.ino).unwrap_or(0);
-                            let frame_pct = if tab.kind.get(entry as usize) == Some(&1) {
+                            let frame_pct = if tab.kind(entry as usize) == 1 {
                                 self.cfg.frame_pct
                             } else {
                                 0
@@ -10554,11 +10553,15 @@ impl App {
                         .meta_per_entry_us
                         .push(meta_ms * 1000.0 / items.len() as f64);
                 }
+                let pane_id = self.pane_of_tab(key);
                 let Some(tab) = self.tab_by_key_mut(key) else {
                     return;
                 };
                 for (idx, size, mtime, mode, uid, gid, ok, dev, ino) in items {
                     if let Some(m) = tab.meta.get_mut(idx as usize) {
+                        if !m.loaded {
+                            tab.loaded_meta_count += 1;
+                        }
                         m.size = size;
                         m.mtime = mtime;
                         m.mode = mode;
@@ -10571,13 +10574,38 @@ impl App {
                     }
                 }
                 tab.invalidate_selected_bytes();
-                if tab.sort_pending && tab.meta.iter().all(|m| m.loaded) {
-                    tab.sort_pending = false;
-                }
-                if tab.sort != SortKey::Name {
-                    tab.resort();
-                    self.invalidate_all();
+                // O(1) completion check; never scan a million metadata rows.
+                let all_loaded = tab.loaded_meta_count >= tab.meta.len();
+                let mut footer_dirty = false;
+                if tab.sort_pending {
+                    if all_loaded {
+                        tab.sort_pending = false;
+                        tab.full_meta = true;
+                        tab.resort();
+                        self.invalidate_all();
+                    } else if tab.last_meta_resort.elapsed() >= Duration::from_millis(200) {
+                        // Keep the progress label live without sorting 1M rows
+                        // once per 4096-entry batch.
+                        tab.last_meta_resort = Instant::now();
+                        footer_dirty = true;
+                    }
+                } else if matches!(tab.sort, SortKey::Size | SortKey::Mtime) {
+                    if all_loaded || tab.last_meta_resort.elapsed() >= Duration::from_millis(250) {
+                        tab.last_meta_resort = Instant::now();
+                        tab.resort();
+                        self.invalidate_all();
+                    }
                 } else {
+                    // Name and Type sorting never depend on statx metadata.
+                    self.dirty_list_for(key);
+                }
+                if footer_dirty {
+                    if let Some(p) = pane_id {
+                        self.dirty.push(self.pane_footer_rect(p));
+                    }
+                    self.dirty.push(self.chrome().status);
+                    // The percentage label is centred in the list body, so it
+                    // must be repainted with the throttled progress update.
                     self.dirty_list_for(key);
                 }
             }
@@ -10760,29 +10788,34 @@ impl App {
                 {
                     {
                         if is_preview {
-                            tab.preview_img = Some((px.clone(), w, h));
+                            let m = tab.media_mut(entry);
+                            m.thumb = Some((px.clone(), w, h));
+                            m.decode_path = path.label();
+                            m.kind = kind;
+                            m.duration_ms = duration_ms;
+                            m.codec = codec.clone();
+                            m.reason = 0;
+                            if let Some(d) = src_dims {
+                                m.src_dims = d;
+                            }
+                            tab.preview_img = Some((px, w, h));
                             tab.preview_entry = Some(entry);
-                            if let Some(d) = src_dims {
-                                tab.src_dims[entry] = d;
-                            }
-                            tab.decode_path[entry] = path.label();
-                            tab.kind[entry] = kind;
-                            tab.duration_ms[entry] = duration_ms;
-                            tab.codec[entry] = codec.clone();
-                            tab.reason[entry] = 0;
                         } else {
-                            tab.thumb_img[entry] = Some((px, w, h));
-                            tab.thumbs[entry] = ThumbState::Ready;
-                            tab.decode_path[entry] = path.label();
-                            if let Some(d) = src_dims {
-                                tab.src_dims[entry] = d;
+                            {
+                                let m = tab.media_mut(entry);
+                                m.thumb = Some((px, w, h));
+                                m.decode_path = path.label();
+                                m.attempts = 0;
+                                m.retry_at = None;
+                                m.kind = kind;
+                                m.duration_ms = duration_ms;
+                                m.codec = codec;
+                                m.reason = 0;
+                                if let Some(d) = src_dims {
+                                    m.src_dims = d;
+                                }
                             }
-                            tab.attempts[entry] = 0;
-                            tab.retry_at[entry] = None;
-                            tab.kind[entry] = kind;
-                            tab.duration_ms[entry] = duration_ms;
-                            tab.codec[entry] = codec;
-                            tab.reason[entry] = 0;
+                            tab.thumbs[entry] = ThumbState::Ready;
                         }
                     }
                 }
@@ -10804,20 +10837,23 @@ impl App {
                 let mut terminal = false;
                 if let Some(tab) = self.tab_by_key_mut(key) {
                     if entry < tab.thumbs.len() {
-                        tab.reason[entry] = rid;
-                        tab.attempts[entry] =
-                            tab.attempts[entry].saturating_add(attempts_hint.max(1));
-                        if tab.attempts[entry] >= MAX_THUMB_ATTEMPTS {
+                        let attempts = {
+                            let m = tab.media_mut(entry);
+                            m.reason = rid;
+                            m.attempts = m.attempts.saturating_add(attempts_hint.max(1));
+                            m.attempts
+                        };
+                        if attempts >= MAX_THUMB_ATTEMPTS {
                             // Bounded backoff: a repeatedly failing transient
                             // decode becomes terminal instead of retrying forever.
+                            tab.media_mut(entry).retry_at = None;
                             tab.thumbs[entry] = ThumbState::Failed;
-                            tab.retry_at[entry] = None;
                             terminal = true;
                         } else {
                             tab.thumbs[entry] = ThumbState::None;
-                            let mult = 1u32 << (tab.attempts[entry].min(4) as u32);
+                            let mult = 1u32 << (attempts.min(4) as u32);
                             delay = after.mul_f32(mult as f32);
-                            tab.retry_at[entry] = Some(Instant::now() + delay);
+                            tab.media_mut(entry).retry_at = Some(Instant::now() + delay);
                         }
                     }
                     if is_preview {
@@ -10840,9 +10876,9 @@ impl App {
                 let rid = self.intern_reason(&reason);
                 if let Some(tab) = self.tab_by_key_mut(key) {
                     if entry < tab.thumbs.len() {
-                        tab.reason[entry] = rid;
+                        tab.media_mut(entry).reason = rid;
+                        tab.media_mut(entry).retry_at = None;
                         tab.thumbs[entry] = ThumbState::Failed;
-                        tab.retry_at[entry] = None;
                     }
                     if is_preview {
                         tab.preview_img = None;
@@ -12047,8 +12083,8 @@ mod tests {
         ));
         let tab = app.active_tab().unwrap();
         assert_eq!(tab.thumbs[0], ThumbState::Failed);
-        assert!(tab.retry_at[0].is_none());
-        assert_eq!(app.reason_text(tab.reason[0]), "unsupported format");
+        assert!(tab.media(0).and_then(|m| m.retry_at).is_none());
+        assert_eq!(app.reason_text(tab.reason(0)), "unsupported format");
         assert!(
             !app.dirty_all,
             "a terminal cell failure must not repaint the window"
@@ -12078,7 +12114,114 @@ mod tests {
             ThumbState::Failed,
             "the attempt cap must end the retry loop"
         );
-        assert!(tab.retry_at[0].is_none());
+        assert!(tab.media(0).and_then(|m| m.retry_at).is_none());
+    }
+
+    fn install_many_entries(app: &mut App, n: usize) {
+        use millscale_io::dirent::Ent;
+        let mut table = millscale_io::NameTable::with_capacity(n);
+        let mut off = 0u32;
+        for i in 0..n {
+            let name = format!("file{i:05}.txt");
+            table.names.extend_from_slice(name.as_bytes());
+            table.names.push(0);
+            table.ents.push(Ent {
+                off,
+                len: name.len() as u32,
+                dtype: millscale_io::DT_REG,
+            });
+            off += name.len() as u32 + 1;
+        }
+        let id = app.active;
+        let tab = app.pane_mut(id).unwrap().tab_mut();
+        tab.install(table, (0..n as u32).collect());
+    }
+
+    fn meta_batch(start: usize, count: usize) -> Vec<crate::work::StatRow> {
+        (start..start + count)
+            .map(|i| {
+                (
+                    i as u32,
+                    (10_000 - i) as u64, // reverse order forces a real sort
+                    0,
+                    0o100_644,
+                    0,
+                    0,
+                    true,
+                    0,
+                    0,
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn streaming_meta_batches_under_sort_pending_resort_exactly_once() {
+        let mut app = test_app(900, 700);
+        install_many_entries(&mut app, 10_000);
+        let key = app.active_tab().unwrap().key;
+        let generation = app.work.gens.current(key);
+        {
+            let id = app.active;
+            let tab = app.pane_mut(id).unwrap().tab_mut();
+            tab.sort = SortKey::Size;
+            tab.folders_first = false;
+            tab.sort_pending = true;
+            tab.resort_count = 0;
+        }
+        for (start, count) in [(0usize, 4096usize), (4096, 4096), (8192, 1808)] {
+            app.handle_msg(Msg::Meta {
+                key,
+                generation,
+                items: meta_batch(start, count),
+                meta_ms: 1.0,
+            });
+            let tab = app.active_tab().unwrap();
+            let expected_resorts = usize::from(start == 8192);
+            assert_eq!(
+                tab.resort_count as usize, expected_resorts,
+                "batch at {start} must not resort early"
+            );
+        }
+        let tab = app.active_tab().unwrap();
+        assert!(!tab.sort_pending);
+        assert!(tab.full_meta);
+        assert_eq!(tab.resort_count, 1);
+        let sizes: Vec<u64> = tab
+            .view
+            .iter()
+            .map(|&e| tab.meta[e as usize].size)
+            .collect();
+        assert!(
+            sizes.windows(2).all(|w| w[0] <= w[1]),
+            "the final view must be globally sorted by size"
+        );
+    }
+
+    #[test]
+    fn type_sort_never_resorts_on_metadata_arrival() {
+        let mut app = test_app(900, 700);
+        install_test_entries(&mut app, &["a.txt", "b.jpg", "c"]);
+        let key = app.active_tab().unwrap().key;
+        let generation = app.work.gens.current(key);
+        {
+            let id = app.active;
+            let tab = app.pane_mut(id).unwrap().tab_mut();
+            tab.sort = SortKey::Type;
+            tab.resort();
+            tab.resort_count = 0;
+        }
+        app.handle_msg(Msg::Meta {
+            key,
+            generation,
+            items: meta_batch(0, 3),
+            meta_ms: 1.0,
+        });
+        assert_eq!(
+            app.active_tab().unwrap().resort_count,
+            0,
+            "Type sorting depends on filename extension, not statx"
+        );
     }
 
     #[test]
@@ -13303,7 +13446,7 @@ impl App {
                 for pane in &mut self.panes {
                     for tab in &mut pane.tabs {
                         tab.last_thumb_w = 0;
-                        tab.thumb_img.iter_mut().for_each(|i| *i = None);
+                        tab.media.clear();
                         tab.thumbs.iter_mut().for_each(|s| *s = ThumbState::None);
                     }
                 }
@@ -13424,15 +13567,23 @@ impl App {
     fn invalidate_video_thumbs(&mut self) {
         for p in &mut self.panes {
             for t in &mut p.tabs {
-                for e in 0..t.thumbs.len() {
-                    if t.kind.get(e).copied() == Some(1) {
-                        t.thumb_img[e] = None;
-                        t.thumbs[e] = ThumbState::None;
-                        t.retry_at[e] = None;
-                        t.attempts[e] = 0;
+                let videos: Vec<u32> = t
+                    .media
+                    .iter()
+                    .filter(|(_, m)| m.kind == 1)
+                    .map(|(e, _)| *e)
+                    .collect();
+                for e in videos {
+                    if let Some(m) = t.media.get_mut(&e) {
+                        m.thumb = None;
+                        m.retry_at = None;
+                        m.attempts = 0;
+                    }
+                    if let Some(st) = t.thumbs.get_mut(e as usize) {
+                        *st = ThumbState::None;
                     }
                 }
-                if t.preview_entry.and_then(|e| t.kind.get(e).copied()) == Some(1) {
+                if t.preview_entry.is_some_and(|e| t.kind(e) == 1) {
                     t.preview_img = None;
                     t.preview_entry = None;
                     t.last_preview = 0;
@@ -13450,17 +13601,24 @@ impl App {
                 // pass must never overwrite another pane's chosen size.
                 // Turning a media class off hides its already-decoded images,
                 // not just future requests.
-                for e in 0..t.thumbs.len() {
-                    let kind = t.kind.get(e).copied().unwrap_or(0);
-                    let disabled =
-                        (kind == 0 && !self.cfg.images) || (kind == 1 && !self.cfg.videos);
-                    if disabled {
-                        t.thumb_img[e] = None;
-                        t.thumbs[e] = ThumbState::None;
+                let disabled: Vec<u32> = t
+                    .media
+                    .iter()
+                    .filter(|(_, m)| {
+                        (m.kind == 0 && !self.cfg.images) || (m.kind == 1 && !self.cfg.videos)
+                    })
+                    .map(|(e, _)| *e)
+                    .collect();
+                for e in disabled {
+                    if let Some(m) = t.media.get_mut(&e) {
+                        m.thumb = None;
+                    }
+                    if let Some(st) = t.thumbs.get_mut(e as usize) {
+                        *st = ThumbState::None;
                     }
                 }
                 if let Some(pe) = t.preview_entry {
-                    let kind = t.kind.get(pe).copied().unwrap_or(0);
+                    let kind = t.kind(pe);
                     if (kind == 0 && !self.cfg.images) || (kind == 1 && !self.cfg.videos) {
                         t.preview_img = None;
                         t.preview_entry = None;
