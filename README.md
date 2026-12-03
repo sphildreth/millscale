@@ -174,7 +174,13 @@ are no published packages or releases yet; build from source.
 - There is no video playback, audio decode, timeline scrubber or transcoding.
 - Archive browsing without extraction is not yet provided. Archives are created
   and extracted natively through the fuzzed `millscale-archive` crate.
-- DnD is copy-only at the source; move negotiation is not yet implemented.
+- Outgoing drag-and-drop negotiates **Copy only on X11**; move negotiation there
+  is not implemented. On Wayland the source offers Copy and Move. When a
+  destination accepts **Move**, Millscale moves its own originals to Trash rather
+  than deleting them, because the trigger is a drag gesture rather than an
+  explicit delete. True `mv` semantics are opt-in through
+  **Settings → Desktop → Drag-out move**. Incoming drags are always treated as
+  copies; dropping into Millscale never removes the source's files.
 
 ## Screenshots
 

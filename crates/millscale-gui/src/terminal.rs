@@ -101,19 +101,37 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let fake = dir.join("fake-terminal");
         let log = dir.join("fake-terminal.cwd");
-        std::fs::write(&fake, b"#!/bin/sh\npwd > \"$0.cwd\"\n").unwrap();
+        // Sentinel written last: `pwd > file` can be observed as an existing but
+        // still-empty file, and the fake terminal is a real child we cannot
+        // wait on because `spawn_in` returns its handle. The old 1 s budget with
+        // an unconditional `read_to_string(...).unwrap()` failed as a confusing
+        // "No such file or directory" whenever the scheduler was busy.
+        std::fs::write(
+            &fake,
+            b"#!/bin/sh\npwd > \"$0.cwd\"\nsync 2>/dev/null || true\n: > \"$0.done\"\n",
+        )
+        .unwrap();
         std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
         let launch = spawn_in(&dir, Some(&fake)).unwrap();
         assert_eq!(launch.program, fake);
-        for _ in 0..100 {
-            if log.exists() {
+        let done = dir.join("fake-terminal.done");
+        let mut launched = false;
+        for _ in 0..3_000 {
+            if done.exists() {
+                launched = true;
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
+        assert!(
+            launched,
+            "the fake terminal never completed within 30 s of spawning it; the test host was \
+             too loaded to judge terminal hand-off"
+        );
         assert_eq!(
             std::fs::read_to_string(&log).unwrap().trim(),
-            dir.display().to_string()
+            dir.display().to_string(),
+            "the terminal must start in the requested directory"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

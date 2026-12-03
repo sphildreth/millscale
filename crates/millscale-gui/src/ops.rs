@@ -248,6 +248,7 @@ fn run(plan: Plan, tx: Sender<Msg>, cancel: Arc<AtomicBool>) {
     }
 }
 
+#[derive(Debug)]
 enum OpError {
     Cancelled,
     Failed(String),
@@ -1093,47 +1094,55 @@ fn trash(
     for (i, source) in plan.sources.iter().enumerate() {
         check_cancel(cancel)?;
         let root = trash_root_for(source)?;
-        let files = root.join("files");
-        let info = root.join("info");
-        fs::create_dir_all(&files)?;
-        fs::create_dir_all(&info)?;
         let _ = tx.send(Msg::Progress {
             done: i as u32,
             total,
             current: source.display().to_string(),
         });
-        let name = unique_trash_name(&files, &info, source.file_name());
-        let dest = files.join(&name);
-        let info_path = info.join(format!("{name}.trashinfo"));
-        let body = format!(
-            "[Trash Info]\nPath={}\nDeletionDate={}\n",
-            percent_encode_path(source),
-            utc_timestamp()
-        );
-        let temp_info = info.join(format!(".{name}.{}.tmp", std::process::id()));
-        fs::write(&temp_info, body)?;
-        fs::rename(source, &dest).map_err(|e| {
-            let _ = fs::remove_file(&temp_info);
-            OpError::Failed(format!(
-                "cannot move {} to Trash: {e}. No permanent deletion was attempted.",
-                source.display()
-            ))
-        })?;
-        if let Err(e) = fs::rename(&temp_info, &info_path) {
-            let _ = fs::rename(&dest, source);
-            let _ = fs::remove_file(&temp_info);
-            return Err(OpError::Failed(format!(
-                "cannot write Trash metadata for {}: {e}; source restored",
-                source.display()
-            )));
-        }
-        undo.push(Undo::Restore {
-            info: info_path,
-            path: dest,
-        });
-        summary.completed += 1;
+        summary.completed += usize::from(trash_one(source, &root, undo)?);
     }
     Ok(summary)
+}
+
+/// Move one source into an explicit freedesktop Trash root and record the
+/// reversal. Takes the root as an argument (like `empty_trash_contents`) so the
+/// recoverability contract is testable without ever touching the operator's
+/// real Trash.
+fn trash_one(source: &Path, root: &Path, undo: &mut Vec<Undo>) -> Result<bool, OpError> {
+    let files = root.join("files");
+    let info = root.join("info");
+    fs::create_dir_all(&files)?;
+    fs::create_dir_all(&info)?;
+    let name = unique_trash_name(&files, &info, source.file_name());
+    let dest = files.join(&name);
+    let info_path = info.join(format!("{name}.trashinfo"));
+    let body = format!(
+        "[Trash Info]\nPath={}\nDeletionDate={}\n",
+        percent_encode_path(source),
+        utc_timestamp()
+    );
+    let temp_info = info.join(format!(".{name}.{}.tmp", std::process::id()));
+    fs::write(&temp_info, body)?;
+    fs::rename(source, &dest).map_err(|e| {
+        let _ = fs::remove_file(&temp_info);
+        OpError::Failed(format!(
+            "cannot move {} to Trash: {e}. No permanent deletion was attempted.",
+            source.display()
+        ))
+    })?;
+    if let Err(e) = fs::rename(&temp_info, &info_path) {
+        let _ = fs::rename(&dest, source);
+        let _ = fs::remove_file(&temp_info);
+        return Err(OpError::Failed(format!(
+            "cannot write Trash metadata for {}: {e}; source restored",
+            source.display()
+        )));
+    }
+    undo.push(Undo::Restore {
+        info: info_path,
+        path: dest,
+    });
+    Ok(true)
 }
 
 fn trash_root() -> Result<PathBuf, OpError> {
@@ -2839,5 +2848,70 @@ mod tests {
         );
         let _ = fs::remove_dir_all(&src_root);
         let _ = fs::remove_dir_all(&dst_root);
+    }
+
+    /// Regression for the outgoing drag-and-drop "move" path. The trigger is a
+    /// drag gesture, not an explicit delete, so disposing of the source has to
+    /// stay recoverable and has to leave a freedesktop record behind.
+    #[test]
+    fn trashed_drag_move_source_is_recoverable_end_to_end() {
+        let root = temp("dnd-trash");
+        let src = root.join("src");
+        fs::create_dir_all(src.join("nested")).unwrap();
+        fs::write(src.join("clip.txt"), b"drag payload").unwrap();
+        fs::write(src.join("nested/deep.txt"), b"deep").unwrap();
+        let trash = root.join("trash");
+
+        let mut undo = Vec::new();
+        assert!(trash_one(&src, &trash, &mut undo).unwrap());
+        assert!(!src.exists(), "source must no longer be in place");
+
+        let infos: Vec<PathBuf> = fs::read_dir(trash.join("info"))
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
+        assert_eq!(infos.len(), 1, "exactly one trashinfo record: {infos:?}");
+        let record = fs::read_to_string(&infos[0]).unwrap();
+        assert!(record.starts_with("[Trash Info]"), "{record}");
+        assert!(
+            record.contains(&format!("Path={}", percent_encode_path(&src))),
+            "record must name the original location: {record}"
+        );
+        assert_eq!(fs::read_dir(trash.join("files")).unwrap().count(), 1);
+
+        assert!(
+            matches!(undo[0], Undo::Restore { .. }),
+            "trashing must record a reversal"
+        );
+        undo_one(&undo[0]).unwrap();
+        assert_eq!(fs::read(src.join("clip.txt")).unwrap(), b"drag payload");
+        assert_eq!(fs::read(src.join("nested/deep.txt")).unwrap(), b"deep");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// The opt-in permanent option is deliberately irreversible. Pin that so no
+    /// later change can claim a recoverability it does not provide.
+    #[test]
+    fn permanent_drag_move_disposal_is_not_recoverable() {
+        let root = temp("dnd-permanent");
+        fs::write(root.join("a.txt"), b"a").unwrap();
+        fs::create_dir_all(root.join("tree/inner")).unwrap();
+        fs::write(root.join("tree/inner/b.txt"), b"b").unwrap();
+
+        let (s, undo) = run_plan(
+            Plan::delete(vec![root.join("a.txt"), root.join("tree")]),
+            Policy::Replace,
+        );
+        assert_eq!(
+            s.completed, 2,
+            "a file and a whole directory tree are both disposed of"
+        );
+        assert!(!root.join("a.txt").exists());
+        assert!(!root.join("tree").exists());
+        assert!(
+            undo.is_empty(),
+            "permanent disposal must not advertise a reversal it cannot perform"
+        );
+        let _ = fs::remove_dir_all(&root);
     }
 }

@@ -806,29 +806,55 @@ mod theme_tests {
         (hi + 0.05) / (lo + 0.05)
     }
 
+    /// The active palette is process-global (`ACTIVE`), and the test harness
+    /// runs `#[test]`s in threads inside one process. `map()` and `current()`
+    /// each take their own read lock, so a concurrent `set_theme` from the
+    /// sibling palette test could land between the two halves of an
+    /// `assert_eq!(map(a), b)` and compare one theme's mapping against another
+    /// theme's field. Observed as a flake:
+    /// `assertion left == right failed: CommanderClassic, left: 6970, right: 0`.
+    /// Every test that swaps the active theme holds this lock.
+    static THEME_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// Swap the active theme for the duration of a test, then put back
+    /// whatever was active rather than assuming Graphite.
+    fn with_theme<T>(id: ThemeId, f: impl FnOnce() -> T) -> T {
+        let guard = THEME_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let previous = active();
+        set_theme(id);
+        let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
+        set_theme(previous);
+        drop(guard);
+        out.expect("theme assertion failed")
+    }
+
     #[test]
     fn every_theme_maps_all_semantic_tokens_away_from_graphite() {
         for id in ThemeId::ALL {
-            set_theme(id);
-            if id == ThemeId::Graphite {
-                assert_eq!(map(TEXT), TEXT);
-                continue;
-            }
-            for (a, b) in [
-                (WINDOW, current().window),
-                (PANE, current().pane),
-                (TEXT, current().text),
-                (TEXT_DIM, current().text_dim),
-                (ORANGE, current().orange),
-                (ORANGE_TEXT, current().orange_text),
-                (SEL_ROW, current().sel_row),
-                (ERR, current().err),
-                (C_DIR, current().c_dir),
-            ] {
-                assert_eq!(map(a), b, "{:?}", id);
-            }
+            with_theme(id, || {
+                if id == ThemeId::Graphite {
+                    assert_eq!(map(TEXT), TEXT);
+                    return;
+                }
+                // Snapshot once: reading the palette per field would re-enter
+                // the global even inside the guard.
+                let p = current();
+                for (a, b) in [
+                    (WINDOW, p.window),
+                    (PANE, p.pane),
+                    (TEXT, p.text),
+                    (TEXT_DIM, p.text_dim),
+                    (ORANGE, p.orange),
+                    (ORANGE_TEXT, p.orange_text),
+                    (SEL_ROW, p.sel_row),
+                    (ERR, p.err),
+                    (C_DIR, p.c_dir),
+                ] {
+                    assert_eq!(map(a), b, "{:?}", id);
+                }
+                assert_eq!(active(), id, "the theme under test must be the active one");
+            });
         }
-        set_theme(ThemeId::Graphite);
     }
 
     #[test]
@@ -841,45 +867,46 @@ mod theme_tests {
             );
         }
         for id in ThemeId::ALL {
-            set_theme(id);
-            let p = current();
-            let surfaces = [
-                ("window", p.window),
-                ("pane", p.pane),
-                ("pane-alt", p.pane_alt),
-                ("elevated", p.elevated),
-                ("hover", p.hover),
-                ("selected", p.sel_row),
-                ("selected-muted", p.sel_muted),
-                ("accent-soft", p.orange_soft),
-            ];
-            for (bg_name, bg) in surfaces {
-                for (fg_name, fg) in [
-                    ("text", p.text),
-                    ("dim", p.text_dim),
-                    ("orange-text", p.orange_text),
-                    ("dir", p.c_dir),
-                    ("image", p.c_image),
-                    ("video", p.c_video),
-                    ("audio", p.c_audio),
-                    ("archive", p.c_archive),
-                    ("doc", p.c_doc),
-                    ("link", p.c_link),
-                ] {
-                    check(&format!("{id:?} {fg_name} on {bg_name}"), fg, bg, 4.5);
+            with_theme(id, || {
+                let p = current();
+                let surfaces = [
+                    ("window", p.window),
+                    ("pane", p.pane),
+                    ("pane-alt", p.pane_alt),
+                    ("elevated", p.elevated),
+                    ("hover", p.hover),
+                    ("selected", p.sel_row),
+                    ("selected-muted", p.sel_muted),
+                    ("accent-soft", p.orange_soft),
+                ];
+                for (bg_name, bg) in surfaces {
+                    for (fg_name, fg) in [
+                        ("text", p.text),
+                        ("dim", p.text_dim),
+                        ("orange-text", p.orange_text),
+                        ("dir", p.c_dir),
+                        ("image", p.c_image),
+                        ("video", p.c_video),
+                        ("audio", p.c_audio),
+                        ("archive", p.c_archive),
+                        ("doc", p.c_doc),
+                        ("link", p.c_link),
+                    ] {
+                        check(&format!("{id:?} {fg_name} on {bg_name}"), fg, bg, 4.5);
+                    }
+                    check(&format!("{id:?} faint on {bg_name}"), p.text_faint, bg, 3.0);
+                    check(&format!("{id:?} focus on {bg_name}"), p.focus, bg, 3.0);
                 }
-                check(&format!("{id:?} faint on {bg_name}"), p.text_faint, bg, 3.0);
-                check(&format!("{id:?} focus on {bg_name}"), p.focus, bg, 3.0);
-            }
-            check(&format!("{id:?} selected text"), p.sel_text, p.sel_row, 4.5);
-            check(
-                &format!("{id:?} selected muted text"),
-                p.sel_muted_text,
-                p.sel_muted,
-                4.5,
-            );
+                check(&format!("{id:?} selected text"), p.sel_text, p.sel_row, 4.5);
+                check(
+                    &format!("{id:?} selected muted text"),
+                    p.sel_muted_text,
+                    p.sel_muted,
+                    4.5,
+                );
+                assert_eq!(active(), id, "the theme under test must be the active one");
+            });
         }
-        set_theme(ThemeId::Graphite);
     }
 
     #[test]

@@ -276,6 +276,24 @@ pub fn parse_showmount(text: &str) -> Vec<String> {
     out
 }
 
+/// argv for the multicast SMB browse. No credential can appear here: the call
+/// carries no identity at all.
+pub fn avahi_args() -> Vec<String> {
+    vec!["-rtp".into(), "_smb._tcp".into()]
+}
+
+/// argv for the anonymous SMB share listing. `-N` is what makes the query
+/// anonymous — it must never be replaced by `-U`/`-u`/`--password`, and
+/// [`args_are_credential_free`] pins that.
+pub fn smbclient_args(host: &str) -> Vec<String> {
+    vec!["-L".into(), format!("//{host}"), "-N".into(), "-g".into()]
+}
+
+/// argv for the NFS export listing.
+pub fn showmount_args(host: &str) -> Vec<String> {
+    vec!["-e".into(), host.into()]
+}
+
 /// Run a program with a deadline, cancellation and bounded output.
 ///
 /// Returns `Ok(None)` when cancelled or timed out (the child is killed).
@@ -345,6 +363,13 @@ fn read_small(path: &str) -> String {
 pub fn discover(cancel: &AtomicBool, budget: Duration) -> Report {
     let started = Instant::now();
     let mut report = Report::default();
+    // Checked before anything is read or spawned, so a discovery that was
+    // cancelled before it started reports itself as cancelled rather than as an
+    // empty result the user would read as "nothing on the network".
+    if cancel.load(Ordering::Relaxed) {
+        report.cancelled = true;
+        return report;
+    }
     let mounts = parse_mounts(&read_small("/proc/self/mounts"));
     let fstab = parse_mounts(&read_small("/etc/fstab"));
     let (smb_hosts, nfs_hosts) = known_hosts(&mounts, &fstab);
@@ -411,9 +436,10 @@ pub fn discover(cancel: &AtomicBool, budget: Duration) -> Report {
     // its absence is explained rather than treated as failure.
     let mut announced: Vec<String> = Vec::new();
     if !cancel.load(Ordering::Relaxed) {
+        let avahi = avahi_args();
         match run_bounded(
             "avahi-browse",
-            &["-rtp", "_smb._tcp"],
+            &avahi.iter().map(String::as_str).collect::<Vec<_>>(),
             MDNS_BUDGET.min(budget.saturating_sub(started.elapsed())),
             cancel,
         ) {
@@ -464,9 +490,10 @@ pub fn discover(cancel: &AtomicBool, budget: Duration) -> Report {
             report.truncated |= !report.cancelled;
             break;
         }
-        let target = format!("//{host}");
+        let args = smbclient_args(host);
+        let argv = args.iter().map(String::as_str).collect::<Vec<_>>();
         let remaining = budget.saturating_sub(started.elapsed()).min(HOST_BUDGET);
-        match run_bounded("smbclient", &["-L", &target, "-N", "-g"], remaining, cancel) {
+        match run_bounded("smbclient", &argv, remaining, cancel) {
             Ok(Some(bytes)) => {
                 let text = String::from_utf8_lossy(&bytes);
                 let shares = parse_smbclient_shares(&text);
@@ -511,7 +538,13 @@ pub fn discover(cancel: &AtomicBool, budget: Duration) -> Report {
             break;
         }
         let remaining = budget.saturating_sub(started.elapsed()).min(HOST_BUDGET);
-        match run_bounded("showmount", &["-e", host], remaining, cancel) {
+        let args = showmount_args(host);
+        match run_bounded(
+            "showmount",
+            &args.iter().map(String::as_str).collect::<Vec<_>>(),
+            remaining,
+            cancel,
+        ) {
             Ok(Some(bytes)) => {
                 let text = String::from_utf8_lossy(&bytes);
                 for export in parse_showmount(&text) {
@@ -642,6 +675,154 @@ Export list for fileserver:
         )
         .unwrap_err();
         assert_eq!(e.kind(), std::io::ErrorKind::NotFound);
+    }
+
+    /// The bullet MS-209 asks for that `bounded_runner_honours_cancellation`
+    /// does not cover: a child that simply never finishes must be killed at the
+    /// deadline, not waited on for its own duration.
+    #[test]
+    fn bounded_runner_times_out_and_kills_the_child() {
+        let cancel = AtomicBool::new(false);
+        let start = Instant::now();
+        let outcome =
+            run_bounded("/bin/sleep", &["30"], Duration::from_millis(150), &cancel).unwrap();
+        let elapsed = start.elapsed();
+        assert!(
+            outcome.is_none(),
+            "a timed-out child must yield no output, got {} bytes",
+            outcome.unwrap_or_default().len()
+        );
+        assert!(
+            elapsed >= Duration::from_millis(100),
+            "the deadline must be honoured, not returned early: {elapsed:?}"
+        );
+        assert!(
+            elapsed < Duration::from_secs(5),
+            "the child must be killed at the deadline, not waited out: {elapsed:?}"
+        );
+    }
+
+    /// Cancellation before the work starts must mean no work, not "start the
+    /// child and notice later".
+    #[test]
+    fn a_pre_cancelled_run_does_no_work() {
+        let cancel = AtomicBool::new(true);
+        let start = Instant::now();
+        let outcome = run_bounded("/bin/sleep", &["30"], Duration::from_secs(30), &cancel).unwrap();
+        assert!(outcome.is_none());
+        assert!(
+            start.elapsed() < Duration::from_secs(2),
+            "a pre-cancelled run must return immediately, took {:?}",
+            start.elapsed()
+        );
+    }
+
+    /// A cancelled discovery reports itself as cancelled with no results, and
+    /// without touching the network or the helper programs at all.
+    #[test]
+    fn cancelled_discovery_reports_cancelled_and_finds_nothing() {
+        let cancel = AtomicBool::new(true);
+        let start = Instant::now();
+        let report = discover(&cancel, Duration::from_secs(30));
+        assert!(
+            report.cancelled,
+            "a cancelled run must say it was cancelled"
+        );
+        assert!(
+            report.shares.is_empty(),
+            "no results may be produced: {:?}",
+            report.shares
+        );
+        assert!(
+            report.notes.is_empty(),
+            "no helper may have run: {:?}",
+            report.notes
+        );
+        assert!(
+            start.elapsed() < Duration::from_secs(2),
+            "cancelled discovery must not wait on helpers: {:?}",
+            start.elapsed()
+        );
+    }
+
+    /// "Empty results" is a normal outcome, distinct from cancellation or
+    /// failure, and every parser has to say so rather than inventing a row.
+    #[test]
+    fn empty_and_header_only_input_yields_no_results() {
+        for input in ["", "   \n\n  \n", "\u{0}\u{1}\n"] {
+            assert!(
+                parse_mounts(input).is_empty(),
+                "mounts parsed junk from {input:?}"
+            );
+            assert!(
+                parse_avahi_smb(input).is_empty(),
+                "avahi parsed junk from {input:?}"
+            );
+            assert!(
+                parse_smbclient_shares(input).is_empty(),
+                "smbclient parsed junk from {input:?}"
+            );
+            assert!(
+                parse_showmount(input).is_empty(),
+                "showmount parsed junk from {input:?}"
+            );
+        }
+        // A server that answers anonymously with only its IPC and printer
+        // shares is an empty result for a file manager, not two shares.
+        let refused = "IPC|IPC$|IPC Service\nPrinter|print$|Printer drivers\n";
+        assert!(
+            parse_smbclient_shares(refused).is_empty(),
+            "IPC$/print$ must not be reported as usable shares"
+        );
+        assert!(
+            parse_showmount("Export list for fileserver:\n").is_empty(),
+            "a showmount header with no exports is an empty result"
+        );
+        let (smb, nfs) = known_hosts(&[], &[]);
+        assert!(smb.is_empty() && nfs.is_empty());
+    }
+
+    /// "No credential is logged" starts with never sending one. These are the
+    /// only three programs discovery runs, so pinning their argv pins the
+    /// property at the only place a credential could enter.
+    #[test]
+    fn discovery_argv_carries_no_credential() {
+        const CREDENTIAL_FLAGS: &[&str] = &[
+            "-U",
+            "-u",
+            "--user",
+            "--username",
+            "--password",
+            "-A",
+            "--authentication-file",
+            "-W",
+            "--workgroup",
+            "--pw-nt-hash",
+            "--netbios-username",
+            "--option",
+        ];
+        let runs = [
+            ("avahi-browse", avahi_args()),
+            ("smbclient", smbclient_args("fileserver")),
+            ("showmount", showmount_args("fileserver")),
+        ];
+        for (program, args) in runs {
+            for flag in CREDENTIAL_FLAGS {
+                assert!(
+                    !args
+                        .iter()
+                        .any(|a| a == flag || a.starts_with(&format!("{flag}="))),
+                    "{program} must never be invoked with the credential flag {flag}: {args:?}"
+                );
+            }
+        }
+        // Anonymity is explicit for SMB, not merely the absence of a login.
+        assert!(smbclient_args("h").contains(&"-N".to_string()));
+        // No argument is a secret-shaped value, and no host name is smuggled
+        // into an option position.
+        for arg in smbclient_args("-p 139 evil") {
+            assert!(!arg.starts_with('-') || arg == "-L" || arg == "-N" || arg == "-g");
+        }
     }
 
     #[test]

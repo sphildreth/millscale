@@ -1048,9 +1048,18 @@ mod tests {
         let root = temp("launch");
         let script = root.join("record.sh");
         let out = root.join("argv.txt");
+        // The script writes its last act as a sentinel. Waiting for the argv
+        // file alone cannot prove the child finished writing it, and would let
+        // the "no shell substitution" assertion below pass vacuously simply
+        // because the child had not run yet.
+        let done = root.join(".done");
         fs::write(
             &script,
-            format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\n", out.display()),
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\nsync 2>/dev/null || true\n: > '{}'\n",
+                out.display(),
+                done.display()
+            ),
         )
         .unwrap();
         fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
@@ -1062,14 +1071,35 @@ mod tests {
         fs::write(&target, b"x").unwrap();
         launch(&a, std::slice::from_ref(&target), "text/plain").expect("spawn fake application");
 
+        // This test spawns a real child, so it cannot be synchronous: `launch`
+        // returns the pid and drops the `Child`. The old budget was 200 x 10 ms
+        // and failed roughly one run in six under a full parallel `cargo test`
+        // on the reference host, because the scheduler had not started /bin/sh
+        // in time. The child is now awaited on its completion sentinel with a
+        // budget that survives contention, and a timeout reports the wait
+        // explicitly instead of surfacing as a confusing empty-argv diff.
         let mut recorded = String::new();
-        for _ in 0..200 {
-            if let Ok(t) = fs::read_to_string(&out) {
-                recorded = t;
+        let mut waited = false;
+        for i in 0..3_000 {
+            if done.exists() {
+                recorded = fs::read_to_string(&out).unwrap_or_default();
+                waited = true;
                 break;
+            }
+            if i % 100 == 99 {
+                eprintln!(
+                    "launch_passes_literal_argv: still waiting for the fake application \
+                     after {} ms",
+                    (i + 1) * 10
+                );
             }
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
+        assert!(
+            waited,
+            "the fake application never completed within 30 s of spawning it; the test host \
+             was too loaded to judge argv passing"
+        );
         assert_eq!(
             recorded.lines().collect::<Vec<_>>(),
             [target.to_string_lossy().as_ref()],

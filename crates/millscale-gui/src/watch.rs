@@ -288,17 +288,53 @@ mod tests {
         st.apply_set(std::slice::from_ref(&dir));
         let wd = st.by_path[&dir];
         inotify::rm_watch(fd, wd).expect("remove watch");
-        std::thread::sleep(std::time::Duration::from_millis(20));
-        let changed = st.drain();
+
+        // A single fixed sleep plus a single drain is not a test: if the
+        // IN_IGNORED event has not arrived yet the negative assertion below
+        // passes vacuously and the re-establishment assertion fails spuriously.
+        // Wait for the observable consequence of IN_IGNORED having been
+        // processed — a fresh watch descriptor for the same path.
+        let mut reported: Vec<_> = Vec::new();
+        let mut reestablished = false;
+        for _ in 0..200 {
+            for d in st.drain() {
+                if !reported.contains(&d) {
+                    reported.push(d);
+                }
+            }
+            if st.by_path.get(&dir).is_some_and(|&now| now != wd) {
+                reestablished = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
         assert!(
-            !changed.contains(&dir),
-            "IN_IGNORED alone must not schedule a redundant rescan"
+            reestablished,
+            "IN_IGNORED was never observed for the removed watch descriptor {wd}"
         );
-        assert!(st.by_path.contains_key(&dir), "watch re-established");
+        assert!(
+            !reported.contains(&dir),
+            "IN_IGNORED alone must not schedule a redundant rescan, got {reported:?}"
+        );
+
         std::fs::write(dir.join("after.txt"), b"x").unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(20));
-        let changed = st.drain();
-        assert!(changed.contains(&dir), "live changes still reported");
+        let mut live = false;
+        for _ in 0..200 {
+            for d in st.drain() {
+                if d == dir {
+                    live = true;
+                    break;
+                }
+            }
+            if live {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(
+            live,
+            "live changes must still be reported after re-establishment"
+        );
         let _ = inotify::close(fd);
         let _ = std::fs::remove_dir_all(&root);
     }

@@ -760,6 +760,40 @@ pub fn mouse_navigation(button: u8, back: u8, forward: u8) -> Option<MouseNav> {
     }
 }
 
+/// The plan, dialog title, detail text and confirm label for disposing of
+/// Millscale's own originals after an *outgoing* drag-and-drop gesture finished
+/// as a move. The destination already holds its copy at this point, so the only
+/// question is how the originals go away — recoverably, or not.
+///
+/// Kept as a pure function so the destructive decision is unit-testable without
+/// a compositor, and so the caller cannot accidentally inline a removal.
+pub fn dnd_move_disposal(
+    policy: crate::config::DndMoveSource,
+    paths: Vec<PathBuf>,
+) -> (crate::ops::Plan, &'static str, String, &'static str) {
+    let count = paths.len();
+    match policy {
+        crate::config::DndMoveSource::Trash => (
+            crate::ops::Plan::trash(paths),
+            "Finish drag as move",
+            format!(
+                "Move {count} item(s) to Trash. The destination already has its copy; the \
+                 originals stay recoverable in Trash."
+            ),
+            "Move to Trash",
+        ),
+        crate::config::DndMoveSource::Permanent => (
+            crate::ops::Plan::delete(paths),
+            "Finish drag as move",
+            format!(
+                "Permanently delete {count} item(s). The destination already has its copy. \
+                 This cannot be undone."
+            ),
+            "Delete permanently",
+        ),
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum ArchiveFormat {
     Zip,
@@ -5452,35 +5486,18 @@ impl App {
                 );
             }
             W::DragMove(paths) => {
-                let mut removed = 0usize;
-                let mut failed = 0usize;
-                for path in paths {
-                    let Ok(meta) = std::fs::symlink_metadata(&path) else {
-                        // The destination may already have renamed the source.
-                        continue;
-                    };
-                    let result = if meta.file_type().is_dir() {
-                        std::fs::remove_dir_all(&path)
-                    } else {
-                        std::fs::remove_file(&path)
-                    };
-                    if result.is_ok() {
-                        removed += 1;
-                    } else {
-                        failed += 1;
-                    }
+                // The destination negotiated Move and already holds its copy.
+                // Disposing of the originals is a real file operation, so it
+                // goes through the same cancellable, trash-backed, worker-run
+                // plan path as every other deletion — never an inline remove on
+                // the UI thread, which could block on an unbounded tree and made
+                // the loss unrecoverable.
+                if paths.is_empty() {
+                    return;
                 }
-                if failed > 0 {
-                    self.set_msg(
-                        &format!(
-                            "Moved {removed} item(s); {failed} source item(s) could not be removed"
-                        ),
-                        true,
-                    );
-                } else if removed > 0 {
-                    self.set_msg(&format!("Moved {removed} source item(s)"), false);
-                }
-                self.invalidate_all();
+                let (plan, title, detail, label) =
+                    dnd_move_disposal(self.cfg.dnd_move_source, paths);
+                self.request_confirm(plan, title, &detail, label);
             }
             W::DragFinished => {
                 // A rejected/cancelled Wayland drag never delivers the button
@@ -11232,6 +11249,26 @@ mod tests {
         assert!(!Config::default().confirm_operations);
     }
 
+    /// The irreversible disposal is only safe if it is discoverable and visible;
+    /// an invisible default would make the destructive path undocumented.
+    #[test]
+    fn drag_move_source_is_a_desktop_setting_showing_its_policy() {
+        let rows = settings_rows(4);
+        let row = rows
+            .iter()
+            .find(|r| r.key == SettingKey::DndMoveSource)
+            .expect("drag-move disposal must be reachable in Settings \u{2192} Desktop");
+        assert!(
+            row.desc.contains("move"),
+            "the row must explain what it governs: {}",
+            row.desc
+        );
+        assert!(
+            !setting_is_toggle(SettingKey::DndMoveSource),
+            "a two-valued policy renders as a readable chip, not a bare switch"
+        );
+    }
+
     #[test]
     fn mouse_buttons_map_to_history_navigation() {
         assert_eq!(mouse_navigation(8, 8, 9), Some(MouseNav::Back));
@@ -11288,6 +11325,54 @@ mod tests {
             crate::theme::ThumbSize::cell_for(150, 112),
             crate::theme::ThumbSize::cell_for(150, 112)
         );
+    }
+
+    /// The outgoing-drag move disposition must be recoverable unless the user
+    /// opted out, and it must never drop a path on the way to the plan.
+    #[test]
+    fn drag_move_disposal_is_recoverable_unless_permanent_is_configured() {
+        let paths: Vec<PathBuf> = ["/tmp/a.mkv", "/tmp/with space", "/tmp/tree"]
+            .iter()
+            .map(PathBuf::from)
+            .collect();
+
+        let (plan, title, detail, label) =
+            dnd_move_disposal(crate::config::DndMoveSource::default(), paths.clone());
+        assert_eq!(
+            plan.kind,
+            crate::ops::Kind::Trash,
+            "the default must route through the Trash engine"
+        );
+        assert_eq!(title, "Finish drag as move");
+        assert_eq!(label, "Move to Trash");
+        assert!(
+            detail.contains("recoverable"),
+            "the recoverable choice must say so: {detail}"
+        );
+        assert!(!detail.contains("cannot be undone"), "{detail}");
+
+        let (plan, _, detail, label) =
+            dnd_move_disposal(crate::config::DndMoveSource::Permanent, paths.clone());
+        assert_eq!(plan.kind, crate::ops::Kind::Delete);
+        assert_eq!(label, "Delete permanently");
+        assert!(
+            detail.contains("cannot be undone"),
+            "the irreversible choice must say so: {detail}"
+        );
+
+        assert_eq!(plan.sources, paths, "every source reaches the plan");
+    }
+
+    #[test]
+    fn drag_move_disposal_reports_the_real_item_count() {
+        let one = vec![PathBuf::from("/tmp/one")];
+        let many: Vec<PathBuf> = (0..7).map(|i| PathBuf::from(format!("/tmp/{i}"))).collect();
+        let (p1, _, d1, _) = dnd_move_disposal(crate::config::DndMoveSource::Trash, one);
+        let (p7, _, d7, _) = dnd_move_disposal(crate::config::DndMoveSource::Trash, many);
+        assert_eq!(p1.sources.len(), 1);
+        assert_eq!(p7.sources.len(), 7);
+        assert!(d1.contains("1 item(s)"), "{d1}");
+        assert!(d7.contains("7 item(s)"), "{d7}");
     }
 }
 
@@ -11685,6 +11770,7 @@ pub enum SettingKey {
     NetworkVisible,
     DeleteKey,
     ConfirmOperations,
+    DndMoveSource,
     WindowPlacement,
     Terminal,
     MouseBack,
@@ -11864,6 +11950,11 @@ pub fn settings_rows(cat: usize) -> &'static [SettingRow] {
             desc: "Restore, primary display or window-manager placement",
         },
         SettingRow {
+            key: SettingKey::DndMoveSource,
+            label: "Drag-out move",
+            desc: "What happens to your originals when another app accepts a drag as a move",
+        },
+        SettingRow {
             key: SettingKey::Terminal,
             label: "Terminal",
             desc: "Detected automatically; click to set an absolute executable",
@@ -12005,6 +12096,7 @@ impl App {
                 }
             }
             SettingKey::ConfirmOperations => on_off(self.cfg.confirm_operations),
+            SettingKey::DndMoveSource => self.cfg.dnd_move_source.label().into(),
             SettingKey::WindowPlacement => self.cfg.window_placement.label().into(),
             SettingKey::Terminal => self
                 .cfg
@@ -12137,6 +12229,9 @@ impl App {
             }
             SettingKey::ConfirmOperations => {
                 self.cfg.confirm_operations = !self.cfg.confirm_operations;
+            }
+            SettingKey::DndMoveSource => {
+                self.cfg.dnd_move_source = self.cfg.dnd_move_source.next();
             }
             SettingKey::FoldersFirst => {
                 let on = !self.cfg.folders_first;
