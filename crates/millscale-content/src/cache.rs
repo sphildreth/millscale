@@ -26,7 +26,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 const MAGIC: &[u8; 4] = b"MST1";
 /// Bumped whenever the header layout or CRC coverage changes. Older entries
 /// fail validation and are removed by the normal self-healing path.
-const VERSION: u16 = 8;
+const VERSION: u16 = 9;
 const HEADER: usize = 112;
 const TMP_MAX_AGE_SECS: i64 = 3600;
 /// Marker proving this directory belongs to Millscale. Without it the cache

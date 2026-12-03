@@ -10684,6 +10684,9 @@ impl App {
 
     pub fn present_pending(&mut self) {
         let t0 = Instant::now();
+        // Snapshot the palette once for this frame; every primitive and glyph
+        // maps through the same copy instead of taking the global read lock.
+        self.canvas.palette = theme::current();
         let mut rects: Vec<Rect> = Vec::new();
         if self.dirty_all || self.dirty.len() > 12 {
             rects.push(Rect::new(0, 0, self.x.w as i32, self.x.h as i32));

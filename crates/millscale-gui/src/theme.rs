@@ -743,44 +743,55 @@ pub fn current() -> Palette {
         .unwrap_or_else(|_| ThemeId::Graphite.palette())
 }
 
-/// Translate a semantic Graphite token to the active palette. Non-token colours
-/// (including the black scrim and untrusted image pixels) are unchanged.
-pub fn map(c: Px) -> Px {
-    let p = current();
-    match c {
-        WINDOW => p.window,
-        LOGO_PLATE => p.logo_plate,
-        PANE => p.pane,
-        PANE_ALT => p.pane_alt,
-        ELEVATED => p.elevated,
-        HOVER => p.hover,
-        BORDER => p.border,
-        BORDER_STRONG => p.border_strong,
-        TEXT => p.text,
-        BRAND_SILVER => p.brand_silver,
-        TEXT_DIM => p.text_dim,
-        TEXT_FAINT => p.text_faint,
-        ORANGE => p.orange,
-        ORANGE_HOVER => p.orange_hover,
-        ORANGE_SOFT => p.orange_soft,
-        ORANGE_TEXT => p.orange_text,
-        FOCUS => p.focus,
-        SEL_ROW => p.sel_row,
-        SEL_TEXT => p.sel_text,
-        SEL_MUTED => p.sel_muted,
-        SEL_MUTED_TEXT => p.sel_muted_text,
-        ERR => p.err,
-        WARN => p.warn,
-        OK => p.ok,
-        C_DIR => p.c_dir,
-        C_IMAGE => p.c_image,
-        C_VIDEO => p.c_video,
-        C_AUDIO => p.c_audio,
-        C_ARCHIVE => p.c_archive,
-        C_DOC => p.c_doc,
-        C_LINK => p.c_link,
-        other => other,
+impl Palette {
+    /// Translate a semantic Graphite token to this palette. Non-token colours
+    /// (including the black scrim and untrusted image pixels) are unchanged.
+    /// Taking `&self` lets a caller map a whole frame against one snapshot
+    /// instead of taking the global read lock per primitive.
+    pub fn map(&self, c: Px) -> Px {
+        match c {
+            WINDOW => self.window,
+            LOGO_PLATE => self.logo_plate,
+            PANE => self.pane,
+            PANE_ALT => self.pane_alt,
+            ELEVATED => self.elevated,
+            HOVER => self.hover,
+            BORDER => self.border,
+            BORDER_STRONG => self.border_strong,
+            TEXT => self.text,
+            BRAND_SILVER => self.brand_silver,
+            TEXT_DIM => self.text_dim,
+            TEXT_FAINT => self.text_faint,
+            ORANGE => self.orange,
+            ORANGE_HOVER => self.orange_hover,
+            ORANGE_SOFT => self.orange_soft,
+            ORANGE_TEXT => self.orange_text,
+            FOCUS => self.focus,
+            SEL_ROW => self.sel_row,
+            SEL_TEXT => self.sel_text,
+            SEL_MUTED => self.sel_muted,
+            SEL_MUTED_TEXT => self.sel_muted_text,
+            ERR => self.err,
+            WARN => self.warn,
+            OK => self.ok,
+            C_DIR => self.c_dir,
+            C_IMAGE => self.c_image,
+            C_VIDEO => self.c_video,
+            C_AUDIO => self.c_audio,
+            C_ARCHIVE => self.c_archive,
+            C_DOC => self.c_doc,
+            C_LINK => self.c_link,
+            other => other,
+        }
     }
+}
+
+/// Translate a semantic Graphite token to the active palette. Prefer a
+/// per-frame `Canvas::palette` snapshot inside drawing code; this convenience
+/// keeps the historical call shape for non-canvas callers and tests.
+#[allow(dead_code)]
+pub fn map(c: Px) -> Px {
+    current().map(c)
 }
 
 #[cfg(test)]

@@ -100,6 +100,9 @@ pub struct Canvas {
     /// Inclusive-exclusive physical clip rectangle. Every primitive intersects
     /// with it so scrolling content cannot paint over neighbouring chrome.
     pub clip: (i32, i32, i32, i32),
+    /// Theme palette snapshotted once per frame. Primitive colours are mapped
+    /// through this snapshot, never through the global lock per call.
+    pub palette: theme::Palette,
 }
 
 impl Canvas {
@@ -109,6 +112,7 @@ impl Canvas {
             h: 0,
             px: Vec::new(),
             clip: (0, 0, 0, 0),
+            palette: theme::current(),
         }
     }
 
@@ -140,13 +144,13 @@ impl Canvas {
 
     #[inline]
     pub fn fill(&mut self, c: Px) {
-        let c = theme::map(c);
+        let c = self.palette.map(c);
         self.px.iter_mut().for_each(|p| *p = c);
     }
 
+    /// Fill an already-mapped colour. Internal callers map exactly once.
     #[inline]
-    pub fn fill_rect(&mut self, x: i32, y: i32, w: i32, h: i32, c: Px) {
-        let c = theme::map(c);
+    fn fill_rect_raw(&mut self, x: i32, y: i32, w: i32, h: i32, c: Px) {
         let x0 = x.max(self.clip.0) as u32;
         let y0 = y.max(self.clip.1) as u32;
         let x1 = (x + w).max(0).min(self.clip.2) as u32;
@@ -161,8 +165,14 @@ impl Canvas {
     }
 
     #[inline]
+    pub fn fill_rect(&mut self, x: i32, y: i32, w: i32, h: i32, c: Px) {
+        let c = self.palette.map(c);
+        self.fill_rect_raw(x, y, w, h, c);
+    }
+
+    #[inline]
     pub fn blend_rect(&mut self, x: i32, y: i32, w: i32, h: i32, c: Px, a: u8) {
-        let c = theme::map(c);
+        let c = self.palette.map(c);
         let x0 = x.max(self.clip.0) as u32;
         let y0 = y.max(self.clip.1) as u32;
         let x1 = (x + w).max(0).min(self.clip.2) as u32;
@@ -211,7 +221,17 @@ impl Canvas {
             let drow = yy as usize * self.w as usize;
             for xx in x0..x1 {
                 let sx = ((xx - x) as i64 * sw as i64 / dw as i64).clamp(0, sw as i64 - 1) as usize;
-                self.px[drow + xx as usize] = src[srow + sx];
+                let sp = src[srow + sx];
+                // Bits 24..32 carry straight alpha; 0x00 is fully transparent
+                // and 0xff is opaque. Composite live so transparent PNG/WebP/GIF
+                // thumbnails follow the active theme instead of a baked black.
+                let a = (sp >> 24) as u8;
+                if a == 255 {
+                    self.px[drow + xx as usize] = sp & 0x00ff_ffff;
+                } else if a != 0 {
+                    let dst = self.px[drow + xx as usize];
+                    self.px[drow + xx as usize] = blend(dst, sp & 0x00ff_ffff, a);
+                }
             }
         }
     }
@@ -245,7 +265,7 @@ impl Canvas {
 
     /// Thick line on an integer grid (Bresenham with square caps).
     pub fn line(&mut self, x0: i32, y0: i32, x1: i32, y1: i32, t: i32, c: Px) {
-        let c = theme::map(c);
+        let c = self.palette.map(c);
         let t = t.max(1);
         let dx = (x1 - x0).abs();
         let dy = -(y1 - y0).abs();
@@ -254,7 +274,7 @@ impl Canvas {
         let mut err = dx + dy;
         let (mut x, mut y) = (x0, y0);
         loop {
-            self.fill_rect(x - t / 2, y - t / 2, t, t, c);
+            self.fill_rect_raw(x - t / 2, y - t / 2, t, t, c);
             if x == x1 && y == y1 {
                 break;
             }
@@ -271,21 +291,26 @@ impl Canvas {
     }
 
     #[inline]
-    pub fn stroke_rect(&mut self, x: i32, y: i32, w: i32, h: i32, t: i32, c: Px) {
-        let c = theme::map(c);
+    fn stroke_rect_raw(&mut self, x: i32, y: i32, w: i32, h: i32, t: i32, c: Px) {
         if w <= 0 || h <= 0 {
             return;
         }
-        self.fill_rect(x, y, w, t, c);
-        self.fill_rect(x, y + h - t, w, t, c);
-        self.fill_rect(x, y + t, t, h - 2 * t, c);
-        self.fill_rect(x + w - t, y + t, t, h - 2 * t, c);
+        self.fill_rect_raw(x, y, w, t, c);
+        self.fill_rect_raw(x, y + h - t, w, t, c);
+        self.fill_rect_raw(x, y + t, t, h - 2 * t, c);
+        self.fill_rect_raw(x + w - t, y + t, t, h - 2 * t, c);
+    }
+
+    #[inline]
+    pub fn stroke_rect(&mut self, x: i32, y: i32, w: i32, h: i32, t: i32, c: Px) {
+        let c = self.palette.map(c);
+        self.stroke_rect_raw(x, y, w, h, t, c);
     }
 
     /// Anti-aliased filled circle. Four-by-four coverage samples per edge pixel;
     /// no allocation and no per-frame supersampling buffer.
     pub fn fill_circle(&mut self, cx: i32, cy: i32, r: i32, c: Px) {
-        let c = theme::map(c);
+        let c = self.palette.map(c);
         if r <= 0 {
             return;
         }
@@ -312,7 +337,7 @@ impl Canvas {
 
     /// Ring with a 1.5 px stroke, drawn antialiased on the outer edge only.
     pub fn ring(&mut self, cx: i32, cy: i32, r: i32, t: i32, c: Px) {
-        let c = theme::map(c);
+        let c = self.palette.map(c);
         if r <= 0 {
             return;
         }
@@ -353,18 +378,18 @@ impl Canvas {
     /// rectangles; only the four corner squares use coverage samples. This keeps
     /// the common control surfaces cheap while eliminating stepped corners.
     pub fn fill_round_rect(&mut self, x: i32, y: i32, w: i32, h: i32, r: i32, c: Px) {
-        let c = theme::map(c);
+        let c = self.palette.map(c);
         if w <= 0 || h <= 0 {
             return;
         }
         let r = r.min(w / 2).min(h / 2).max(0);
         if r == 0 {
-            self.fill_rect(x, y, w, h, c);
+            self.fill_rect_raw(x, y, w, h, c);
             return;
         }
-        self.fill_rect(x + r, y, w - 2 * r, h, c);
-        self.fill_rect(x, y + r, r, h - 2 * r, c);
-        self.fill_rect(x + w - r, y + r, r, h - 2 * r, c);
+        self.fill_rect_raw(x + r, y, w - 2 * r, h, c);
+        self.fill_rect_raw(x, y + r, r, h - 2 * r, c);
+        self.fill_rect_raw(x + w - r, y + r, r, h - 2 * r, c);
         let rf = r as f32;
         let r2 = rf * rf;
         let corners = [
@@ -401,14 +426,14 @@ impl Canvas {
     /// fill and border share one geometry and never leave disconnected segments.
     #[allow(clippy::too_many_arguments)]
     pub fn stroke_round_rect(&mut self, x: i32, y: i32, w: i32, h: i32, r: i32, t: i32, c: Px) {
-        let c = theme::map(c);
+        let c = self.palette.map(c);
         if w <= 0 || h <= 0 {
             return;
         }
         let t = t.max(1);
         let r = r.min(w / 2).min(h / 2).max(0);
         if r == 0 {
-            self.stroke_rect(x, y, w, h, t, c);
+            self.stroke_rect_raw(x, y, w, h, t, c);
             return;
         }
         let t = t.min(r);
@@ -416,10 +441,10 @@ impl Canvas {
         let ro = r as f32;
         let ri2 = ri * ri;
         let ro2 = ro * ro;
-        self.fill_rect(x + r, y, w - 2 * r, t, c);
-        self.fill_rect(x + r, y + h - t, w - 2 * r, t, c);
-        self.fill_rect(x, y + r, t, h - 2 * r, c);
-        self.fill_rect(x + w - t, y + r, t, h - 2 * r, c);
+        self.fill_rect_raw(x + r, y, w - 2 * r, t, c);
+        self.fill_rect_raw(x + r, y + h - t, w - 2 * r, t, c);
+        self.fill_rect_raw(x, y + r, t, h - 2 * r, c);
+        self.fill_rect_raw(x + w - t, y + r, t, h - 2 * r, c);
         let corners = [
             (x, y, x + r, y + r),
             (x + w - r, y, x + w - r, y + r),
@@ -452,7 +477,7 @@ impl Canvas {
 
     /// Filled triangle, used for chevrons and sort arrows.
     pub fn fill_tri(&mut self, x: i32, y: i32, w: i32, h: i32, dir: u8, c: Px) {
-        let c = theme::map(c);
+        let c = self.palette.map(c);
         // dir: 0 up, 1 down, 2 right, 3 left
         for i in 0..h {
             let span = if dir == 0 || dir == 1 {
@@ -461,10 +486,10 @@ impl Canvas {
                 (h * i / w.max(1)).max(1)
             };
             match dir {
-                0 => self.fill_rect(x + (w - span) / 2, y + i, span, 1, c),
-                1 => self.fill_rect(x + (w - span) / 2, y + h - 1 - i, span, 1, c),
-                2 => self.fill_rect(x + i, y + (h - span) / 2, 1, span, c),
-                _ => self.fill_rect(x + w - 1 - i, y + (h - span) / 2, 1, span, c),
+                0 => self.fill_rect_raw(x + (w - span) / 2, y + i, span, 1, c),
+                1 => self.fill_rect_raw(x + (w - span) / 2, y + h - 1 - i, span, 1, c),
+                2 => self.fill_rect_raw(x + i, y + (h - span) / 2, 1, span, c),
+                _ => self.fill_rect_raw(x + w - 1 - i, y + (h - span) / 2, 1, span, c),
             }
         }
     }
@@ -674,7 +699,7 @@ impl Fonts {
         s: &str,
         color: Px,
     ) -> i32 {
-        let color = theme::map(color);
+        let color = cv.palette.map(color);
         let mut pen = x as f32;
         for ch in s.chars() {
             let g = self.glyph(bold, size_px, ch);
@@ -887,7 +912,7 @@ mod tests {
         c.reset_clip();
         c.fill(0);
         c.set_clip(4, 4, 4, 4);
-        c.blit_scaled(0, 0, 16, 16, &[fg; 16], 4, 4);
+        c.blit_scaled(0, 0, 16, 16, &[0xff00_0000 | fg; 16], 4, 4);
         assert_eq!(c.px[4 * 16 + 4], fg);
         assert_eq!(c.px[0], 0, "scaled blit must honour the clip");
     }
@@ -907,5 +932,39 @@ mod tests {
             })
             .count();
         assert!(partial > 8, "circle edge should have coverage pixels");
+    }
+    #[test]
+    fn blit_scaled_composites_straight_alpha_over_the_destination() {
+        let mut c = canvas();
+        c.palette = theme::ThemeId::Graphite.palette();
+        c.fill(0x00ff_ffff);
+        // Opaque red, fully transparent green, half-transparent blue.
+        let src = [0xffff_0000u32, 0x0000_ff00, 0x8000_00ff];
+        c.blit_scaled(0, 0, 3, 1, &src, 3, 1);
+        assert_eq!(c.px[0], 0x00ff_0000, "opaque source replaces the canvas");
+        assert_eq!(c.px[1], 0x00ff_ffff, "fully transparent leaves the canvas");
+        assert_eq!(
+            c.px[2],
+            blend(0x00ff_ffff, 0x0000_00ff, 128),
+            "half alpha blends over the canvas"
+        );
+    }
+
+    #[test]
+    fn primitives_map_semantic_tokens_exactly_once() {
+        // A palette where mapping once produces another token: a second map
+        // would translate it again and change the colour.
+        let mut pal = theme::ThemeId::Light.palette();
+        pal.window = theme::PANE;
+        pal.border = theme::WINDOW;
+        let mut c = canvas();
+        c.palette = pal;
+        c.stroke_rect(0, 0, 8, 8, 1, theme::BORDER);
+        assert_eq!(c.px[0], theme::WINDOW, "stroke_rect must map once");
+        assert_eq!(c.px[7], theme::WINDOW);
+        c.fill(0);
+        c.line(0, 0, 7, 7, 1, theme::BORDER);
+        assert_eq!(c.px[0], theme::WINDOW, "line must map once");
+        assert_eq!(c.px[7 * 16 + 7], theme::WINDOW);
     }
 }

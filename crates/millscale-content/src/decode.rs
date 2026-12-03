@@ -51,10 +51,19 @@ impl DecodePath {
     }
 }
 
+/// Decoder output before resizing. RGB frames are opaque; RGBA frames keep
+/// straight alpha (0x00 transparent .. 0xff opaque) so the canvas composites
+/// them live over the active theme instead of a baked background.
+enum RawPixels {
+    Rgb(Vec<u8>),
+    Rgba(Vec<u8>),
+}
+
 pub struct Decoded {
     pub w: u32,
     pub h: u32,
-    /// `0x00RRGGBB`, already oriented and resized.
+    /// `0xAARRGGBB`, already oriented and resized. Bits 24..32 are straight
+    /// alpha (0xff for opaque RGB sources).
     pub px: Vec<u32>,
     pub path: DecodePath,
     /// Bytes actually read from the file (head + payload).
@@ -130,7 +139,7 @@ pub fn decode(
         full_or_scaled(path, p, fit_w, fit_h)?
     };
 
-    let small = resize(&src, sw, sh, fit_w, fit_h, q)?;
+    let small = resize(src, sw, sh, fit_w, fit_h, q)?;
     let (px, w, h) = orient(small, fit_w, fit_h, p.orientation);
 
     Ok(Decoded {
@@ -162,7 +171,7 @@ fn exif_thumb(
     tr: &probe::ThumbRef,
     tw: u32,
     th: u32,
-) -> Option<(Vec<u8>, u32, u32, DecodePath, u64)> {
+) -> Option<(RawPixels, u32, u32, DecodePath, u64)> {
     // Cheap sanity check before any read: the thumbnail must plausibly be big
     // enough. Its dimensions are only known after decoding, so this is a heuristic
     // on the encoded size (a 160×120 JPEG is almost always > 1 KiB).
@@ -183,7 +192,7 @@ fn exif_thumb(
     }
     let rgb = img.to_rgb8();
     Some((
-        rgb.into_raw(),
+        RawPixels::Rgb(rgb.into_raw()),
         w,
         h,
         DecodePath::ExifThumb,
@@ -196,7 +205,7 @@ fn full_or_scaled(
     p: &Probe,
     tw: u32,
     th: u32,
-) -> Result<(Vec<u8>, u32, u32, DecodePath, u64), DecodeError> {
+) -> Result<(RawPixels, u32, u32, DecodePath, u64), DecodeError> {
     if p.format == Format::Jpeg
         && let Some(v) = jpeg_scaled(path, tw, th)
     {
@@ -208,7 +217,7 @@ fn full_or_scaled(
 /// Reduced-resolution JPEG decode. `jpeg-decoder` picks the IDCT scale whose
 /// output is still at least as large as the request, so a 4000×3000 file costs
 /// 500×375 of work for a 144-pixel thumbnail.
-fn jpeg_scaled(path: &Path, tw: u32, th: u32) -> Option<(Vec<u8>, u32, u32, DecodePath, u64)> {
+fn jpeg_scaled(path: &Path, tw: u32, th: u32) -> Option<(RawPixels, u32, u32, DecodePath, u64)> {
     let f = File::open(path).ok()?;
     let len = f.metadata().ok()?.len();
     let mut d = jpeg_decoder::Decoder::new(BufReader::with_capacity(64 * 1024, f));
@@ -234,13 +243,13 @@ fn jpeg_scaled(path: &Path, tw: u32, th: u32) -> Option<(Vec<u8>, u32, u32, Deco
         }
         _ => return None, // CMYK / 16-bit: fall back to the general decoder
     };
-    Some((rgb, w, h, DecodePath::JpegScaled, len))
+    Some((RawPixels::Rgb(rgb), w, h, DecodePath::JpegScaled, len))
 }
 
 fn full_decode(
     path: &Path,
     p: &Probe,
-) -> Result<(Vec<u8>, u32, u32, DecodePath, u64), DecodeError> {
+) -> Result<(RawPixels, u32, u32, DecodePath, u64), DecodeError> {
     let len = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
     let mut reader = image::ImageReader::open(path)?.with_guessed_format()?;
     let mut limits = image::Limits::default();
@@ -260,27 +269,24 @@ fn full_decode(
             img.width() as u64 * img.height() as u64,
         ));
     }
-    // Alpha is composited over the card background in `resize`, so RGB8 is enough
-    // and one third smaller.
+    // Preserve the source's alpha channel. The canvas composites it over the
+    // active theme surface; baking a colour here would leave dark rectangles
+    // behind transparent PNG/WebP/GIF thumbnails on light themes.
     let _ = p;
-    let rgb = img.to_rgba8();
-    let (w, h) = rgb.dimensions();
-    // Composite alpha over the thumbnail card colour so the canvas blit stays a
-    // straight copy.
-    let (br, bg, bb) = (0x14u32, 0x14u32, 0x17u32);
-    let mut out = Vec::with_capacity((w * h * 3) as usize);
-    for p in rgb.pixels() {
-        let a = p[3] as u32;
-        let ia = 255 - a;
-        out.push((((p[0] as u32 * a + br * ia) / 255) & 0xff) as u8);
-        out.push((((p[1] as u32 * a + bg * ia) / 255) & 0xff) as u8);
-        out.push((((p[2] as u32 * a + bb * ia) / 255) & 0xff) as u8);
-    }
-    Ok((out, w, h, DecodePath::Full, len))
+    let raw = if img.color().has_alpha() {
+        let rgba = img.to_rgba8();
+        let (w, h) = rgba.dimensions();
+        (RawPixels::Rgba(rgba.into_raw()), w, h)
+    } else {
+        let rgb = img.to_rgb8();
+        let (w, h) = rgb.dimensions();
+        (RawPixels::Rgb(rgb.into_raw()), w, h)
+    };
+    Ok((raw.0, raw.1, raw.2, DecodePath::Full, len))
 }
 
 fn resize(
-    src: &[u8],
+    src: RawPixels,
     sw: u32,
     sh: u32,
     tw: u32,
@@ -290,33 +296,75 @@ fn resize(
     if sw == 0 || sh == 0 || tw == 0 || th == 0 {
         return Err(DecodeError::Decode("zero dimension".into()));
     }
-    let need = (sw as usize) * (sh as usize) * 3;
-    if src.len() < need {
-        return Err(DecodeError::Decode("short pixel buffer".into()));
+    match src {
+        RawPixels::Rgb(rgb) => {
+            let need = (sw as usize) * (sh as usize) * 3;
+            if rgb.len() < need {
+                return Err(DecodeError::Decode("short pixel buffer".into()));
+            }
+            let rgb = &rgb[..need];
+            let buf: Vec<u8> = if sw == tw && sh == th {
+                rgb.to_vec()
+            } else {
+                let s = Image::from_vec_u8(sw, sh, rgb.to_vec(), PixelType::U8x3)
+                    .map_err(|e| DecodeError::Decode(format!("src image: {e}")))?;
+                let mut d = Image::new(tw, th, PixelType::U8x3);
+                let opt = ResizeOptions {
+                    algorithm: q.alg(),
+                    ..Default::default()
+                };
+                Resizer::new()
+                    .resize(&s, &mut d, Some(&opt))
+                    .map_err(|e| DecodeError::Decode(format!("resize: {e}")))?;
+                d.into_vec()
+            };
+            let mut px = Vec::with_capacity((tw as usize) * (th as usize));
+            for c in buf.as_chunks::<3>().0 {
+                px.push(0xFF00_0000 | ((c[0] as u32) << 16) | ((c[1] as u32) << 8) | c[2] as u32);
+            }
+            Ok(px)
+        }
+        RawPixels::Rgba(rgba) => {
+            let need = (sw as usize) * (sh as usize) * 4;
+            if rgba.len() < need {
+                return Err(DecodeError::Decode("short pixel buffer".into()));
+            }
+            let buf: Vec<u8> = if sw == tw && sh == th {
+                rgba
+            } else {
+                // Pre-multiply before resizing and un-premultiply afterwards so
+                // transparent pixels cannot bleed their colour into neighbours.
+                let mut s = Image::from_vec_u8(sw, sh, rgba, PixelType::U8x4)
+                    .map_err(|e| DecodeError::Decode(format!("src image: {e}")))?;
+                let mul_div = fast_image_resize::MulDiv::default();
+                mul_div
+                    .multiply_alpha_inplace(&mut s)
+                    .map_err(|e| DecodeError::Decode(format!("premultiply: {e}")))?;
+                let mut d = Image::new(tw, th, PixelType::U8x4);
+                let opt = ResizeOptions {
+                    algorithm: q.alg(),
+                    ..Default::default()
+                };
+                Resizer::new()
+                    .resize(&s, &mut d, Some(&opt))
+                    .map_err(|e| DecodeError::Decode(format!("resize: {e}")))?;
+                mul_div
+                    .divide_alpha_inplace(&mut d)
+                    .map_err(|e| DecodeError::Decode(format!("unpremultiply: {e}")))?;
+                d.into_vec()
+            };
+            let mut px = Vec::with_capacity((tw as usize) * (th as usize));
+            for c in buf.as_chunks::<4>().0 {
+                px.push(
+                    ((c[3] as u32) << 24)
+                        | ((c[0] as u32) << 16)
+                        | ((c[1] as u32) << 8)
+                        | c[2] as u32,
+                );
+            }
+            Ok(px)
+        }
     }
-    let rgb = &src[..need];
-
-    let buf: Vec<u8> = if sw == tw && sh == th {
-        rgb.to_vec()
-    } else {
-        let s = Image::from_vec_u8(sw, sh, rgb.to_vec(), PixelType::U8x3)
-            .map_err(|e| DecodeError::Decode(format!("src image: {e}")))?;
-        let mut d = Image::new(tw, th, PixelType::U8x3);
-        let opt = ResizeOptions {
-            algorithm: q.alg(),
-            ..Default::default()
-        };
-        Resizer::new()
-            .resize(&s, &mut d, Some(&opt))
-            .map_err(|e| DecodeError::Decode(format!("resize: {e}")))?;
-        d.into_vec()
-    };
-
-    let mut px = Vec::with_capacity((tw as usize) * (th as usize));
-    for c in buf.as_chunks::<3>().0 {
-        px.push(((c[0] as u32) << 16) | ((c[1] as u32) << 8) | c[2] as u32);
-    }
-    Ok(px)
 }
 
 /// Apply the EXIF orientation. Done after resizing, which is equivalent and much
@@ -345,4 +393,77 @@ fn orient(px: Vec<u32>, w: u32, h: u32, o: u8) -> (Vec<u32>, u32, u32) {
         }
     }
     (out, dw as u32, dh as u32)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    static SEQ: AtomicU32 = AtomicU32::new(0);
+
+    fn temp_dir(name: &str) -> std::path::PathBuf {
+        let n = SEQ.fetch_add(1, Ordering::Relaxed);
+        let p = std::env::temp_dir().join(format!("ms-decode-{}-{n}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&p);
+        std::fs::create_dir_all(&p).unwrap();
+        p
+    }
+
+    #[test]
+    fn transparent_rgba_keeps_straight_alpha_through_decode_and_cache() {
+        let root = temp_dir("alpha");
+        let path = root.join("alpha.png");
+        let mut rgba = image::RgbaImage::new(16, 16);
+        for y in 0..16 {
+            for x in 0..16 {
+                let px = if x < 8 {
+                    image::Rgba([255u8, 0, 0, 255])
+                } else {
+                    image::Rgba([0, 0, 0, 0])
+                };
+                rgba.put_pixel(x, y, px);
+            }
+        }
+        rgba.save_with_format(&path, image::ImageFormat::Png)
+            .unwrap();
+
+        let probe = probe::probe_path(&path).unwrap();
+        let d = decode(&path, &probe, 8, 8, Quality::Thumb).unwrap();
+        assert_eq!((d.w, d.h), (8, 8));
+        let left = d.px[4 * 8 + 1];
+        let right = d.px[4 * 8 + 6];
+        assert_eq!(left >> 24, 0xff, "opaque red must stay opaque");
+        assert_eq!(
+            right >> 24,
+            0x00,
+            "transparent pixels must stay transparent"
+        );
+
+        // The same pixels must survive the persistent cache unchanged.
+        let cache_dir = root.join("cache");
+        let cache = crate::cache::DiskCache::open(cache_dir, 1 << 20);
+        let meta = std::fs::metadata(&path).unwrap();
+        let mtime = meta
+            .modified()
+            .ok()
+            .and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        let key = crate::cache::Key::new(&path, meta.len(), mtime, 8, 8, 0);
+        cache.put(&key, d.w, d.h, &d.px, 0, 0, probe.width, probe.height, "");
+        let (px, w, h, ..) = cache.get(&key).expect("cache round trip");
+        assert_eq!((w, h), (8, 8));
+        assert_eq!(px[left_index()] >> 24, 0xff);
+        assert_eq!(px[right_index()] >> 24, 0x00);
+        drop(cache);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    fn left_index() -> usize {
+        4 * 8 + 1
+    }
+    fn right_index() -> usize {
+        4 * 8 + 6
+    }
 }

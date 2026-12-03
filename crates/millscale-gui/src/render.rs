@@ -676,9 +676,15 @@ fn draw_toolbar(app: &App, p: &mut Pen) {
 
     // Compact brand block: approved fast-folder mark plus the Millscale
     // wordmark. No edition or mode descriptor is appended to the product name.
+    // The plate keeps the silver outline visible on light themes.
     if let Some(b) = &app.brand {
-        let by = r.y + (r.h - 28) / 2;
-        p.blit_rgba(12, by, &b.px, b.w, b.h);
+        let plate = Rect::new(9, r.y + (r.h - 34) / 2, 34, 34);
+        p.round(plate, th::RADIUS_SMALL, th::LOGO_PLATE);
+        p.stroke_round(plate, th::RADIUS_SMALL, th::BORDER, 1);
+        let (bw, bh) = p.image_size(b.w, b.h);
+        let bx = plate.x + (plate.w - bw).max(0) / 2;
+        let by = plate.y + (plate.h - bh).max(0) / 2;
+        p.blit_rgba(bx, by, &b.px, b.w, b.h);
     }
     let title_base = r.y + (r.h as f32 + 16.0 * 0.72) as i32 / 2;
     p.text(16.0, true, 50, title_base, "Millscale", th::BRAND_SILVER);
