@@ -5491,11 +5491,19 @@ impl App {
         use crate::wayland::Event as W;
         match ev {
             W::Configure { width, height } => {
-                let s_out = self.x.output_scale();
-                self.x.w = ((width as f32 * s_out) / self.ui_scale).round().max(1.0) as u16;
-                self.x.h = ((height as f32 * s_out) / self.ui_scale).round().max(1.0) as u16;
-                let pw = (width as f32 * s_out).round() as i32;
-                let ph = (height as f32 * s_out).round() as i32;
+                // The backend has already translated the surface configure and
+                // the compositor scale into App logical coordinates. Never
+                // re-derive it from the raw configure size: that ignored
+                // `--ui-scale` and cropped `put_image` at fractional scales.
+                if let Some((w, h)) = self.x.app_logical_size() {
+                    self.x.w = w.max(1);
+                    self.x.h = h.max(1);
+                } else {
+                    self.x.w = width.max(1);
+                    self.x.h = height.max(1);
+                }
+                let pw = ((self.x.w as f32) * self.ui_scale).round() as i32;
+                let ph = ((self.x.h as f32) * self.ui_scale).round() as i32;
                 self.window_normal = Some(Rect::new(0, 0, pw.max(1), ph.max(1)));
                 self.window_state = self.x.window_state();
                 self.window_dirty = true;
@@ -5515,12 +5523,32 @@ impl App {
                 ctrl,
                 shift,
                 ..
-            } => match button {
-                1 => self.click(x, y, ctrl, shift),
-                2 => self.middle_click(x, y),
-                3 => self.context_click(x, y),
-                _ => {}
-            },
+            } => {
+                if let Some(action) = self.settings_ui.mouse_capture {
+                    self.capture_mouse_button(action, button);
+                    return;
+                }
+                if self.overlay == Overlay::None
+                    && self.edit.is_none()
+                    && let Some(action) = mouse_navigation(
+                        button,
+                        self.cfg.mouse_back_button,
+                        self.cfg.mouse_forward_button,
+                    )
+                {
+                    match action {
+                        MouseNav::Back => self.run_command(Cmd::Back),
+                        MouseNav::Forward => self.run_command(Cmd::Forward),
+                    }
+                    return;
+                }
+                match button {
+                    1 => self.click(x, y, ctrl, shift),
+                    2 => self.middle_click(x, y),
+                    3 => self.context_click(x, y),
+                    _ => {}
+                }
+            }
             W::PointerRelease { x, y, shift, time } => self.end_drag(x, y, shift, time),
             W::Motion { x, y } => self.motion(x, y),
             W::Axis {
@@ -5622,9 +5650,12 @@ impl App {
                 if self.cfg.ui_scale.is_none() {
                     self.ui_scale = (scale as f32).clamp(1.0, 2.5);
                     self.x.set_scale(self.ui_scale);
-                    self.x.w = ((self.args.w as f32) / self.ui_scale).round().max(1.0) as u16;
-                    self.x.h = ((self.args.h as f32) / self.ui_scale).round().max(1.0) as u16;
-                    self.x.set_physical_size(self.args.w, self.args.h);
+                    // Keep the current surface size; resetting to the startup
+                    // `--w/--h` arguments would fight the compositor resize.
+                    if let Some((w, h)) = self.x.app_logical_size() {
+                        self.x.w = w.max(1);
+                        self.x.h = h.max(1);
+                    }
                     self.brand = BrandMark::load((28.0 * self.ui_scale).round() as u32);
                     self.content.bump_generation();
                     self.invalidate_all();
@@ -6327,7 +6358,7 @@ impl App {
                 if pr.contains(x, y) {
                     self.focus_pane(id);
                     if self.pane(id).map(|p| p.tab().mode) == Some(Mode::Thumbs) {
-                        self.zoom_thumbs(dir);
+                        self.zoom_thumbs(dir.signum());
                     }
                     return;
                 }
@@ -12682,7 +12713,12 @@ impl App {
                     .map(|s| s.clamp(1.0, 2.5))
                     .unwrap_or(1.0);
                 self.x.set_scale(self.ui_scale);
-                if let Some((_, _, pw, ph)) = self.x.window_geometry() {
+                if self.x.is_wayland() {
+                    if let Some((w, h)) = self.x.app_logical_size() {
+                        self.x.w = w.max(1);
+                        self.x.h = h.max(1);
+                    }
+                } else if let Some((_, _, pw, ph)) = self.x.window_geometry() {
                     self.x.w = ((pw as f32) / self.ui_scale).round().max(1.0) as u16;
                     self.x.h = ((ph as f32) / self.ui_scale).round().max(1.0) as u16;
                 }

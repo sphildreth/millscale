@@ -193,12 +193,15 @@ impl Window {
         }
     }
 
-    pub fn output_scale(&self) -> f32 {
+    /// Logical window size in App coordinates. Wayland derives it from the
+    /// surface configure size and the display/UI scale; X11 already stores it
+    /// in `w`/`h`, so there is no second opinion to report.
+    pub fn app_logical_size(&self) -> Option<(u16, u16)> {
         match &self.backend {
-            Backend::Wayland(w) => w.output_scale(),
-            Backend::X11(_) => 1.0,
+            Backend::Wayland(w) => Some(w.app_logical_size()),
+            Backend::X11(_) => None,
             #[cfg(test)]
-            Backend::Headless => 1.0,
+            Backend::Headless => Some((self.w, self.h)),
         }
     }
 
@@ -246,11 +249,12 @@ impl Window {
             }
         }
     }
-    pub fn copy_area(&self, src_y: i32, dst_y: i32, x: i32, w: u32, h: u32) {
-        match &self.backend {
+    pub fn copy_area(&mut self, src_y: i32, dst_y: i32, x: i32, w: u32, h: u32) {
+        match &mut self.backend {
             Backend::X11(b) => b.copy_area(src_y, dst_y, x, w, h),
             Backend::Wayland(b) => b.copy_area(src_y, dst_y, x, w, h),
             #[cfg(test)]
+            #[allow(unused_variables)]
             Backend::Headless => {
                 let _ = (src_y, dst_y, x, w, h);
             }

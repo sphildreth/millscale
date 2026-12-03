@@ -4,7 +4,8 @@
 //! software rendering, wl_seat keyboard (xkbcommon layouts) and pointer, and
 //! wl_output display information. The renderer and `App` keep working in logical
 //! coordinates; this module owns the physical shared-memory framebuffer and
-//! presents damaged frames. Clipboard and drag-and-drop are follow-up phases.
+//! presents just the damaged region of each frame. Clipboard and drag-and-drop
+//! are implemented through `wl_data_device`; no XWayland is used.
 //!
 //! No XWayland: when this backend is active the process talks the Wayland
 //! protocol directly.
@@ -114,6 +115,75 @@ pub enum Event {
     DragFinished,
 }
 
+/// Bound for clipboard and drag-and-drop pipe reads, matching the X11
+/// property limit. A hostile selection owner cannot force an unbounded read.
+const MAX_PIPE_BYTES: u64 = 1 << 20;
+
+/// Wheel/touchpad accumulation. Continuous sources report sub-pixel deltas and
+/// emit a stop event when the gesture ends; `value120` is the high-resolution
+/// wheel unit (120 = one detent). Pure so it is testable without a compositor.
+#[derive(Default, Debug)]
+struct AxisAccumulator {
+    v120: i32,
+    px: f64,
+}
+
+const AXIS_STEP_PX: f64 = 24.0;
+
+impl AxisAccumulator {
+    fn feed(&mut self, absolute: f64, discrete: i32, value120: i32, stop: bool) -> i32 {
+        if stop {
+            self.v120 = 0;
+            self.px = 0.0;
+            return 0;
+        }
+        if value120 != 0 {
+            self.v120 += value120;
+            let steps = self.v120 / 120;
+            self.v120 %= 120;
+            return steps;
+        }
+        if discrete != 0 {
+            return discrete;
+        }
+        if absolute.abs() < f64::EPSILON {
+            return 0;
+        }
+        self.px += absolute;
+        let steps = (self.px / AXIS_STEP_PX).trunc() as i32;
+        self.px -= (steps as f64) * AXIS_STEP_PX;
+        steps
+    }
+}
+
+/// Linux evdev mouse buttons as Wayland reports them, mapped to the X11 button
+/// numbers the rest of the application already speaks.
+fn map_linux_button(button: u32) -> Option<u8> {
+    match button {
+        0x110 => Some(1),
+        0x111 => Some(3),
+        0x112 => Some(2),
+        0x113 => Some(8),
+        0x114 => Some(9),
+        b @ 0x115..=0x11f => Some((((b - 0x113) + 8).min(255)) as u8),
+        _ => None,
+    }
+}
+
+/// Derive the App-logical size and the physical shared-memory buffer size from
+/// a surface-logical configure size, the compositor output scale and the
+/// application UI scale. Keeping `physical == round(app_logical * scale)` means
+/// `put_image` never crops a fractional `--ui-scale` frame.
+fn buffer_dims(width: u16, height: u16, output_scale: f32, scale: f32) -> (u32, u32, u32, u32) {
+    let os = output_scale.max(1.0);
+    let s = scale.max(1.0);
+    let app_w = (((width as f32) * os) / s).round().max(1.0) as u32;
+    let app_h = (((height as f32) * os) / s).round().max(1.0) as u32;
+    let physical_w = ((app_w as f32) * s).round().max(1.0) as u32;
+    let physical_h = ((app_h as f32) * s).round().max(1.0) as u32;
+    (app_w, app_h, physical_w, physical_h)
+}
+
 pub struct Wayland {
     conn: Connection,
     event_loop: smithay_client_toolkit::reexports::calloop::EventLoop<'static, State>,
@@ -166,12 +236,15 @@ impl Wayland {
             fb: vec![0; width as usize * height as usize],
             fb_w: width as u32,
             fb_h: height as u32,
+            damage: None,
+            buffer_initialized: false,
             scale: 1.0,
             surface_scale: 1,
             maximized: false,
             fullscreen: false,
             monitors: Vec::new(),
             mods: Mods::default(),
+            axis: AxisAccumulator::default(),
             keys: 0,
             pointer: (0, 0),
             data_device_manager,
@@ -205,9 +278,11 @@ impl Wayland {
 
     /// Pump the compositor event loop for up to `timeout_ms`.
     pub fn dispatch(&mut self, timeout_ms: i32) {
-        let timeout = Duration::from_millis(timeout_ms.max(0) as u64);
+        // A negative timeout means "sleep until an event arrives"; converting
+        // it with max(0) would busy-spin at 0 ms instead.
+        let timeout = (timeout_ms >= 0).then(|| Duration::from_millis(timeout_ms as u64));
         let _ = self.event_loop.dispatch(timeout, &mut self.state);
-        self.sync_framebuffer();
+        self.state.sync_framebuffer();
     }
 
     pub fn poll_event(&mut self) -> Option<Event> {
@@ -382,53 +457,35 @@ impl Wayland {
             .spawn(move || {
                 let mut pipe = pipe;
                 let mut data = Vec::new();
-                let _ = pipe.read_to_end(&mut data);
+                let _ = (&mut pipe).take(MAX_PIPE_BYTES).read_to_end(&mut data);
                 let _ = tx.send((uris, data));
             })
             .ok();
         self.paste_rx = Some(rx);
     }
 
-    fn sync_framebuffer(&mut self) {
-        let w = self.state.physical_w.max(1);
-        let h = self.state.physical_h.max(1);
-        if self.state.fb_w != w || self.state.fb_h != h {
-            self.state.fb_w = w;
-            self.state.fb_h = h;
-            self.state.fb = vec![0; (w as usize * h as usize).max(1)];
-            self.state.buffer = None;
-            let _ = self
-                .state
-                .pool
-                .resize((w as usize * h as usize * 8).max(4096));
-        }
-        let buf_scale = if self.state.viewport.is_some() {
-            1
-        } else {
-            self.state.output_scale.round().max(1.0) as i32
-        };
-        if self.state.surface_scale != buf_scale {
-            self.state.surface_scale = buf_scale;
-            self.state.window.wl_surface().set_buffer_scale(buf_scale);
-        }
-        if let Some(vp) = &self.state.viewport {
-            vp.set_destination(self.state.width as i32, self.state.height as i32);
-        }
-    }
-
     /// Physical buffer size requested by the user (`--w/--h`). The surface
     /// logical size is derived from it and the compositor output scale.
     pub fn set_physical_size(&mut self, width: u16, height: u16) {
-        self.state.physical_w = width as u32;
-        self.state.physical_h = height as u32;
-        let s = self.state.output_scale.max(1.0);
-        self.state.width = ((width as f32) / s).round().max(1.0) as u16;
-        self.state.height = ((height as f32) / s).round().max(1.0) as u16;
-        self.sync_framebuffer();
+        let os = self.state.output_scale.max(1.0);
+        self.state.width = ((width as f32) / os).round().max(1.0) as u16;
+        self.state.height = ((height as f32) / os).round().max(1.0) as u16;
+        self.state.recompute_buffer_dims();
+        self.state.sync_framebuffer();
     }
 
-    pub fn output_scale(&self) -> f32 {
-        self.state.output_scale
+    /// Logical window size in App coordinates after the UI scale is applied.
+    pub fn app_logical_size(&self) -> (u16, u16) {
+        let (aws, ahs, _, _) = buffer_dims(
+            self.state.width,
+            self.state.height,
+            self.state.output_scale,
+            self.state.scale,
+        );
+        (
+            aws.min(u16::MAX as u32) as u16,
+            ahs.min(u16::MAX as u32) as u16,
+        )
     }
 
     pub fn set_scale(&mut self, scale: f32) {
@@ -440,7 +497,8 @@ impl Wayland {
         if (s - self.state.scale).abs() > f32::EPSILON {
             self.state.scale = s;
             self.scale = s;
-            self.sync_framebuffer();
+            self.state.recompute_buffer_dims();
+            self.state.sync_framebuffer();
         }
     }
 
@@ -485,8 +543,8 @@ impl Wayland {
         let src_w = ((w as f32) * s).round() as i32;
         let src_h = ((h as f32) * s).round() as i32;
         let (fx, fy) = (
-            ((x as f32) * s).round() as i32,
-            ((y as f32) * s).round() as i32,
+            (((x as f32) * s).round() as i32).max(0),
+            (((y as f32) * s).round() as i32).max(0),
         );
         if src_w <= 0 || src_h <= 0 {
             return;
@@ -507,16 +565,33 @@ impl Wayland {
                 }
             }
         }
+        self.state.add_damage(fx, fy, fw, fh);
     }
 
-    pub fn copy_area(&self, _src_y: i32, _dst_y: i32, _x: i32, _w: u32, _h: u32) {
-        // The CPU framebuffer already contains the scrolled state after the next
-        // full paint; incremental server-side scroll copies are unnecessary on
-        // the shared-memory path.
+    pub fn copy_area(&mut self, src_y: i32, dst_y: i32, x: i32, w: u32, h: u32) {
+        let s = self.state.scale.max(1.0);
+        let px = ((x as f32) * s).round() as i32;
+        let psrc = ((src_y as f32) * s).round() as i32;
+        let pdst = ((dst_y as f32) * s).round() as i32;
+        let pw = ((w as f32) * s).round() as i32;
+        let ph = ((h as f32) * s).round() as i32;
+        let Some((x0, y0, x1, y1)) = copy_fb_area(
+            &mut self.state.fb,
+            self.state.fb_w,
+            self.state.fb_h,
+            psrc,
+            pdst,
+            px,
+            pw,
+            ph,
+        ) else {
+            return;
+        };
+        self.state.add_damage(x0, y0, x1 - x0, y1 - y0);
     }
 
     pub fn flush(&mut self) {
-        if !self.state.configured {
+        if !self.state.configured || self.state.damage.is_none() {
             self.conn.flush().ok();
             return;
         }
@@ -549,8 +624,13 @@ struct State {
     fb: Vec<u32>,
     fb_w: u32,
     fb_h: u32,
+    /// Coalesced inclusive-exclusive physical damage `(x0, y0, x1, y1)`.
+    damage: Option<(i32, i32, i32, i32)>,
+    /// True when the current shm buffer holds a complete copy of `fb`.
+    buffer_initialized: bool,
     monitors: Vec<Monitor>,
     mods: Mods,
+    axis: AxisAccumulator,
     keys: u32,
     pointer: (i32, i32),
     data_device_manager: Option<DataDeviceManagerState>,
@@ -574,6 +654,63 @@ struct State {
 }
 
 impl State {
+    /// Extend the pending physical damage rectangle.
+    fn add_damage(&mut self, x: i32, y: i32, w: i32, h: i32) {
+        let x0 = x.clamp(0, self.fb_w as i32);
+        let y0 = y.clamp(0, self.fb_h as i32);
+        let x1 = (x + w).clamp(0, self.fb_w as i32);
+        let y1 = (y + h).clamp(0, self.fb_h as i32);
+        if x0 >= x1 || y0 >= y1 {
+            return;
+        }
+        self.damage = Some(match self.damage {
+            Some((ax0, ay0, ax1, ay1)) => (ax0.min(x0), ay0.min(y0), ax1.max(x1), ay1.max(y1)),
+            None => (x0, y0, x1, y1),
+        });
+    }
+
+    fn recompute_buffer_dims(&mut self) {
+        let (_, _, pw, ph) = buffer_dims(self.width, self.height, self.output_scale, self.scale);
+        self.physical_w = pw;
+        self.physical_h = ph;
+    }
+
+    /// Convert compositor surface-local pointer coordinates into App logical
+    /// coordinates (which shrink as `--ui-scale` grows).
+    fn to_app(&self, x: f64, y: f64) -> (i32, i32) {
+        let f = self.output_scale.max(1.0) / self.scale.max(1.0);
+        ((x * f as f64).round() as i32, (y * f as f64).round() as i32)
+    }
+
+    /// Keep the physical framebuffer, buffer scale and viewport destination in
+    /// step with the surface size and display scale. Returns nothing; the
+    /// caller presents the accumulated damage.
+    fn sync_framebuffer(&mut self) {
+        let w = self.physical_w.max(1);
+        let h = self.physical_h.max(1);
+        if self.fb_w != w || self.fb_h != h {
+            self.fb_w = w;
+            self.fb_h = h;
+            self.fb = vec![0; (w as usize * h as usize).max(1)];
+            self.buffer = None;
+            self.buffer_initialized = false;
+            let _ = self.pool.resize((w as usize * h as usize * 8).max(4096));
+            self.add_damage(0, 0, w as i32, h as i32);
+        }
+        let buf_scale = if self.viewport.is_some() {
+            1
+        } else {
+            self.output_scale.round().max(1.0) as i32
+        };
+        if self.surface_scale != buf_scale {
+            self.surface_scale = buf_scale;
+            self.window.wl_surface().set_buffer_scale(buf_scale);
+        }
+        if let Some(vp) = &self.viewport {
+            vp.set_destination(self.width as i32, self.height as i32);
+        }
+    }
+
     fn start_drop_read(
         &mut self,
         offer: &smithay_client_toolkit::data_device_manager::data_offer::DragOffer,
@@ -600,7 +737,7 @@ impl State {
             .spawn(move || {
                 let mut pipe = pipe;
                 let mut data = Vec::new();
-                let _ = pipe.read_to_end(&mut data);
+                let _ = (&mut pipe).take(MAX_PIPE_BYTES).read_to_end(&mut data);
                 let _ = tx.send((x, y, data));
             })
             .ok();
@@ -629,65 +766,152 @@ impl State {
     }
 
     fn present(&mut self, qh: &QueueHandle<Self>) {
+        let Some((x0, y0, x1, y1)) = self.damage.take() else {
+            return;
+        };
         if let Some(vp) = &self.viewport {
             vp.set_destination(self.width as i32, self.height as i32);
         }
         let w = self.fb_w.max(1);
         let h = self.fb_h.max(1);
-
         let stride = w as i32 * 4;
-        if self.buffer.is_none() {
-            let size = (w as usize * h as usize * 8).max(4096);
-            match SlotPool::new(size, &self.shm) {
-                Ok(pool) => self.pool = pool,
-                Err(_) => return,
-            }
-            match self
-                .pool
-                .create_buffer(w as i32, h as i32, stride, wl_shm::Format::Argb8888)
-            {
-                Ok((b, _)) => self.buffer = Some(b),
-                Err(_) => return,
-            }
-        }
-        let buffer = self.buffer.as_ref().unwrap();
-        let canvas = match self.pool.canvas(buffer) {
-            Some(c) => c,
-            None => {
-                // Compositor still holds the previous buffer: allocate another.
+        let needed = (w as usize * h as usize * 8).max(4096);
+        let _ = self.pool.resize(needed);
+
+        // A fresh buffer must be painted in full; a recycled one only needs the
+        // damaged rows copied.
+        let full = self.buffer.is_none() || !self.buffer_initialized;
+        if full {
+            let (b, canvas) =
                 match self
                     .pool
                     .create_buffer(w as i32, h as i32, stride, wl_shm::Format::Argb8888)
                 {
-                    Ok((b, c)) => {
-                        self.buffer = Some(b);
-                        c
-                    }
+                    Ok(v) => v,
                     Err(_) => return,
+                };
+            write_full(canvas, &self.fb);
+            self.buffer = Some(b);
+            self.buffer_initialized = true;
+        } else {
+            let buffer = self.buffer.as_ref().unwrap();
+            match self.pool.canvas(buffer) {
+                Some(canvas) => write_damage(canvas, w as usize, &self.fb, x0, y0, x1, y1),
+                None => {
+                    // The compositor still holds the previous buffer: allocate
+                    // another and paint it in full.
+                    let (b, canvas) = match self.pool.create_buffer(
+                        w as i32,
+                        h as i32,
+                        stride,
+                        wl_shm::Format::Argb8888,
+                    ) {
+                        Ok(v) => v,
+                        Err(_) => return,
+                    };
+                    write_full(canvas, &self.fb);
+                    self.buffer = Some(b);
+                    self.buffer_initialized = true;
                 }
             }
-        };
-        for (dst, src) in canvas
-            .as_chunks_mut::<4>()
-            .0
-            .iter_mut()
-            .zip(self.fb.iter().copied())
-        {
-            *dst = [
-                (src & 0xff) as u8,
-                ((src >> 8) & 0xff) as u8,
-                ((src >> 16) & 0xff) as u8,
-                0xff,
-            ];
         }
         self.window
             .wl_surface()
-            .damage_buffer(0, 0, w as i32, h as i32);
+            .damage_buffer(x0, y0, x1 - x0, y1 - y0);
         if let Some(b) = self.buffer.as_ref() {
             let _ = b.attach_to(self.window.wl_surface());
         }
         self.window.commit();
         let _ = qh;
+    }
+}
+
+/// Copy `h` physical rows of `fb` from `src_y` to `dst_y`, restricted to the
+/// columns `[x, x+w)`. Returns the damaged physical rectangle. Pure so the
+/// in-place scroll can be tested without a compositor.
+#[allow(clippy::too_many_arguments)]
+fn copy_fb_area(
+    fb: &mut [u32],
+    fb_w: u32,
+    fb_h: u32,
+    src_y: i32,
+    dst_y: i32,
+    x: i32,
+    w: i32,
+    h: i32,
+) -> Option<(i32, i32, i32, i32)> {
+    if src_y < 0 || dst_y < 0 || w <= 0 || h <= 0 {
+        return None;
+    }
+    let x0 = x.clamp(0, fb_w as i32);
+    let x1 = (x + w).clamp(0, fb_w as i32);
+    if x0 >= x1 {
+        return None;
+    }
+    let rows = h
+        .min(fb_h as i32 - src_y)
+        .min(fb_h as i32 - dst_y)
+        .min(fb_h as i32);
+    if rows <= 0 {
+        return None;
+    }
+    let pw = (x1 - x0) as usize;
+    let stride = fb_w as usize;
+    if (dst_y as usize + rows as usize) * stride > fb.len() {
+        return None;
+    }
+    if dst_y < src_y {
+        for r in 0..rows as usize {
+            let src = (src_y as usize + r) * stride + x0 as usize;
+            let dst = (dst_y as usize + r) * stride + x0 as usize;
+            if src + pw <= fb.len() {
+                fb.copy_within(src..src + pw, dst);
+            }
+        }
+    } else {
+        for r in (0..rows as usize).rev() {
+            let src = (src_y as usize + r) * stride + x0 as usize;
+            let dst = (dst_y as usize + r) * stride + x0 as usize;
+            if src + pw <= fb.len() {
+                fb.copy_within(src..src + pw, dst);
+            }
+        }
+    }
+    Some((x0, dst_y, x1, dst_y + rows))
+}
+
+/// Paint the whole framebuffer into a wl_shm canvas. `0xAARRGGBB` stored as
+/// `u32` becomes `[B, G, R, A]` on little-endian `Argb8888`.
+fn write_full(canvas: &mut [u8], fb: &[u32]) {
+    for (dst, src) in canvas
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip(fb.iter().copied())
+    {
+        *dst = src.to_le_bytes();
+    }
+}
+
+fn write_damage(
+    canvas: &mut [u8],
+    stride_px: usize,
+    fb: &[u32],
+    x0: i32,
+    y0: i32,
+    x1: i32,
+    y1: i32,
+) {
+    for y in y0.max(0) as usize..y1.max(0) as usize {
+        for x in x0.max(0) as usize..x1.max(0) as usize {
+            let Some(src) = fb.get(y * stride_px + x) else {
+                return;
+            };
+            let off = (y * stride_px + x) * 4;
+            if let Some(dst) = canvas.get_mut(off..off + 4) {
+                dst.copy_from_slice(&src.to_le_bytes());
+            }
+        }
     }
 }
 
@@ -699,17 +923,15 @@ impl CompositorHandler for State {
         _: &wl_surface::WlSurface,
         factor: i32,
     ) {
+        // `output_scale` is the compositor's integer scale; the application
+        // scale stays whatever the user chose (or App's auto-follow response
+        // to this event sets it). Never overwrite the surface size here.
         let factor = factor.max(1) as f32;
+        let changed = (factor - self.output_scale).abs() > f32::EPSILON;
         self.output_scale = factor;
-        if self.viewport.is_some() {
-            self.width = ((self.physical_w as f32) / factor).round().max(1.0) as u16;
-            self.height = ((self.physical_h as f32) / factor).round().max(1.0) as u16;
-        } else {
-            self.physical_w = (self.width as f32 * factor).round().max(1.0) as u32;
-            self.physical_h = (self.height as f32 * factor).round().max(1.0) as u32;
-        }
-        if (factor - self.scale).abs() > f32::EPSILON {
-            self.scale = factor;
+        self.recompute_buffer_dims();
+        self.sync_framebuffer();
+        if changed {
             self.events
                 .push_back(Event::ScaleChanged(factor.round() as i32));
         }
@@ -777,11 +999,8 @@ impl WindowHandler for State {
         if let Some(h) = configure.new_size.1 {
             self.height = h.get().min(u16::MAX as u32) as u16;
         }
-        if self.viewport.is_some() {
-            let s = self.output_scale.max(1.0);
-            self.physical_w = (self.width as f32 * s).round().max(1.0) as u32;
-            self.physical_h = (self.height as f32 * s).round().max(1.0) as u32;
-        }
+        self.recompute_buffer_dims();
+        self.sync_framebuffer();
         self.maximized = configure
             .state
             .contains(smithay_client_toolkit::reexports::csd_frame::WindowState::MAXIMIZED);
@@ -791,6 +1010,8 @@ impl WindowHandler for State {
         self.configured = true;
         self.first_configure = false;
         self.buffer = None;
+        self.buffer_initialized = false;
+        self.add_damage(0, 0, self.fb_w as i32, self.fb_h as i32);
         self.events.push_back(Event::Configure {
             width: self.width,
             height: self.height,
@@ -929,8 +1150,7 @@ impl PointerHandler for State {
             if &event.surface != self.window.wl_surface() {
                 continue;
             }
-            let x = event.position.0.round() as i32;
-            let y = event.position.1.round() as i32;
+            let (x, y) = self.to_app(event.position.0, event.position.1);
             match &event.kind {
                 PointerEventKind::Enter { .. } | PointerEventKind::Motion { .. } => {
                     self.pointer = (x, y);
@@ -944,11 +1164,8 @@ impl PointerHandler for State {
                     ..
                 } => {
                     self.serial = *serial;
-                    let detail = match button {
-                        0x110 => 1u8,
-                        0x111 => 3,
-                        0x112 => 2,
-                        _ => continue,
+                    let Some(detail) = map_linux_button(*button) else {
+                        continue;
                     };
                     let _ = time;
                     self.events.push_back(Event::PointerPress {
@@ -968,13 +1185,20 @@ impl PointerHandler for State {
                     });
                 }
                 PointerEventKind::Axis { vertical, .. } => {
-                    let dir = if vertical.absolute > 0.0 { 1 } else { -1 };
-                    self.events.push_back(Event::Axis {
-                        x,
-                        y,
-                        vertical: dir,
-                        ctrl: self.mods.ctrl,
-                    });
+                    let steps = self.axis.feed(
+                        vertical.absolute,
+                        vertical.discrete,
+                        vertical.value120,
+                        vertical.stop,
+                    );
+                    if steps != 0 {
+                        self.events.push_back(Event::Axis {
+                            x,
+                            y,
+                            vertical: steps,
+                            ctrl: self.mods.ctrl,
+                        });
+                    }
                 }
             }
         }
@@ -991,7 +1215,7 @@ impl DataDeviceHandler for State {
         y: f64,
         _: &wl_surface::WlSurface,
     ) {
-        self.dnd_pos = (x.round() as i32, y.round() as i32);
+        self.dnd_pos = self.to_app(x, y);
         let Some(device) = &self.data_device else {
             return;
         };
@@ -1026,7 +1250,7 @@ impl DataDeviceHandler for State {
         x: f64,
         y: f64,
     ) {
-        self.dnd_pos = (x.round() as i32, y.round() as i32);
+        self.dnd_pos = self.to_app(x, y);
     }
     fn drop_performed(
         &mut self,
@@ -1208,3 +1432,83 @@ impl ProvidesRegistryState for State {
 
 delegate_registry!(State);
 smithay_client_toolkit::delegate_dispatch2!(State);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn numbered(n: usize) -> Vec<u32> {
+        (0..n as u32).collect()
+    }
+
+    #[test]
+    fn copy_fb_area_shifts_up_and_down_without_aliasing() {
+        // Scrolling down: expose rows at the bottom, move content up.
+        let mut fb = numbered(100);
+        let before = fb.clone();
+        let damage = copy_fb_area(&mut fb, 10, 10, 5, 3, 0, 10, 5).unwrap();
+        assert_eq!(damage, (0, 3, 10, 8));
+        for row in 0..5 {
+            let src = (5 + row) * 10..(5 + row) * 10 + 10;
+            let dst = (3 + row) * 10..(3 + row) * 10 + 10;
+            assert_eq!(&fb[dst], &before[src], "downward row {row}");
+        }
+        assert_eq!(&fb[0..30], &before[0..30], "rows above are untouched");
+        assert_eq!(&fb[80..100], &before[80..100], "rows below are untouched");
+
+        // Scrolling up: move content down in reverse order so a rising source
+        // row cannot overwrite a row that has not been copied yet.
+        let mut fb = numbered(100);
+        let before = fb.clone();
+        let damage = copy_fb_area(&mut fb, 10, 10, 2, 5, 2, 6, 4).unwrap();
+        assert_eq!(damage, (2, 5, 8, 9));
+        for row in 0..4 {
+            let src = (2 + row) * 10 + 2..(2 + row) * 10 + 8;
+            let dst = (5 + row) * 10 + 2..(5 + row) * 10 + 8;
+            assert_eq!(&fb[dst], &before[src], "upward row {row}");
+        }
+        assert_eq!(&fb[0..22], &before[0..22], "left columns untouched");
+        assert_eq!(&fb[28..30], &before[28..30], "right columns untouched");
+    }
+
+    #[test]
+    fn axis_accumulator_ignores_zero_stop_and_accumulates_touchpad_deltas() {
+        let mut a = AxisAccumulator::default();
+        assert_eq!(a.feed(0.0, 0, 0, true), 0, "stop is not a direction");
+        assert_eq!(a.feed(0.0, 0, 0, false), 0, "zero delta emits nothing");
+        let six: Vec<i32> = (0..6).map(|_| a.feed(4.0, 0, 0, false)).collect();
+        assert_eq!(six, vec![0, 0, 0, 0, 0, 1]);
+        let mut a = AxisAccumulator::default();
+        assert_eq!(a.feed(0.0, 0, -60, false), 0);
+        assert_eq!(a.feed(0.0, 0, -60, false), -1);
+        let mut a = AxisAccumulator::default();
+        assert_eq!(a.feed(0.0, 2, 0, false), 2, "legacy discrete steps pass");
+    }
+
+    #[test]
+    fn linux_mouse_buttons_map_side_buttons_to_x11_back_and_forward() {
+        assert_eq!(map_linux_button(0x110), Some(1));
+        assert_eq!(map_linux_button(0x111), Some(3));
+        assert_eq!(map_linux_button(0x112), Some(2));
+        assert_eq!(map_linux_button(0x113), Some(8));
+        assert_eq!(map_linux_button(0x114), Some(9));
+        assert_eq!(map_linux_button(0x115), Some(10));
+        assert_eq!(map_linux_button(0x11f), Some(20));
+        assert_eq!(map_linux_button(0x100), None);
+    }
+
+    #[test]
+    fn recompute_buffer_dims_matches_put_image_at_fractional_ui_scale() {
+        for scale in [1.75f32, 2.5] {
+            let (app_w, _, physical_w, _) = buffer_dims(1600, 1000, 1.0, scale);
+            assert_eq!(
+                ((app_w as f32) * scale).round() as u32,
+                physical_w,
+                "scale {scale}: put_image must not crop"
+            );
+            assert!(app_w < 1600, "app coordinates shrink as UI scale grows");
+        }
+        let (app_w, app_h, pw, ph) = buffer_dims(800, 600, 2.0, 1.0);
+        assert_eq!((app_w, app_h, pw, ph), (1600, 1200, 1600, 1200));
+    }
+}
