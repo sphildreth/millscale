@@ -91,26 +91,48 @@ fn user_xattrs_survive_a_copy() {
     cleanup(&root);
 }
 
+fn single_uid_user_namespace() -> bool {
+    let Ok(map) = fs::read_to_string("/proc/self/uid_map") else {
+        return false;
+    };
+    let mut lines = map.lines().filter(|l| !l.trim().is_empty());
+    let Some(first) = lines.next() else {
+        return false;
+    };
+    if lines.next().is_some() {
+        return false;
+    }
+    first
+        .split_whitespace()
+        .nth(2)
+        .and_then(|n| n.parse::<u64>().ok())
+        == Some(1)
+}
+
 #[test]
 fn posix_acl_survives_a_copy_when_supported() {
     let root = fixture("acl");
     let src = root.join("src");
     let dst = root.join("dst");
     write_file(&src, b"acl");
+    let euid = fs::metadata(&src).unwrap().uid();
     let blob = acl_blob(&[
         (ACL_USER_OBJ, 6, u32::MAX),
-        (ACL_USER, 4, 12345),
+        (ACL_USER, 4, euid),
         (ACL_GROUP_OBJ, 4, u32::MAX),
         (ACL_MASK, 4, u32::MAX),
         (ACL_OTHER, 0, u32::MAX),
     ]);
     if let Err(e) = set_xattr(&src, b"system.posix_acl_access", &blob) {
-        assert_eq!(
+        let allowed_skip = matches!(
             e.raw_os_error(),
-            Some(Errno::EOPNOTSUPP),
-            "unexpected ACL setup failure: {e}"
+            Some(Errno::EOPNOTSUPP | Errno::ENOSYS | Errno::EPERM)
+        ) || (e.raw_os_error() == Some(Errno::EINVAL)
+            && single_uid_user_namespace());
+        assert!(allowed_skip, "unexpected ACL setup failure: {e}");
+        eprintln!(
+            "skipping ACL test: filesystem or user namespace disallows POSIX ACL setup ({e})"
         );
-        eprintln!("skipping ACL test: filesystem has no POSIX ACL support");
         cleanup(&root);
         return;
     }

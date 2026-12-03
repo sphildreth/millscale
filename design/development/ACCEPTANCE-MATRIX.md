@@ -43,6 +43,7 @@ build.
 | V-6 | Archive-extraction fuzz target | VERIFIED | extraction moved to `millscale-archive`; new `archive` fuzz target: 153,351 execs, 2,628 new units, 431 MB, 0 artifacts; ops safety tests pass | pending |
 | FO-06 | Undo/redo coverage | PARTIAL | undo for rename/move/Trash/new-folder/copy/extract; redo absent. Not claimed complete | earlier |
 | Packaging/release publication | Publish, sign, tag, push | BLOCKED (maintainer authorization required) | no remote action taken | — |
+| RV-01 | `millscale-io` POSIX ACL fidelity test is deterministic in rootless user namespaces | VERIFIED | Named-user ACL entry now uses the fixture's effective file owner UID (`fs::metadata(&src).uid()`), so the kernel always maps it to a valid `kuid_t`. ACL setup failures are skipped only for `EOPNOTSUPP`/`ENOSYS`/`EPERM`, or `EINVAL` when `/proc/self/uid_map` is a single one-UID range. `cargo test --locked -p millscale-io --test fidelity --release` → `13 passed; 0 failed` (observed). | this change |
 
 ## Remaining genuine blockers
 
