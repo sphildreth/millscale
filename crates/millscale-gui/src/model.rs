@@ -721,10 +721,12 @@ impl LayoutNode {
         match self {
             LayoutNode::Leaf(id) => out.push((*id, area)),
             LayoutNode::H { a, b, ratio } => {
-                let split = ((area.w as f32 * ratio).round() as i32).clamp(
-                    crate::theme::MIN_PANE_W,
-                    (area.w - crate::theme::MIN_PANE_W).max(crate::theme::MIN_PANE_W),
-                );
+                // On a tiny logical area a full MIN_PANE_W floor would starve
+                // the second pane (or invert the clamp). Split the available
+                // width in half at worst so both panes stay positive.
+                let eff_min_w = crate::theme::MIN_PANE_W.min(area.w / 2).max(1);
+                let split = ((area.w as f32 * ratio).round() as i32)
+                    .clamp(eff_min_w, (area.w - eff_min_w).max(eff_min_w));
                 path.push(0);
                 a.arrange(
                     Rect {
@@ -762,10 +764,9 @@ impl LayoutNode {
                 ));
             }
             LayoutNode::V { a, b, ratio } => {
-                let split = ((area.h as f32 * ratio).round() as i32).clamp(
-                    crate::theme::MIN_PANE_H,
-                    (area.h - crate::theme::MIN_PANE_H).max(crate::theme::MIN_PANE_H),
-                );
+                let eff_min_h = crate::theme::MIN_PANE_H.min(area.h / 2).max(1);
+                let split = ((area.h as f32 * ratio).round() as i32)
+                    .clamp(eff_min_h, (area.h - eff_min_h).max(eff_min_h));
                 path.push(0);
                 a.arrange(
                     Rect {
@@ -835,16 +836,13 @@ impl LayoutNode {
         match self {
             LayoutNode::Leaf(_) => {}
             LayoutNode::H { a, b, ratio } => {
-                let split = ((area.w as f32 * *ratio).round() as i32).clamp(
-                    crate::theme::MIN_PANE_W,
-                    (area.w - crate::theme::MIN_PANE_W).max(crate::theme::MIN_PANE_W),
-                );
+                let eff_min_w = crate::theme::MIN_PANE_W.min(area.w / 2).max(1);
+                let split = ((area.w as f32 * *ratio).round() as i32)
+                    .clamp(eff_min_w, (area.w - eff_min_w).max(eff_min_w));
                 if path.is_empty() {
                     let r = (mx - area.x) as f32 / area.w.max(1) as f32;
-                    *ratio = r.clamp(
-                        crate::theme::MIN_PANE_W as f32 / area.w.max(1) as f32,
-                        1.0 - crate::theme::MIN_PANE_W as f32 / area.w.max(1) as f32,
-                    );
+                    let lo = eff_min_w as f32 / area.w.max(1) as f32;
+                    *ratio = r.clamp(lo, 1.0 - lo);
                 } else if path[0] == 0 {
                     a.drag(
                         &path[1..],
@@ -870,16 +868,13 @@ impl LayoutNode {
                 }
             }
             LayoutNode::V { a, b, ratio } => {
-                let split = ((area.h as f32 * *ratio).round() as i32).clamp(
-                    crate::theme::MIN_PANE_H,
-                    (area.h - crate::theme::MIN_PANE_H).max(crate::theme::MIN_PANE_H),
-                );
+                let eff_min_h = crate::theme::MIN_PANE_H.min(area.h / 2).max(1);
+                let split = ((area.h as f32 * *ratio).round() as i32)
+                    .clamp(eff_min_h, (area.h - eff_min_h).max(eff_min_h));
                 if path.is_empty() {
                     let r = (my - area.y) as f32 / area.h.max(1) as f32;
-                    *ratio = r.clamp(
-                        crate::theme::MIN_PANE_H as f32 / area.h.max(1) as f32,
-                        1.0 - crate::theme::MIN_PANE_H as f32 / area.h.max(1) as f32,
-                    );
+                    let lo = eff_min_h as f32 / area.h.max(1) as f32;
+                    *ratio = r.clamp(lo, 1.0 - lo);
                 } else if path[0] == 0 {
                     a.drag(
                         &path[1..],
@@ -979,6 +974,51 @@ mod tests {
             LayoutNode::from_preset(LayoutPreset::Quad, &ids).leaves(),
             vec![1, 2, 3, 4]
         );
+    }
+
+    #[test]
+    fn layout_arrange_never_produces_negative_or_overlapping_panes_on_tiny_areas() {
+        let ids = [1u64, 2, 3, 4];
+        for preset in [
+            LayoutPreset::DualH,
+            LayoutPreset::DualV,
+            LayoutPreset::Triple,
+            LayoutPreset::Quad,
+        ] {
+            for (aw, ah) in [(428, 300), (200, 150), (64, 64)] {
+                let area = Rect::new(7, 11, aw, ah);
+                let node = LayoutNode::from_preset(preset, &ids);
+                let mut out = Vec::new();
+                let mut divs = Vec::new();
+                let mut path = Vec::new();
+                node.arrange(area, &mut out, &mut divs, &mut path);
+                assert!(!out.is_empty(), "{preset:?} {aw}x{ah}");
+                let mut covered = 0;
+                for (i, (_, a)) in out.iter().enumerate() {
+                    assert!(a.w >= 1 && a.h >= 1, "{preset:?} {aw}x{ah}: {a:?}");
+                    assert!(
+                        a.x >= area.x
+                            && a.y >= area.y
+                            && a.right() <= area.right()
+                            && a.bottom() <= area.bottom(),
+                        "{preset:?} {aw}x{ah}: {a:?} escapes {area:?}"
+                    );
+                    covered += a.w * a.h;
+                    for (_, b) in out.iter().skip(i + 1) {
+                        let overlap = a.intersect(*b);
+                        assert!(
+                            overlap.w == 0 || overlap.h == 0,
+                            "{preset:?} {aw}x{ah}: {a:?} and {b:?} overlap"
+                        );
+                    }
+                }
+                assert_eq!(
+                    covered,
+                    area.w * area.h,
+                    "{preset:?} {aw}x{ah}: panes must partition the area"
+                );
+            }
+        }
     }
 
     #[test]

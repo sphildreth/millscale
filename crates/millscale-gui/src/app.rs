@@ -1196,6 +1196,8 @@ pub struct App {
     pub bookmark_sel: Option<usize>,
     /// Selected manual network location (MS-208) for removal commands.
     pub network_sel: Option<usize>,
+    /// Vertical scroll offset of the sidebar content in logical pixels.
+    pub sidebar_scroll: i32,
     bookmark_gen: u64,
     bookmark_import_gen: u64,
     bookmark_refresh: bool,
@@ -1426,6 +1428,7 @@ impl App {
             },
             bookmark_sel: None,
             network_sel: None,
+            sidebar_scroll: 0,
             bookmark_gen: 0,
             bookmark_import_gen: 0,
             bookmark_refresh: true,
@@ -5303,9 +5306,11 @@ impl App {
         if !self.cfg.fkey_strip || r.h <= 0 {
             return Vec::new();
         }
-        let n = if r.w >= 1220 { 10 } else { 8 };
-        let gap = 4;
-        let bw = (r.w - 16 - gap * (n - 1)) / n;
+        // All ten profile slots stay reachable at every width; compacting
+        // changes the label, never the count.
+        let n = 10;
+        let gap = if r.w >= 900 { 4 } else { 2 };
+        let bw = ((r.w - 16 - gap * (n - 1)) / n).max(24);
         (0..n)
             .map(|i| {
                 (
@@ -5331,10 +5336,15 @@ impl App {
     /// non-destination pane exposes a restrained "SET TARGET" control; with two
     /// panes the other pane is implicit and no extra control is shown.
     pub fn pane_role(&self, id: PaneId, pr: Rect) -> Option<(&'static str, Rect)> {
+        // 176 px cannot fit a legible role chip next to the tabs; drop the
+        // textual role rather than letting it paint over the left pane.
+        if pr.w < 176 {
+            return None;
+        }
         let active = id == self.active;
         let is_target = id == self.target && !active;
         let multi = self.visible_panes().len() > 2;
-        let role = if active {
+        let mut role = if active {
             "ACTIVE"
         } else if is_target {
             "TARGET →"
@@ -5343,10 +5353,19 @@ impl App {
         } else {
             return None;
         };
+        let width = if pr.w < 260 { 80 } else { 104 };
+        if role == "SET TARGET" && pr.w < 220 {
+            role = "TARGET";
+        }
         let strip = self.tab_strip_rect(pr);
         Some((
             role,
-            Rect::new(pr.right() - 114, strip.y + (strip.h - 20) / 2, 104, 20),
+            Rect::new(
+                pr.right() - width - 10,
+                strip.y + (strip.h - 20) / 2,
+                width,
+                20,
+            ),
         ))
     }
 
@@ -5362,7 +5381,8 @@ impl App {
     /// Track of the per-pane thumbnail-size slider in the pane footer.
     pub fn thumb_slider_rect(&self, id: PaneId) -> Rect {
         let f = self.pane_footer_rect(id);
-        Rect::new(f.right() - 12 - 108, f.y + (f.h - 16) / 2, 108, 16)
+        let w = (f.w - 64).clamp(44, 108);
+        Rect::new(f.right() - 12 - w, f.y + (f.h - 16) / 2, w, 16)
     }
 
     /// Vertical scrollbar track and thumb for a pane's content rectangle.
@@ -6352,6 +6372,14 @@ impl App {
             }
             return;
         }
+        // The sidebar scrolls independently before pane zoom/scroll handling.
+        let c = self.chrome();
+        if c.sidebar.w > 0 && c.sidebar.contains(x, y) {
+            let max = (self.sidebar_content_height() - c.sidebar.h).max(0);
+            self.sidebar_scroll = (self.sidebar_scroll + dir * 30).clamp(0, max);
+            self.dirty.push(c.sidebar);
+            return;
+        }
         if ctrl {
             let (rects, _) = self.pane_rects();
             for (id, pr) in rects {
@@ -6505,7 +6533,7 @@ impl App {
             // Designate a destination pane without stealing keyboard focus.
             if id != self.active
                 && let Some((role, chip)) = self.pane_role(id, pr)
-                && role == "SET TARGET"
+                && (role == "SET TARGET" || role == "TARGET")
                 && chip.contains(x, y)
             {
                 self.target = id;
@@ -6582,6 +6610,11 @@ impl App {
                 let bounds = self.detail_boundaries(tab, lr);
                 let mut hit = None;
                 for (i, bx) in bounds.iter().take(3).enumerate() {
+                    // A hidden optional column collapses its boundary onto the
+                    // previous one; do not expose a ghost resize handle.
+                    if i > 0 && *bx == bounds[i - 1] {
+                        continue;
+                    }
                     if (x - bx).abs() <= 5 {
                         hit = Some((i as u8, *bx));
                         break;
@@ -7405,7 +7438,9 @@ impl App {
     fn crumb_click(&mut self, id: PaneId, crumb: Rect, x: i32, y: i32) {
         let (refresh, sort) = self.crumb_buttons(id, crumb);
         let (view_list, view_grid) = self.pane_view_buttons(id, crumb);
-        if view_list.contains(x, y) || view_grid.contains(x, y) {
+        let show_views = crumb.w >= 300;
+        let show_sort = crumb.w >= 220;
+        if show_views && (view_list.contains(x, y) || view_grid.contains(x, y)) {
             self.focus_pane(id);
             if let Some(t) = self.pane_mut(id).map(|p| p.tab_mut()) {
                 t.mode = if view_list.contains(x, y) {
@@ -7422,7 +7457,7 @@ impl App {
             self.refresh();
             return;
         }
-        if sort.contains(x, y) {
+        if show_sort && sort.contains(x, y) {
             self.focus_pane(id);
             self.menu = MenuState {
                 sel: 0,
@@ -7495,15 +7530,12 @@ impl App {
             return 0;
         };
         let cols = self.detail_columns(tab, lr);
-        if x >= cols[3].x {
-            3
-        } else if x >= cols[2].x {
-            2
-        } else if x >= cols[1].x {
-            1
-        } else {
-            0
+        for i in (1..4).rev() {
+            if cols[i].w > 0 && x >= cols[i].x {
+                return i as u8;
+            }
         }
+        0
     }
 
     /// Boundary x positions for the resizable detailed columns.
@@ -9320,7 +9352,7 @@ impl App {
         rx -= bs + 4;
         r.settings = Some(Rect::new(rx - bs, y, bs, h));
         rx -= bs + 4;
-        let palette_w = if w >= 1180 { 96 } else { bs };
+        let palette_w = if w >= 1180 { 114 } else { bs };
         r.palette = Some(Rect::new(rx - palette_w, y, palette_w, h));
         rx -= palette_w + 12;
         if w >= 900 {
@@ -9343,6 +9375,11 @@ impl App {
         if filter_w > 0 {
             r.filter = Some(Rect::new(rx - filter_w, y, filter_w, h));
             rx -= filter_w + 12;
+        } else if w >= 560 {
+            // Compact icon-sized filter button; its edit opens the modal
+            // prompt instead of an invisible inline field.
+            r.filter = Some(Rect::new(rx - bs, y, bs, h));
+            rx -= bs + 4;
         }
         r.crumb = Rect::new(x, y, (rx - x).max(96), h);
         r
@@ -9365,7 +9402,13 @@ impl App {
         };
         let mut x = strip.x + 6;
         let mut out = Vec::new();
-        let max_w = ((strip.w - 60) / p.tabs.len().max(1) as i32).clamp(120, 240);
+        // Stop before the role chip so tabs and `+` never paint over it.
+        let right_limit = self
+            .pane_role(id, pr)
+            .map(|(_, r)| r.x - 8)
+            .unwrap_or(strip.right() - 8);
+        let avail = (right_limit - (strip.x + 6) - 34).max(40);
+        let max_w = (avail / p.tabs.len().max(1) as i32).clamp(1, 240);
         // A narrow logical window (high display scale) can leave less than the
         // normal tab width; keep drawing without an inverted clamp.
         let min_w = 148.min(max_w).max(1);
@@ -9373,13 +9416,13 @@ impl App {
             let title = tab_title(t);
             let tw = fonts.width(self.metrics.type_.body, &title) as i32 + 48;
             let w = tw.clamp(min_w, max_w.max(min_w));
+            if x + w + 2 + 26 > right_limit {
+                break;
+            }
             let r = Rect::new(x, strip.y + 4, w, strip.h - 4);
             let close = Rect::new(r.right() - 24, r.y + 8, 16, 16);
             out.push((r, close));
             x += w + 2;
-            if x > strip.right() - 40 {
-                break;
-            }
         }
         let plus = Rect::new(x + 2, strip.y + 6, 26, strip.h - 8);
         (out.into_iter().take(p.tabs.len()).collect(), plus)
@@ -9388,7 +9431,13 @@ impl App {
     pub fn crumb_buttons(&self, _id: PaneId, crumb: Rect) -> (Rect, Rect) {
         let dir = self.crumb_dir_button(_id, crumb);
         let sort = Rect::new(dir.x - 6 - 74, crumb.y + 6, 74, crumb.h - 12);
-        let refresh = Rect::new(sort.x - 40, crumb.y + 6, 34, crumb.h - 12);
+        // The sort label only appears when the bar is at least 220 px wide;
+        // below that refresh anchors next to the direction toggle.
+        let refresh = if crumb.w >= 220 {
+            Rect::new(sort.x - 40, crumb.y + 6, 34, crumb.h - 12)
+        } else {
+            Rect::new(dir.x - 6 - 34, crumb.y + 6, 34, crumb.h - 12)
+        };
         (refresh, sort)
     }
 
@@ -9416,8 +9465,14 @@ impl App {
             };
         };
         let segs = crumbs(tab);
-        let (list, _) = self.pane_view_buttons(id, crumb);
-        let max_right = list.x - 8;
+        // Match the controls actually drawn at this width (draw_crumbs).
+        let max_right = if crumb.w >= 300 {
+            self.pane_view_buttons(id, crumb).0.x - 8
+        } else if crumb.w >= 220 {
+            self.crumb_buttons(id, crumb).1.x - 8
+        } else {
+            self.crumb_buttons(id, crumb).0.x - 8
+        };
         let sizes: Vec<i32> = segs
             .iter()
             .map(|(s, _)| fonts.width(self.metrics.type_.small, s) as i32 + 16)
@@ -9719,12 +9774,37 @@ impl App {
 
     pub fn sidebar_layout(&self) -> Vec<(Rect, SidebarItem)> {
         let c = self.chrome();
+        if c.sidebar.w == 0 {
+            return Vec::new();
+        }
+        let mut out = self.sidebar_layout_at(self.sidebar_scroll);
+        out.retain(|(r, _)| r.bottom() > c.sidebar.y && r.y < c.sidebar.bottom());
+        out
+    }
+
+    /// Total height of all sidebar sections, independent of the viewport.
+    pub fn sidebar_content_height(&self) -> i32 {
+        let c = self.chrome();
+        if c.sidebar.w == 0 {
+            return 0;
+        }
+        self.sidebar_layout_at(0)
+            .iter()
+            .map(|(r, _)| r.bottom())
+            .max()
+            .unwrap_or(c.sidebar.y)
+            - c.sidebar.y
+            + 8
+    }
+
+    fn sidebar_layout_at(&self, scroll: i32) -> Vec<(Rect, SidebarItem)> {
+        let c = self.chrome();
         let mut out = Vec::new();
         if c.sidebar.w == 0 {
             return out;
         }
         let rail = c.sidebar.w <= theme::SIDEBAR_RAIL_W + 8;
-        let mut y = c.sidebar.y + 8;
+        let mut y = c.sidebar.y + 8 - scroll;
         let row = if rail { 44 } else { 30 };
         let mut push = |item: SidebarItem, y: &mut i32| {
             let h = if item.header { 28 } else { row };
@@ -9844,10 +9924,6 @@ impl App {
                 push(n, &mut y);
             }
         }
-        if !c.sidebar.contains(0, 0) {
-            return out;
-        }
-        out.retain(|(r, _)| r.y + r.h <= c.sidebar.bottom());
         out
     }
 
@@ -11372,25 +11448,33 @@ fn fit_detail_columns(
     let size_req = size_req.clamp(72, 200);
     let type_req = type_req.clamp(90, 260);
     let date_req = date_req.clamp(110, 280);
-    let name_floor = if lr_w >= 360 {
-        160.min(lr_w)
-    } else {
-        (lr_w / 2).max(1)
-    };
     let requested = requested_name.clamp(1, lr_w);
     let available = (lr_w - requested).max(0);
     if available >= size_req + type_req + date_req {
         return (requested, size_req, type_req, date_req);
     }
-    let available = (lr_w - name_floor).max(0);
-    if available == 0 {
+    // Optional columns disappear in priority order (Type, then Modified)
+    // rather than being crushed into illegible slivers. Whenever a column is
+    // shown it keeps a legible minimum, and the name column always fills the
+    // remaining width exactly.
+    let name_floor = 160.min(lr_w * 55 / 100).max(1);
+    let avail = (lr_w - name_floor).max(0);
+    let (size_w, type_w, date_w) = if avail >= 72 + 72 + 116 {
+        let size_w = 76;
+        let type_w = 72;
+        let date_w = (avail - 148).min(date_req);
+        (size_w, type_w, date_w)
+    } else if avail >= 72 + 116 {
+        let size_w = 72;
+        let date_w = (avail - 72).min(date_req);
+        (size_w, 0, date_w)
+    } else if avail >= 72 {
+        (avail.min(size_req), 0, 0)
+    } else {
         return (lr_w, 0, 0, 0);
-    }
-    let size_w = (available * 30 / 100).min(size_req);
-    let type_w = (available * 25 / 100).min(type_req);
-    let date_w = (available - size_w - type_w).min(date_req).max(0);
-    let leftover = (available - size_w - type_w - date_w).max(0);
-    (name_floor + leftover, size_w, type_w, date_w)
+    };
+    let name_w = (lr_w - size_w - type_w - date_w).max(1);
+    (name_w, size_w, type_w, date_w)
 }
 
 pub fn physical_thumbnail_request(w: i32, h: i32, scale: f32) -> (u32, u32) {
@@ -11517,6 +11601,58 @@ mod tests {
         // the name column overrun them.
         let (n, s, t, d) = fit_detail_columns(427, 160, 96, 132, 156);
         assert!(n >= 160 && s >= 60 && t >= 50 && d >= 60, "{n},{s},{t},{d}");
+    }
+
+    #[test]
+    fn fkey_strip_keeps_all_ten_slots_at_narrow_widths() {
+        for w in [1600u16, 914, 640] {
+            let app = test_app(w, 900);
+            let rects = app.fkey_rects();
+            assert_eq!(rects.len(), 10, "width {w}: all F1..F10 must stay");
+            assert!(
+                rects.iter().any(|(_, n)| *n == 10),
+                "width {w}: F10 must be present"
+            );
+            let mut sorted = rects.clone();
+            sorted.sort_by_key(|(r, _)| r.x);
+            for pair in sorted.windows(2) {
+                assert!(
+                    pair[0].0.right() <= pair[1].0.x,
+                    "width {w}: {:?} overlaps {:?}",
+                    pair[0].0,
+                    pair[1].0
+                );
+            }
+            assert!(
+                rects.iter().all(|(r, _)| r.w >= 24),
+                "width {w}: slots must stay clickable"
+            );
+        }
+    }
+
+    #[test]
+    fn detail_columns_hide_cleanly_instead_of_truncating_below_minimums() {
+        for lr_w in 80..=1600 {
+            let (n, s, t, d) = fit_detail_columns(lr_w, lr_w - 320, 96, 132, 156);
+            assert!(
+                s == 0 || s >= 72,
+                "width {lr_w}: size column is a sliver ({s})"
+            );
+            assert!(
+                t == 0 || t >= 72,
+                "width {lr_w}: type column is a sliver ({t})"
+            );
+            assert!(
+                d == 0 || d >= 110,
+                "width {lr_w}: date column is a sliver ({d})"
+            );
+            assert_eq!(
+                n + s + t + d,
+                lr_w,
+                "width {lr_w}: columns must fill exactly"
+            );
+            assert!(n > 0, "width {lr_w}: the name column must survive");
+        }
     }
 
     #[test]
@@ -11695,6 +11831,7 @@ mod tests {
             workspaces: crate::workspaces::WorkspaceStore::default(),
             bookmark_sel: None,
             network_sel: None,
+            sidebar_scroll: 0,
             bookmark_gen: 0,
             bookmark_import_gen: 0,
             bookmark_refresh: false,

@@ -820,8 +820,44 @@ fn draw_toolbar(app: &App, p: &mut Pen) {
         );
     }
 
-    // Filter field.
-    if let Some(r) = tr.filter {
+    // Filter field, or its icon-sized form on narrow windows.
+    if let Some(r) = tr.filter
+        && r.w <= th::CONTROL_H
+    {
+        let active = app
+            .active_tab()
+            .map(|t| !t.filter.is_empty())
+            .unwrap_or(false);
+        let hot = app.hover == Hover::Tool(Tool::Filter);
+        p.round(
+            r,
+            th::RADIUS,
+            if active {
+                th::ORANGE_SOFT
+            } else if hot {
+                th::HOVER
+            } else {
+                th::PANE
+            },
+        );
+        p.stroke_round(
+            r,
+            th::RADIUS,
+            if active { th::ORANGE } else { th::BORDER },
+            1,
+        );
+        p.icon(
+            Icon::Filter,
+            r.x + (r.w - 16) / 2,
+            r.y + (r.h - 16) / 2,
+            16,
+            if active {
+                th::ORANGE_TEXT
+            } else {
+                th::TEXT_DIM
+            },
+        );
+    } else if let Some(r) = tr.filter {
         let editing = app
             .edit
             .as_ref()
@@ -941,12 +977,13 @@ fn draw_toolbar(app: &App, p: &mut Pen) {
             if hot { th::ORANGE_TEXT } else { th::TEXT_DIM },
         );
         if r.w > 70 {
-            p.text(
+            p.text_fit(
                 p.m.type_.small,
                 false,
                 r.x + 32,
                 p.base(r, p.m.type_.small),
                 "Commands",
+                r.w - 40,
                 th::TEXT_DIM,
             );
         }
@@ -1055,37 +1092,42 @@ fn draw_crumbs(app: &App, p: &mut Pen, crumb: Rect, id: PaneId) {
             );
         }
     }
-    // Per-pane view selector, refresh and sort controls.
+    // Per-pane view selector, refresh and sort controls. Narrow panes drop
+    // optional controls instead of crushing the breadcrumbs into slivers.
+    let show_views = crumb.w >= 300;
+    let show_sort = crumb.w >= 220;
     let (list, grid) = app.pane_view_buttons(id, crumb);
     let (refresh, sort) = app.crumb_buttons(id, crumb);
     let dir = app.crumb_dir_button(id, crumb);
     if let Some(t) = app.pane(id).map(|p| p.tab()) {
-        for (btn, icon, on, hover) in [
-            (
-                list,
-                Icon::List,
-                t.mode == Mode::Detailed,
-                app.hover == Hover::PaneView(id, false),
-            ),
-            (
-                grid,
-                Icon::Grid,
-                t.mode == Mode::Thumbs,
-                app.hover == Hover::PaneView(id, true),
-            ),
-        ] {
-            if on {
-                p.round(btn, th::RADIUS_SMALL, th::ORANGE_SOFT);
-            } else if hover {
-                p.round(btn, th::RADIUS_SMALL, th::HOVER);
+        if show_views {
+            for (btn, icon, on, hover) in [
+                (
+                    list,
+                    Icon::List,
+                    t.mode == Mode::Detailed,
+                    app.hover == Hover::PaneView(id, false),
+                ),
+                (
+                    grid,
+                    Icon::Grid,
+                    t.mode == Mode::Thumbs,
+                    app.hover == Hover::PaneView(id, true),
+                ),
+            ] {
+                if on {
+                    p.round(btn, th::RADIUS_SMALL, th::ORANGE_SOFT);
+                } else if hover {
+                    p.round(btn, th::RADIUS_SMALL, th::HOVER);
+                }
+                p.icon(
+                    icon,
+                    btn.x + (btn.w - 16) / 2,
+                    btn.y + (btn.h - 16) / 2,
+                    16,
+                    if on { th::ORANGE_TEXT } else { th::TEXT_DIM },
+                );
             }
-            p.icon(
-                icon,
-                btn.x + (btn.w - 16) / 2,
-                btn.y + (btn.h - 16) / 2,
-                16,
-                if on { th::ORANGE_TEXT } else { th::TEXT_DIM },
-            );
         }
         if app.hover == Hover::Refresh(id) {
             p.round(refresh, th::RADIUS_SMALL, th::HOVER);
@@ -1097,26 +1139,28 @@ fn draw_crumbs(app: &App, p: &mut Pen, crumb: Rect, id: PaneId) {
             16,
             th::TEXT_DIM,
         );
-        if app.hover == Hover::SortLabel(id) {
-            p.round(sort, th::RADIUS_SMALL, th::HOVER);
+        if show_sort {
+            if app.hover == Hover::SortLabel(id) {
+                p.round(sort, th::RADIUS_SMALL, th::HOVER);
+            }
+            let label = t.sort.label();
+            p.text_fit(
+                p.m.type_.small,
+                false,
+                sort.x + 6,
+                p.base(sort, p.m.type_.small),
+                label,
+                sort.w - 24,
+                th::TEXT_DIM,
+            );
+            p.icon(
+                Icon::ChevronDown,
+                sort.right() - 16,
+                sort.y + (sort.h - 12) / 2,
+                12,
+                th::TEXT_FAINT,
+            );
         }
-        let label = t.sort.label();
-        p.text_fit(
-            p.m.type_.small,
-            false,
-            sort.x + 6,
-            p.base(sort, p.m.type_.small),
-            label,
-            sort.w - 24,
-            th::TEXT_DIM,
-        );
-        p.icon(
-            Icon::ChevronDown,
-            sort.right() - 16,
-            sort.y + (sort.h - 12) / 2,
-            12,
-            th::TEXT_FAINT,
-        );
         let hot_dir = app.hover == Hover::SortDir(id);
         if hot_dir {
             p.round(dir, th::RADIUS_SMALL, th::ORANGE_SOFT);
@@ -1144,6 +1188,7 @@ fn draw_sidebar(app: &App, p: &mut Pen) {
     p.vline(s.right() - 1, s.y, s.h, th::BORDER);
     let items = app.sidebar_layout();
     let rail = s.w <= th::SIDEBAR_RAIL_W + 8;
+    p.clip(s);
     for (i, (r, item)) in items.iter().enumerate() {
         if item.header {
             p.text(
@@ -1212,6 +1257,22 @@ fn draw_sidebar(app: &App, p: &mut Pen) {
             }
         }
     }
+    p.unclip();
+    // Subtle thumb only when the sections genuinely overflow.
+    let content_h = app.sidebar_content_height();
+    let max = (content_h - s.h).max(0);
+    if max > 0 {
+        let track_h = (s.h - 16).max(1);
+        let thumb_h =
+            ((track_h as f32 * s.h as f32 / content_h.max(1) as f32) as i32).clamp(24, track_h);
+        let pos =
+            s.y + 8 + ((track_h - thumb_h) as f32 * app.sidebar_scroll as f32 / max as f32) as i32;
+        p.round(
+            Rect::new(s.right() - 7, pos, 4, thumb_h),
+            2,
+            th::BORDER_STRONG,
+        );
+    }
 }
 
 // ---------------------------------------------------------------- pane
@@ -1226,6 +1287,9 @@ fn draw_pane(app: &App, p: &mut Pen, id: PaneId, pr: Rect) {
         if active { th::ORANGE } else { th::BORDER },
         if active { 2 } else { 1 },
     );
+    // Everything a pane draws is clipped to its own rectangle. Right-anchored
+    // controls in a narrow right-hand pane must never bleed over the left pane.
+    p.clip(pr);
 
     // Tab strip.
     let strip = app.tab_strip_rect(pr);
@@ -1322,7 +1386,8 @@ fn draw_pane(app: &App, p: &mut Pen, id: PaneId, pr: Rect) {
 
     let lr = app.list_rect(id);
     p.rect(lr, th::PANE);
-    p.clip(lr);
+    p.unclip();
+    p.clip(pr.intersect(lr));
     if let Some(err) = &tab.err {
         draw_state_message(p, lr, Icon::Info, "Cannot open this location", err, th::ERR);
     } else if tab.scanning && tab.len() == 0 {
@@ -1380,9 +1445,11 @@ fn draw_pane(app: &App, p: &mut Pen, id: PaneId, pr: Rect) {
         }
     }
     p.unclip();
+    p.clip(pr);
 
     draw_scrollbar(app, p, id, lr);
     draw_pane_footer(app, p, id, pr);
+    p.unclip();
 }
 
 fn draw_state_message(p: &mut Pen, lr: Rect, icon: Icon, title: &str, sub: &str, col: Px) {
@@ -1493,39 +1560,45 @@ fn draw_detailed(app: &App, p: &mut Pen, id: PaneId, lr: Rect) {
         } else {
             fmt_size(m.size)
         };
-        p.text_right_fit(
-            p.m.type_.small,
-            false,
-            cols[1].right() - 14,
-            base,
-            &size_s,
-            (cols[1].w - 18).max(1),
-            dim,
-        );
-        let tl = type_label(tab.dtype(item), tab.ext(item));
-        p.text_fit(
-            p.m.type_.small,
-            false,
-            cols[2].x + 12,
-            base,
-            &tl,
-            cols[2].w - 20,
-            dim,
-        );
-        let date = if m.loaded {
-            fmt_time(m.mtime)
-        } else {
-            "…".into()
-        };
-        p.text_right_fit(
-            p.m.type_.small,
-            false,
-            cols[3].right() - 14,
-            base,
-            &date,
-            (cols[3].w - 18).max(1),
-            dim,
-        );
+        if cols[1].w > 0 {
+            p.text_right_fit(
+                p.m.type_.small,
+                false,
+                cols[1].right() - 14,
+                base,
+                &size_s,
+                (cols[1].w - 18).max(1),
+                dim,
+            );
+        }
+        if cols[2].w > 0 {
+            let tl = type_label(tab.dtype(item), tab.ext(item));
+            p.text_fit(
+                p.m.type_.small,
+                false,
+                cols[2].x + 12,
+                base,
+                &tl,
+                cols[2].w - 20,
+                dim,
+            );
+        }
+        if cols[3].w > 0 {
+            let date = if m.loaded {
+                fmt_time(m.mtime)
+            } else {
+                "…".into()
+            };
+            p.text_right_fit(
+                p.m.type_.small,
+                false,
+                cols[3].right() - 14,
+                base,
+                &date,
+                (cols[3].w - 18).max(1),
+                dim,
+            );
+        }
     }
     // Draw the column header last so a partially visible first row can never
     // paint over it. The header is a fixed overlay onto the scrolling body.
@@ -1559,47 +1632,55 @@ fn draw_detailed_header(p: &mut Pen, tab: &Tab, cols: &[Rect; 4], hdr: Rect) {
             th::TEXT_DIM
         },
     );
-    p.text_right_fit(
-        p.m.type_.small,
-        sort == SortKey::Size,
-        cols[1].right() - 14,
-        base,
-        &label("Size", SortKey::Size),
-        (cols[1].w - 18).max(1),
-        if sort == SortKey::Size {
-            th::TEXT
-        } else {
-            th::TEXT_DIM
-        },
-    );
-    p.text_fit(
-        p.m.type_.small,
-        sort == SortKey::Type,
-        cols[2].x + 12,
-        base,
-        &label("Type", SortKey::Type),
-        (cols[2].w - 16).max(1),
-        if sort == SortKey::Type {
-            th::TEXT
-        } else {
-            th::TEXT_DIM
-        },
-    );
-    p.text_right_fit(
-        p.m.type_.small,
-        sort == SortKey::Mtime,
-        cols[3].right() - 14,
-        base,
-        &label("Modified", SortKey::Mtime),
-        (cols[3].w - 18).max(1),
-        if sort == SortKey::Mtime {
-            th::TEXT
-        } else {
-            th::TEXT_DIM
-        },
-    );
+    if cols[1].w > 0 {
+        p.text_right_fit(
+            p.m.type_.small,
+            sort == SortKey::Size,
+            cols[1].right() - 14,
+            base,
+            &label("Size", SortKey::Size),
+            (cols[1].w - 18).max(1),
+            if sort == SortKey::Size {
+                th::TEXT
+            } else {
+                th::TEXT_DIM
+            },
+        );
+    }
+    if cols[2].w > 0 {
+        p.text_fit(
+            p.m.type_.small,
+            sort == SortKey::Type,
+            cols[2].x + 12,
+            base,
+            &label("Type", SortKey::Type),
+            (cols[2].w - 16).max(1),
+            if sort == SortKey::Type {
+                th::TEXT
+            } else {
+                th::TEXT_DIM
+            },
+        );
+    }
+    if cols[3].w > 0 {
+        p.text_right_fit(
+            p.m.type_.small,
+            sort == SortKey::Mtime,
+            cols[3].right() - 14,
+            base,
+            &label("Modified", SortKey::Mtime),
+            (cols[3].w - 18).max(1),
+            if sort == SortKey::Mtime {
+                th::TEXT
+            } else {
+                th::TEXT_DIM
+            },
+        );
+    }
     for c in cols.iter().take(3) {
-        p.vline(c.right() - 1, hdr.y + 6, hdr.h - 12, th::BORDER);
+        if c.w > 0 {
+            p.vline(c.right() - 1, hdr.y + 6, hdr.h - 12, th::BORDER);
+        }
     }
 }
 
@@ -1846,8 +1927,11 @@ fn draw_pane_footer(app: &App, p: &mut Pen, id: PaneId, pr: Rect) {
     if tab.scanning {
         left.push_str(" · scanning…");
     }
+    let show_slider = tab.mode == Mode::Thumbs && f.w >= 120;
     let right_w = if tab.mode == Mode::Thumbs {
-        196
+        if show_slider { 196 } else { 0 }
+    } else if f.w < 240 {
+        0
     } else {
         let sort = format!(
             "sort: {} {}",
@@ -1874,7 +1958,7 @@ fn draw_pane_footer(app: &App, p: &mut Pen, id: PaneId, pr: Rect) {
         f.w - right_w - 24,
         th::TEXT_DIM,
     );
-    if tab.mode == Mode::Thumbs {
+    if show_slider {
         let track = app.thumb_slider_rect(id);
         let label = tab.thumb.short();
         p.text(
@@ -2037,42 +2121,71 @@ fn draw_fkeys(app: &App, p: &mut Pen) {
             if hot { th::BORDER_STRONG } else { th::BORDER },
             1,
         );
-        let icon = command_icon(cmd);
-        p.icon(
-            icon,
-            br.x + 12,
-            br.y + (br.h - 18) / 2,
-            18,
-            if disabled {
-                th::TEXT_FAINT
-            } else {
-                th::TEXT_DIM
-            },
-        );
-        let label_col = if disabled { th::TEXT_FAINT } else { th::TEXT };
         let key = format!("F{num}");
-        p.text(
-            p.m.type_.small,
-            true,
-            br.x + 38,
-            p.base(br, p.m.type_.small),
-            &key,
-            if disabled {
-                th::TEXT_FAINT
-            } else {
-                th::ORANGE_TEXT
-            },
-        );
+        let key_col = if disabled {
+            th::TEXT_FAINT
+        } else {
+            th::ORANGE_TEXT
+        };
+        let label_col = if disabled { th::TEXT_FAINT } else { th::TEXT };
         let key_w = p.width(p.m.type_.small, true, &key);
-        p.text_fit(
-            p.m.type_.small,
-            false,
-            br.x + 38 + key_w + 8,
-            p.base(br, p.m.type_.small),
-            meta.short_label(),
-            br.w - 56 - key_w,
-            label_col,
-        );
+        if br.w >= 112 {
+            p.icon(
+                command_icon(cmd),
+                br.x + 12,
+                br.y + (br.h - 18) / 2,
+                18,
+                if disabled {
+                    th::TEXT_FAINT
+                } else {
+                    th::TEXT_DIM
+                },
+            );
+            p.text(
+                p.m.type_.small,
+                true,
+                br.x + 38,
+                p.base(br, p.m.type_.small),
+                &key,
+                key_col,
+            );
+            p.text_fit(
+                p.m.type_.small,
+                false,
+                br.x + 38 + key_w + 8,
+                p.base(br, p.m.type_.small),
+                meta.short_label(),
+                br.w - 52 - key_w,
+                label_col,
+            );
+        } else if br.w >= 68 {
+            p.text(
+                p.m.type_.small,
+                true,
+                br.x + 8,
+                p.base(br, p.m.type_.small),
+                &key,
+                key_col,
+            );
+            p.text_fit(
+                p.m.type_.small,
+                false,
+                br.x + 8 + key_w + 6,
+                p.base(br, p.m.type_.small),
+                meta.short_label(),
+                br.w - 18 - key_w,
+                label_col,
+            );
+        } else {
+            p.text_center(
+                p.m.type_.small,
+                true,
+                br.x + br.w / 2,
+                p.base(br, p.m.type_.small),
+                &key,
+                key_col,
+            );
+        }
     }
 }
 
