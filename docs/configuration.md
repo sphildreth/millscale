@@ -48,6 +48,7 @@ trash_visible = true
 network_visible = true
 delete_key_permanent = false
 confirm_operations = false
+dnd_move_source = trash
 window_placement = restore
 mouse_back_button = 8
 mouse_forward_button = 9
@@ -92,6 +93,12 @@ still leaves `Shift+Delete` permanently bound. `confirm_operations` defaults to
 false: operations start as soon as the command or name prompt is accepted.
 Setting it to true restores the extra summary dialog before each file change;
 destination-conflict decisions still always prompt.
+`dnd_move_source` is `trash` (default) or `permanent` and decides what happens
+to Millscale's own files when another application accepts an outgoing drag as a
+move. `trash` keeps the result recoverable; `permanent` is true `mv` semantics
+and must be chosen deliberately. An unrecognised value is reported and falls
+back to `trash` — it is never upgraded to the irreversible option. On X11
+outgoing drags negotiate Copy only, so this setting has no effect there.
 `mouse_back_button` and `mouse_forward_button` are X11 button numbers 2–255;
 defaults are 8 and 9. A duplicate pair is corrected to forward=9 with a warning.
 `terminal` is an absolute executable path. Preset dimensions are `WIDTHxHEIGHT` in logical

@@ -108,11 +108,18 @@ remembered per tab.
 
 - Drag selected files out of a Millscale pane onto another application. Millscale
   offers `text/uri-list` with percent-encoded `file://` URIs. On X11 it
-  negotiates `XdndActionCopy`; on Wayland it offers both Copy and Move, and the
-  destination chooses. If the destination selects **Move**, Millscale removes
-  the source paths after the completed drop — the destination is trusted to
-  have taken ownership, exactly as with other file managers. Use Copy when you
-  do not want the originals removed.
+  negotiates `XdndActionCopy` only. On Wayland it offers both Copy and Move, and
+  the destination chooses.
+- If a Wayland destination selects **Move**, the destination already holds its
+  copy by the time Millscale hears back, so the only open question is what
+  happens to your originals. They go to **Trash** by default — a drag is not an
+  explicit delete, so the result stays recoverable. The disposal runs as a normal
+  background file operation with progress, cancellation and `Ctrl+Z`, never
+  inline in the interface. When **Settings → General → Confirm operations** is
+  on, you are asked first, with the item count and the exact disposition.
+- For true `mv` semantics, set **Settings → Desktop → Drag-out move** to
+  **Delete permanently**. This is opt-in and sticky; the irreversible option is
+  never chosen implicitly.
 - Drop files from another application onto a pane. The file manager negotiates
   the drop, requests the source's `text/uri-list`, and shows a confirmation with
   the item count and destination before copying. External *move* requests are

@@ -171,6 +171,50 @@ impl WindowPlacement {
     }
 }
 
+/// What Millscale does with its own files after an *outgoing* drag-and-drop
+/// gesture that the destination negotiated as a **move**. The destination has
+/// already taken its copy by the time Millscale learns the gesture succeeded,
+/// so this decision is purely about disposing of the originals.
+///
+/// `Trash` is the default and is the only recoverable option: it routes the
+/// originals through the same freedesktop Trash engine as the `Delete` key, so
+/// a drag the user did not intend can be undone. `Permanent` is true `mv`
+/// semantics and must be chosen deliberately; it never runs implicitly.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum DndMoveSource {
+    #[default]
+    Trash,
+    Permanent,
+}
+
+impl DndMoveSource {
+    pub fn label(self) -> &'static str {
+        match self {
+            DndMoveSource::Trash => "Move to Trash",
+            DndMoveSource::Permanent => "Delete permanently",
+        }
+    }
+    pub fn key(self) -> &'static str {
+        match self {
+            DndMoveSource::Trash => "trash",
+            DndMoveSource::Permanent => "permanent",
+        }
+    }
+    pub fn from_key(v: &str) -> Option<Self> {
+        match v {
+            "trash" => Some(DndMoveSource::Trash),
+            "permanent" => Some(DndMoveSource::Permanent),
+            _ => None,
+        }
+    }
+    pub fn next(self) -> Self {
+        match self {
+            DndMoveSource::Trash => DndMoveSource::Permanent,
+            DndMoveSource::Permanent => DndMoveSource::Trash,
+        }
+    }
+}
+
 /// A user-managed bookmark. The path is the only navigation operand; the
 /// label is display text and never participates in a file operation. An empty
 /// label means "derive the last path component".
@@ -273,6 +317,9 @@ pub struct Config {
     /// default: names typed into a prompt are already the user's confirmation,
     /// and the conflict overlay still asks before overwriting anything.
     pub confirm_operations: bool,
+    /// Disposition of Millscale's own files after an outgoing drag negotiated a
+    /// move. Recoverable (Trash) by default; see [`DndMoveSource`].
+    pub dnd_move_source: DndMoveSource,
     pub window_placement: WindowPlacement,
     /// X11 mouse button numbers for history navigation. 8/9 are the standard
     /// X11 side buttons; 4/5 remain vertical wheel unless deliberately remapped.
@@ -322,6 +369,7 @@ impl Default for Config {
             network_visible: true,
             delete_key_permanent: false,
             confirm_operations: false,
+            dnd_move_source: DndMoveSource::Trash,
             window_placement: WindowPlacement::Restore,
             mouse_back_button: 8,
             mouse_forward_button: 9,
@@ -533,6 +581,10 @@ impl Config {
                 "network_visible" => cfg.network_visible = v != "false" && v != "0",
                 "delete_key_permanent" => cfg.delete_key_permanent = v == "true" || v == "1",
                 "confirm_operations" => cfg.confirm_operations = v == "true" || v == "1",
+                "dnd_move_source" => match DndMoveSource::from_key(v) {
+                    Some(p) => cfg.dnd_move_source = p,
+                    None => bad(&mut warnings),
+                },
                 "window_placement" => match WindowPlacement::from_key(v) {
                     Some(p) => cfg.window_placement = p,
                     None => bad(&mut warnings),
@@ -717,6 +769,10 @@ impl Config {
         s.push_str(&format!(
             "confirm_operations = {}\n",
             self.confirm_operations
+        ));
+        s.push_str(&format!(
+            "dnd_move_source = {}\n",
+            self.dnd_move_source.key()
         ));
         s.push_str(&format!(
             "window_placement = {}\n",
@@ -1268,6 +1324,52 @@ mod tests {
         assert!(warns.is_empty(), "{warns:?}");
         assert!(got.confirm_operations);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A drag that lands as a move must default to the recoverable disposal, and
+    /// `permanent` must survive a save/load cycle so the opt-out is deliberate
+    /// and sticky rather than per-session.
+    #[test]
+    fn drag_move_source_defaults_to_trash_and_round_trips() {
+        let dir = std::env::temp_dir().join(format!("ms-cfg-dndmove-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config");
+        let mut cfg = Config::default();
+        assert_eq!(
+            cfg.dnd_move_source,
+            DndMoveSource::Trash,
+            "drag-move disposal must default to recoverable"
+        );
+        cfg.save_to(&path).unwrap();
+        let (got, warns) = Config::load_from(&path);
+        assert!(warns.is_empty(), "{warns:?}");
+        assert_eq!(got.dnd_move_source, DndMoveSource::Trash);
+
+        cfg.dnd_move_source = DndMoveSource::Permanent;
+        cfg.save_to(&path).unwrap();
+        let (got, warns) = Config::load_from(&path);
+        assert!(warns.is_empty(), "{warns:?}");
+        assert_eq!(got.dnd_move_source, DndMoveSource::Permanent);
+
+        // An unrecognised value is reported and falls back, never silently
+        // upgraded to the irreversible option.
+        std::fs::write(&path, "version = 3\ndnd_move_source = yolo\n").unwrap();
+        let (got, warns) = Config::load_from(&path);
+        assert_eq!(got.dnd_move_source, DndMoveSource::Trash);
+        assert!(!warns.is_empty(), "bad value must warn: {warns:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn drag_move_source_cycles_between_the_two_policies() {
+        assert_eq!(DndMoveSource::Trash.next(), DndMoveSource::Permanent);
+        assert_eq!(DndMoveSource::Permanent.next(), DndMoveSource::Trash);
+        for k in ["trash", "permanent"] {
+            assert_eq!(DndMoveSource::from_key(k).unwrap().key(), k);
+        }
+        assert!(DndMoveSource::from_key("ask-me-later").is_none());
+        assert!(DndMoveSource::Permanent.label().contains("permanently"));
     }
 
     #[test]
