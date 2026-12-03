@@ -522,10 +522,23 @@ pub struct Glyph {
     pub cov: Vec<u8>,
 }
 
+/// Rasterised face. The numeric values are part of the glyph-cache key.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Face {
+    Regular = 0,
+    Bold = 1,
+    Mono = 2,
+}
+
+/// Upper bound on cached glyph bitmaps. Fractional text scales can produce many
+/// distinct sizes; clearing on overflow bounds memory without unbounded growth.
+const MAX_GLYPH_CACHE: usize = 8192;
+
 pub struct Fonts {
     pub regular: fontdue::Font,
     pub bold: fontdue::Font,
-    cache: HashMap<(u16, u16, u32), Glyph>,
+    pub mono: fontdue::Font,
+    cache: HashMap<(u16, u8, u32), Glyph>,
 }
 
 /// Well-known font locations, checked before any directory walking.
@@ -537,6 +550,9 @@ const KNOWN: &[&str] = &[
     "/usr/share/fonts/truetype/liberation/",
     "/usr/share/fonts/google-noto/",
     "/usr/share/fonts/noto/",
+    "/usr/share/fonts/dejavu-sans-mono-fonts/",
+    "/usr/share/fonts/liberation-mono-fonts/",
+    "/usr/share/fonts/truetype/liberation2/",
 ];
 
 fn find_font(candidates: &[&str]) -> Option<(Vec<u8>, String)> {
@@ -642,18 +658,45 @@ impl Fonts {
         .map(|(b, _)| b)
         .unwrap_or_else(|| regular.0.clone());
 
+        // Monospace keeps Mermaid box-drawing and source code aligned. Fall
+        // back to the proportional face rather than failing to start.
+        let mono = find_font(&[
+            "DejaVuSansMono.ttf",
+            "LiberationMono-Regular.ttf",
+            "NotoSansMono-Regular.ttf",
+            "FreeMono.ttf",
+        ])
+        .map(|(b, _)| b)
+        .unwrap_or_else(|| regular.0.clone());
+
         let settings = fontdue::FontSettings::default();
         Self {
             regular: fontdue::Font::from_bytes(regular.0, settings).expect("parse regular font"),
             bold: fontdue::Font::from_bytes(bold, settings).expect("parse bold font"),
+            mono: fontdue::Font::from_bytes(mono, settings).expect("parse mono font"),
             cache: HashMap::with_capacity(1024),
         }
     }
 
-    fn glyph(&mut self, bold: bool, size_px: f32, ch: char) -> &Glyph {
-        let key = (size_px as u16, bold as u16, ch as u32);
+    fn glyph(&mut self, face: Face, size_px: f32, ch: char) -> &Glyph {
+        // 1/16 px quantization keeps fractional scaled sizes distinct instead
+        // of aliasing 13.20 and 13.75 onto the same bitmap.
+        let key = (
+            (size_px.clamp(1.0, 2048.0) * 16.0).round() as u16,
+            face as u8,
+            ch as u32,
+        );
         if !self.cache.contains_key(&key) {
-            let font = if bold { &self.bold } else { &self.regular };
+            if self.cache.len() >= MAX_GLYPH_CACHE {
+                self.cache.clear();
+            }
+            let font = match face {
+                Face::Regular => &self.regular,
+                Face::Bold => &self.bold,
+                Face::Mono => &self.mono,
+            };
+            // A tab is whitespace, not a glyph: expanding it before rasterizing
+            // avoids a missing-glyph box and gives the expected 4-column advance.
             let (m, cov) = font.rasterize(ch, size_px);
             self.cache.insert(
                 key,
@@ -670,39 +713,49 @@ impl Fonts {
         self.cache.get(&key).unwrap()
     }
 
-    pub fn width(&mut self, size_px: f32, s: &str) -> f32 {
+    /// Expand tabs to four spaces without allocating when none are present.
+    fn expand_tabs<'a>(s: &'a str) -> std::borrow::Cow<'a, str> {
+        if !s.contains('\t') {
+            return std::borrow::Cow::Borrowed(s);
+        }
+        std::borrow::Cow::Owned(s.replace('\t', "    "))
+    }
+
+    pub fn width_face(&mut self, size_px: f32, face: Face, s: &str) -> f32 {
+        let s = Self::expand_tabs(s);
         let mut w = 0.0;
         for ch in s.chars() {
-            w += self.glyph(false, size_px, ch).advance;
+            w += self.glyph(face, size_px, ch).advance;
         }
         w
     }
 
+    pub fn width(&mut self, size_px: f32, s: &str) -> f32 {
+        self.width_face(size_px, Face::Regular, s)
+    }
+
     pub fn width_bold(&mut self, size_px: f32, s: &str) -> f32 {
-        let mut w = 0.0;
-        for ch in s.chars() {
-            w += self.glyph(true, size_px, ch).advance;
-        }
-        w
+        self.width_face(size_px, Face::Bold, s)
     }
 
     /// Draw at (x, baseline). Returns the advance width.
     // Flat, by-value arguments keep the innermost glyph loop free of indirection.
     #[allow(clippy::too_many_arguments)]
-    pub fn draw(
+    pub fn draw_face(
         &mut self,
         cv: &mut Canvas,
         size_px: f32,
-        bold: bool,
+        face: Face,
         x: i32,
         baseline: i32,
         s: &str,
         color: Px,
     ) -> i32 {
+        let s = Self::expand_tabs(s);
         let color = cv.palette.map(color);
         let mut pen = x as f32;
         for ch in s.chars() {
-            let g = self.glyph(bold, size_px, ch);
+            let g = self.glyph(face, size_px, ch);
             let gx = pen.round() as i32 + g.xmin;
             let gy = baseline - g.ymin - g.h as i32;
             if g.w > 0 && g.h > 0 {
@@ -729,7 +782,56 @@ impl Fonts {
         pen.round() as i32 - x
     }
 
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw(
+        &mut self,
+        cv: &mut Canvas,
+        size_px: f32,
+        bold: bool,
+        x: i32,
+        baseline: i32,
+        s: &str,
+        color: Px,
+    ) -> i32 {
+        let face = if bold { Face::Bold } else { Face::Regular };
+        self.draw_face(cv, size_px, face, x, baseline, s, color)
+    }
+
     /// Draw, truncating with an ellipsis to fit `max_w` pixels.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_fit_face(
+        &mut self,
+        cv: &mut Canvas,
+        size_px: f32,
+        face: Face,
+        x: i32,
+        baseline: i32,
+        s: &str,
+        max_w: i32,
+        color: Px,
+    ) -> i32 {
+        let s = Self::expand_tabs(s);
+        let s = s.as_ref();
+        let full = self.width_face(size_px, face, s);
+        if full <= max_w as f32 {
+            return self.draw_face(cv, size_px, face, x, baseline, s, color);
+        }
+        let ell = "…";
+        let ell_w = self.width_face(size_px, face, ell);
+        let mut out = String::with_capacity(s.len());
+        let mut w = 0.0f32;
+        for ch in s.chars() {
+            let a = self.glyph(face, size_px, ch).advance;
+            if w + a + ell_w > max_w as f32 {
+                break;
+            }
+            w += a;
+            out.push(ch);
+        }
+        out.push_str(ell);
+        self.draw_face(cv, size_px, face, x, baseline, &out, color)
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn draw_fit(
         &mut self,
@@ -742,28 +844,8 @@ impl Fonts {
         max_w: i32,
         color: Px,
     ) -> i32 {
-        let full = if bold {
-            self.width_bold(size_px, s)
-        } else {
-            self.width(size_px, s)
-        };
-        if full <= max_w as f32 {
-            return self.draw(cv, size_px, bold, x, baseline, s, color);
-        }
-        let ell = "…";
-        let ell_w = self.width(size_px, ell);
-        let mut out = String::with_capacity(s.len());
-        let mut w = 0.0f32;
-        for ch in s.chars() {
-            let a = self.glyph(bold, size_px, ch).advance;
-            if w + a + ell_w > max_w as f32 {
-                break;
-            }
-            w += a;
-            out.push(ch);
-        }
-        out.push_str(ell);
-        self.draw(cv, size_px, bold, x, baseline, &out, color)
+        let face = if bold { Face::Bold } else { Face::Regular };
+        self.draw_fit_face(cv, size_px, face, x, baseline, s, max_w, color)
     }
 }
 
@@ -966,5 +1048,61 @@ mod tests {
         c.line(0, 0, 7, 7, 1, theme::BORDER);
         assert_eq!(c.px[0], theme::WINDOW, "line must map once");
         assert_eq!(c.px[7 * 16 + 7], theme::WINDOW);
+    }
+    #[test]
+    fn glyph_cache_distinguishes_fractional_scaled_sizes_and_bounds_capacity() {
+        let mut f = Fonts::load();
+        // 13.125 * 16 and 13.75 * 16 are distinct 1/16-px keys.
+        let a = f.glyph(Face::Regular, 13.125, 'M').advance;
+        let b = f.glyph(Face::Regular, 13.75, 'M').advance;
+        assert!(a > 0.0 && b > 0.0);
+        assert!(
+            f.cache
+                .contains_key(&(210, Face::Regular as u8, 'M' as u32)),
+            "13.125 px must be cached at its quantized key"
+        );
+        assert!(
+            f.cache
+                .contains_key(&(220, Face::Regular as u8, 'M' as u32)),
+            "13.75 px must not alias onto 13.125 px"
+        );
+
+        // Tabs occupy four spaces, not a missing glyph.
+        let tabbed = f.width(13.0, "a\tb");
+        let spaced = f.width(13.0, "a    b");
+        assert_eq!(tabbed, spaced);
+
+        for i in 0..(MAX_GLYPH_CACHE as u16 + 10) {
+            f.glyph(Face::Regular, 10.0 + i as f32 / 16.0, 'M');
+        }
+        assert!(
+            f.cache.len() <= MAX_GLYPH_CACHE,
+            "glyph cache grew to {}",
+            f.cache.len()
+        );
+    }
+
+    #[test]
+    fn monospace_face_gives_equal_advance_to_box_drawing_and_ascii() {
+        if find_font(&[
+            "DejaVuSansMono.ttf",
+            "LiberationMono-Regular.ttf",
+            "NotoSansMono-Regular.ttf",
+            "FreeMono.ttf",
+        ])
+        .is_none()
+        {
+            return; // no system monospace font on this host
+        }
+        let mut f = Fonts::load();
+        let first = f.glyph(Face::Mono, 13.0, '─').advance;
+        assert!(first > 0.0);
+        for ch in ['│', '┌', 'A', ' '] {
+            let adv = f.glyph(Face::Mono, 13.0, ch).advance;
+            assert!(
+                (adv - first).abs() < 0.01,
+                "{ch:?} advance {adv} differs from {first}"
+            );
+        }
     }
 }

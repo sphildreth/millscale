@@ -172,6 +172,50 @@ impl<'a> Pen<'a> {
         };
         self.to_logical(w)
     }
+    /// Monospace text for diagrams, code and JSON trees.
+    #[inline]
+    #[allow(dead_code)]
+    pub fn mono_text(&mut self, size: f32, x: i32, base: i32, s: &str, c: Px) -> i32 {
+        let advance = self.f.draw_face(
+            self.cv,
+            self.fs(size),
+            crate::gfx::Face::Mono,
+            self.px(x) - self.ox,
+            self.px(base) - self.oy,
+            s,
+            c,
+        );
+        self.to_logical(advance as f32)
+    }
+    #[inline]
+    #[allow(clippy::too_many_arguments)]
+    pub fn mono_text_fit(
+        &mut self,
+        size: f32,
+        x: i32,
+        base: i32,
+        s: &str,
+        max_w: i32,
+        c: Px,
+    ) -> i32 {
+        let advance = self.f.draw_fit_face(
+            self.cv,
+            self.fs(size),
+            crate::gfx::Face::Mono,
+            self.px(x) - self.ox,
+            self.px(base) - self.oy,
+            s,
+            self.px(max_w.max(1)),
+            c,
+        );
+        self.to_logical(advance as f32)
+    }
+    #[inline]
+    pub fn mono_width(&mut self, size: f32, s: &str) -> i32 {
+        let size = self.fs(size);
+        let w = self.f.width_face(size, crate::gfx::Face::Mono, s);
+        self.to_logical(w)
+    }
     #[inline]
     fn to_logical(&self, physical: f32) -> i32 {
         (physical / self.scale).round() as i32
@@ -438,28 +482,18 @@ fn draw_edit_prompt(app: &App, p: &mut Pen, edit: &Edit) {
     let field = app.edit_prompt_field_rect();
     p.round(field, th::RADIUS_SMALL, th::WINDOW);
     p.stroke_round(field, th::RADIUS_SMALL, th::FOCUS, 1);
-    let shown = if edit.text.is_empty() {
-        "".to_string()
-    } else {
-        edit.text.clone()
-    };
-    p.text_fit(
+    let maxw = field.w - 20;
+    let (shown, before) = ellipsize_around(p, p.m.type_.body, &edit.text, edit.cursor, maxw);
+    p.text(
         p.m.type_.body,
         false,
         field.x + 10,
         p.base(field, p.m.type_.body),
         &shown,
-        field.w - 20,
         th::TEXT,
     );
-    let caret_x = field.x
-        + 10
-        + p.width(
-            p.m.type_.body,
-            false,
-            &edit.text.chars().take(edit.cursor).collect::<String>(),
-        );
-    p.fill(caret_x, field.y + 9, 1, field.h - 18, th::ORANGE);
+    let caret_x = field.x + 10 + p.width(p.m.type_.body, false, &before) + 1;
+    p.fill(caret_x, field.y + 9, 1, field.h - 18, th::FOCUS);
     p.text_right(
         p.m.type_.tiny,
         false,
@@ -888,13 +922,10 @@ fn draw_toolbar(app: &App, p: &mut Pen) {
         if editing {
             let e = app.edit.as_ref().unwrap();
             let tx = r.x + 34;
-            p.text(p.m.type_.small, false, tx, base, &e.text, th::TEXT);
-            let caret =
-                tx + p.width(
-                    p.m.type_.small,
-                    false,
-                    &e.text[..char_index(&e.text, e.cursor)],
-                ) + 1;
+            let maxw = (r.w - 76).max(1);
+            let (shown, before) = ellipsize_around(p, p.m.type_.small, &e.text, e.cursor, maxw);
+            p.text(p.m.type_.small, false, tx, base, &shown, th::TEXT);
+            let caret = tx + p.width(p.m.type_.small, false, &before) + 1;
             p.fill(caret, r.y + 7, 1, r.h - 14, th::FOCUS);
         } else if filter.is_empty() {
             p.text_fit(
@@ -2322,33 +2353,33 @@ fn draw_palette(app: &App, p: &mut Pen) {
         th::TEXT_DIM,
     );
     let base = p.base(q, p.m.type_.body);
-    let text = app
-        .edit
-        .as_ref()
-        .map(|e| e.text.as_str())
-        .unwrap_or_default();
-    if text.is_empty() {
+    let tx = q.x + 40;
+    let maxw = (q.w - 56).max(1);
+    if let Some(e) = &app.edit {
+        let (shown, before) = ellipsize_around(p, p.m.type_.body, &e.text, e.cursor, maxw);
+        if shown.is_empty() {
+            p.text(
+                p.m.type_.body,
+                false,
+                tx,
+                base,
+                "Type a command, action or setting…",
+                th::TEXT_FAINT,
+            );
+        } else {
+            p.text(p.m.type_.body, false, tx, base, &shown, th::TEXT);
+        }
+        let caret = tx + p.width(p.m.type_.body, false, &before) + 1;
+        p.fill(caret, q.y + 8, 1, q.h - 16, th::FOCUS);
+    } else {
         p.text(
             p.m.type_.body,
             false,
-            q.x + 40,
+            tx,
             base,
             "Type a command, action or setting…",
             th::TEXT_FAINT,
         );
-    } else {
-        p.text(p.m.type_.body, false, q.x + 40, base, text, th::TEXT);
-    }
-    if let Some(e) = &app.edit {
-        let caret = q.x
-            + 40
-            + p.width(
-                p.m.type_.body,
-                false,
-                &e.text[..char_index(&e.text, e.cursor)],
-            )
-            + 1;
-        p.fill(caret, q.y + 8, 1, q.h - 16, th::FOCUS);
     }
     // Rows.
     let rows = app.palette_row_rects(r);
@@ -2934,6 +2965,10 @@ fn draw_settings(app: &App, p: &mut Pen) {
     );
 }
 
+/// Reserved footer strip inside the preview body so the mode/truncation hint
+/// never paints over the last line of text.
+const QUICK_FOOTER_H: i32 = 22;
+
 fn draw_quick(app: &App, p: &mut Pen) {
     let w = app.x.w as i32;
     let h = app.x.h as i32;
@@ -3050,9 +3085,15 @@ fn draw_quick(app: &App, p: &mut Pen) {
                     th::TEXT_FAINT,
                 );
             }
-            Some(Ok((text, _))) => {
-                let line_h = 16;
-                let max_lines = ((img_area.h - 16) / line_h).max(1) as usize;
+            Some(Ok((text, truncated))) => {
+                let line_h = app.quick_line_h();
+                let text_area = Rect::new(
+                    img_area.x + 1,
+                    img_area.y + 1,
+                    img_area.w - 2,
+                    (img_area.h - QUICK_FOOTER_H - 2).max(16),
+                );
+                let max_lines = ((text_area.h - 8) / line_h).max(1) as usize;
                 let doc = q.doc.as_ref();
                 let raw_lines;
                 let lines: &[crate::textview::Line] = if let Some(d) = doc {
@@ -3076,13 +3117,22 @@ fn draw_quick(app: &App, p: &mut Pen) {
                     &raw_lines
                 };
                 let start = q.scroll.min(lines.len().saturating_sub(1));
-                let mut y = img_area.y + 12;
+                let has_scroll = lines.len() > max_lines;
+                let right = text_area.right() - if has_scroll { 14 } else { 8 };
+                p.clip(text_area);
+                let mut y = text_area.y + 12;
                 for (i, line) in lines.iter().enumerate().skip(start).take(max_lines) {
                     if q.sel.is_some_and(|(a, b)| {
                         let (a, b) = (a.min(b), a.max(b));
                         i >= a && i <= b
                     }) {
-                        p.fill(img_area.x + 4, y - 11, img_area.w - 8, line_h, th::SEL_ROW);
+                        p.fill(
+                            text_area.x + 4,
+                            y - 11,
+                            text_area.w - 8,
+                            line_h,
+                            th::SEL_ROW,
+                        );
                     }
                     let (base, bold) = match line.style {
                         crate::textview::Style::Heading => (th::TEXT, true),
@@ -3092,14 +3142,41 @@ fn draw_quick(app: &App, p: &mut Pen) {
                         crate::textview::Style::Quote => (th::TEXT_DIM, false),
                         _ => (th::TEXT, false),
                     };
-                    let mut x = img_area.x + 14;
+                    let mono = matches!(
+                        line.style,
+                        crate::textview::Style::Diagram | crate::textview::Style::Code
+                    ) || doc
+                        .is_some_and(|d| d.kind == crate::textview::Kind::Json && !q.raw);
+                    let mut x = text_area.x + 14;
                     let mut pos = 0usize;
-                    let right = img_area.right() - 14;
                     for (range, token) in &line.spans {
                         if range.start > pos && range.start <= line.text.len() {
                             let seg = &line.text[pos..range.start];
-                            let w = p.width(p.m.type_.small, bold, seg);
-                            p.text_fit(p.m.type_.small, bold, x, y, seg, (right - x).max(1), base);
+                            let w = if mono {
+                                p.mono_width(p.m.type_.small, seg)
+                            } else {
+                                p.width(p.m.type_.small, bold, seg)
+                            };
+                            if mono {
+                                p.mono_text_fit(
+                                    p.m.type_.small,
+                                    x,
+                                    y,
+                                    seg,
+                                    (right - x).max(1),
+                                    base,
+                                );
+                            } else {
+                                p.text_fit(
+                                    p.m.type_.small,
+                                    bold,
+                                    x,
+                                    y,
+                                    seg,
+                                    (right - x).max(1),
+                                    base,
+                                );
+                            }
                             x += w;
                         }
                         if range.end <= line.text.len() && range.start <= range.end {
@@ -3110,8 +3187,31 @@ fn draw_quick(app: &App, p: &mut Pen) {
                                 crate::textview::Token::Comment => th::TEXT_FAINT,
                                 crate::textview::Token::Number => th::C_IMAGE,
                             };
-                            let w = p.width(p.m.type_.small, bold, seg);
-                            p.text_fit(p.m.type_.small, bold, x, y, seg, (right - x).max(1), color);
+                            let w = if mono {
+                                p.mono_width(p.m.type_.small, seg)
+                            } else {
+                                p.width(p.m.type_.small, bold, seg)
+                            };
+                            if mono {
+                                p.mono_text_fit(
+                                    p.m.type_.small,
+                                    x,
+                                    y,
+                                    seg,
+                                    (right - x).max(1),
+                                    color,
+                                );
+                            } else {
+                                p.text_fit(
+                                    p.m.type_.small,
+                                    bold,
+                                    x,
+                                    y,
+                                    seg,
+                                    (right - x).max(1),
+                                    color,
+                                );
+                            }
                             x += w;
                             pos = range.end;
                         }
@@ -3120,20 +3220,59 @@ fn draw_quick(app: &App, p: &mut Pen) {
                         }
                     }
                     if pos < line.text.len() && x < right {
-                        p.text_fit(
-                            p.m.type_.small,
-                            bold,
-                            x,
-                            y,
-                            &line.text[pos..],
-                            (right - x).max(1),
-                            base,
-                        );
+                        if mono {
+                            p.mono_text_fit(
+                                p.m.type_.small,
+                                x,
+                                y,
+                                &line.text[pos..],
+                                (right - x).max(1),
+                                base,
+                            );
+                        } else {
+                            p.text_fit(
+                                p.m.type_.small,
+                                bold,
+                                x,
+                                y,
+                                &line.text[pos..],
+                                (right - x).max(1),
+                                base,
+                            );
+                        }
                     }
                     y += line_h;
                 }
-                if let Some(d) = doc {
-                    let label = if d.kind == crate::textview::Kind::Json {
+                p.unclip();
+                if has_scroll {
+                    let track =
+                        Rect::new(text_area.right() - 10, text_area.y + 4, 8, text_area.h - 8);
+                    p.fill(track.x + 3, track.y, 2, track.h, th::PANE_ALT);
+                    let total = lines.len().max(1) as f32;
+                    let thumb_h = ((track.h as f32 * max_lines as f32) / total)
+                        .clamp(20.0, track.h as f32) as i32;
+                    let max_scroll = lines.len().saturating_sub(max_lines);
+                    let frac = if max_scroll == 0 {
+                        0.0
+                    } else {
+                        (q.scroll.min(max_scroll) as f32) / max_scroll as f32
+                    };
+                    let ty = track.y + ((track.h - thumb_h) as f32 * frac) as i32;
+                    p.round(Rect::new(track.x + 2, ty, 4, thumb_h), 2, th::BORDER_STRONG);
+                }
+                // Footer strip: mode hint plus the honest preview-truncation
+                // badge. It is painted after the text and never overlaps it.
+                let fy = img_area.bottom() - QUICK_FOOTER_H;
+                p.fill(
+                    img_area.x + 1,
+                    fy,
+                    img_area.w - 2,
+                    QUICK_FOOTER_H - 1,
+                    th::PANE_ALT,
+                );
+                p.hline(img_area.x + 1, fy, img_area.w - 2, th::BORDER);
+                let mut label = if let Some(d) = doc {
+                    if d.kind == crate::textview::Kind::Json {
                         let view = if q.raw {
                             "raw"
                         } else if q.json_tree {
@@ -3151,16 +3290,25 @@ fn draw_quick(app: &App, p: &mut Pen) {
                         format!("{:?} · r {view} · Ctrl+A/C copy", d.kind)
                     } else {
                         format!("{:?} · Ctrl+A/C copy", d.kind)
-                    };
-                    p.text_right(
-                        p.m.type_.tiny,
-                        false,
-                        img_area.right() - 12,
-                        img_area.bottom() - 8,
-                        &label,
-                        th::TEXT_FAINT,
-                    );
+                    }
+                } else {
+                    "Text · Ctrl+A/C copy".to_string()
+                };
+                if *truncated {
+                    label.push_str(" · truncated at 512 KiB");
                 }
+                p.text_fit(
+                    p.m.type_.tiny,
+                    false,
+                    img_area.x + 10,
+                    p.base(
+                        Rect::new(img_area.x, fy, img_area.w, QUICK_FOOTER_H),
+                        p.m.type_.tiny,
+                    ),
+                    &label,
+                    img_area.w - 20,
+                    if *truncated { th::WARN } else { th::TEXT_FAINT },
+                );
             }
             None => {
                 p.text_center(
@@ -4021,22 +4169,42 @@ fn draw_keyboard_settings(app: &App, p: &mut Pen, body: Rect) {
         16,
         th::TEXT_DIM,
     );
-    if app.settings_ui.kb_search.is_empty() {
+    let kb_edit = app
+        .edit
+        .as_ref()
+        .filter(|e| e.target == EditTarget::KeyboardSearch);
+    let kb_query = kb_edit
+        .map(|e| e.text.as_str())
+        .unwrap_or(&app.settings_ui.kb_search);
+    let kb_base = p.base(search, p.m.type_.small);
+    if kb_query.is_empty() {
         p.text(
             p.m.type_.small,
             false,
             search.x + 36,
-            p.base(search, p.m.type_.small),
+            kb_base,
             "Search commands or shortcuts…",
             th::TEXT_FAINT,
         );
+    } else if let Some(e) = kb_edit {
+        let tx = search.x + 36;
+        let (shown, before) = ellipsize_around(
+            p,
+            p.m.type_.small,
+            &e.text,
+            e.cursor,
+            (search.w - 90).max(1),
+        );
+        p.text(p.m.type_.small, false, tx, kb_base, &shown, th::TEXT);
+        let caret = tx + p.width(p.m.type_.small, false, &before) + 1;
+        p.fill(caret, search.y + 7, 1, search.h - 14, th::FOCUS);
     } else {
         p.text(
             p.m.type_.small,
             false,
             search.x + 36,
-            p.base(search, p.m.type_.small),
-            &app.settings_ui.kb_search,
+            kb_base,
+            kb_query,
             th::TEXT,
         );
     }
@@ -4992,7 +5160,12 @@ fn draw_help(app: &App, p: &mut Pen) {
         th::TEXT_DIM,
     );
     let base = p.base(search, p.m.type_.small);
-    if app.help_query.is_empty() {
+    let editing = app
+        .edit
+        .as_ref()
+        .filter(|e| e.target == EditTarget::HelpSearch);
+    let query = editing.map(|e| e.text.as_str()).unwrap_or(&app.help_query);
+    if query.is_empty() {
         p.text(
             p.m.type_.small,
             false,
@@ -5002,14 +5175,16 @@ fn draw_help(app: &App, p: &mut Pen) {
             th::TEXT_FAINT,
         );
     } else {
-        p.text(
-            p.m.type_.small,
-            false,
-            search.x + 36,
-            base,
-            &app.help_query,
-            th::TEXT,
-        );
+        let tx = search.x + 36;
+        let maxw = (search.w - 78).max(1);
+        if let Some(e) = editing {
+            let (shown, before) = ellipsize_around(p, p.m.type_.small, &e.text, e.cursor, maxw);
+            p.text(p.m.type_.small, false, tx, base, &shown, th::TEXT);
+            let caret = tx + p.width(p.m.type_.small, false, &before) + 1;
+            p.fill(caret, search.y + 7, 1, search.h - 14, th::FOCUS);
+        } else {
+            p.text(p.m.type_.small, false, tx, base, query, th::TEXT);
+        }
         p.icon(
             Icon::Close,
             search.right() - 26,
@@ -5270,13 +5445,6 @@ fn draw_diagnostics(app: &App, p: &mut Pen) {
 }
 
 // ---------------------------------------------------------------- helpers
-
-fn char_index(s: &str, char_idx: usize) -> usize {
-    s.char_indices()
-        .nth(char_idx)
-        .map(|(i, _)| i)
-        .unwrap_or(s.len())
-}
 
 fn ellipsize_around(
     p: &mut Pen,
@@ -5547,38 +5715,43 @@ fn draw_open_with(app: &App, p: &mut Pen) {
         th::TEXT_DIM,
     );
     let base = p.base(q, p.m.type_.body);
-    let text = app
+    let tx = q.x + 40;
+    let maxw = (q.w - 56).max(1);
+    let query_empty = app
         .edit
         .as_ref()
         .filter(|e| e.target == EditTarget::OpenWithSearch)
-        .map(|e| e.text.as_str())
-        .unwrap_or_default();
-    if text.is_empty() {
-        p.text(
-            p.m.type_.body,
-            false,
-            q.x + 40,
-            base,
-            "Search applications…",
-            th::TEXT_FAINT,
-        );
-    } else {
-        p.text(p.m.type_.body, false, q.x + 40, base, text, th::TEXT);
-    }
+        .map(|e| e.text.is_empty())
+        .unwrap_or(true);
     if let Some(e) = app
         .edit
         .as_ref()
         .filter(|e| e.target == EditTarget::OpenWithSearch)
     {
-        let caret = q.x
-            + 40
-            + p.width(
+        let (shown, before) = ellipsize_around(p, p.m.type_.body, &e.text, e.cursor, maxw);
+        if shown.is_empty() {
+            p.text(
                 p.m.type_.body,
                 false,
-                &e.text[..char_index(&e.text, e.cursor)],
-            )
-            + 1;
+                tx,
+                base,
+                "Search applications…",
+                th::TEXT_FAINT,
+            );
+        } else {
+            p.text(p.m.type_.body, false, tx, base, &shown, th::TEXT);
+        }
+        let caret = tx + p.width(p.m.type_.body, false, &before) + 1;
         p.fill(caret, q.y + 8, 1, q.h - 16, th::FOCUS);
+    } else {
+        p.text(
+            p.m.type_.body,
+            false,
+            tx,
+            base,
+            "Search applications…",
+            th::TEXT_FAINT,
+        );
     }
 
     if st.loading {
@@ -5606,7 +5779,7 @@ fn draw_open_with(app: &App, p: &mut Pen) {
             false,
             r.x + r.w / 2,
             r.y + 190,
-            if text.is_empty() {
+            if query_empty {
                 "No applications are installed"
             } else {
                 "No application matches the search"

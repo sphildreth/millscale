@@ -406,7 +406,10 @@ fn highlight_line(text: &str, ext: &str) -> Line {
             i += 1;
             while i < bytes.len() {
                 if bytes[i] == b'\\' {
-                    i += 2;
+                    i += 1;
+                    if i < text.len() {
+                        i += text[i..].chars().next().map(char::len_utf8).unwrap_or(1);
+                    }
                     continue;
                 }
                 if bytes[i] == quote {
@@ -493,5 +496,27 @@ mod tests {
     fn standalone_mermaid_renders() {
         let doc = build("d.mmd", "graph TD\nA[Start] --> B[End]\n");
         assert!(doc.lines.iter().any(|l| l.style == Style::Diagram));
+    }
+    #[test]
+    fn highlight_line_handles_escaped_multibyte_utf8_safely() {
+        let text = r#"let s = "\é\😀\""; // ok"#;
+        let line = highlight_line(text, "rs");
+        let (range, _) = line
+            .spans
+            .iter()
+            .find(|(_, t)| *t == Token::String)
+            .expect("string token");
+        assert_eq!(&line.text[range.clone()], r#""\é\😀\"""#);
+        let (comment, _) = line
+            .spans
+            .iter()
+            .find(|(_, t)| *t == Token::Comment)
+            .expect("comment token");
+        assert!(line.text[comment.clone()].contains("// ok"));
+        assert!(
+            line.spans
+                .iter()
+                .any(|(r, t)| *t == Token::Keyword && &line.text[r.clone()] == "let")
+        );
     }
 }

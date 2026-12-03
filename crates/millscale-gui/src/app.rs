@@ -628,6 +628,29 @@ pub enum Overlay {
 pub const OPEN_WITH_ROWS: usize = 8;
 /// Visible rows in the network discovery overlay.
 pub const DISCOVERY_ROWS: usize = 9;
+/// Hard cap on a single-line edit value. Pasting a megabyte into a path or
+/// filter field must not turn every keystroke into a full-string scan.
+pub const MAX_EDIT_CHARS: usize = 4096;
+
+/// Normalize clipboard or typed input for a single-line field: trailing line
+/// breaks are ignored, interior line breaks and tabs become spaces, and any
+/// remaining control character is dropped.
+pub fn sanitize_edit_input(raw: &str) -> String {
+    // A Windows line ending is one break, not two spaces.
+    raw.trim_end_matches(['\r', '\n'])
+        .replace("\r\n", " ")
+        .chars()
+        .map(|c| {
+            if c == '\r' || c == '\n' || c == '\t' {
+                ' '
+            } else {
+                c
+            }
+        })
+        .filter(|c| !c.is_control())
+        .take(MAX_EDIT_CHARS)
+        .collect()
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum EditTarget {
@@ -6313,8 +6336,8 @@ impl App {
                 Overlay::Quick => {
                     let text = self.quick.as_ref().and_then(|q| q.doc.as_ref()).is_some();
                     if text {
+                        let n = self.quick_active_line_count();
                         if let Some(q) = &mut self.quick {
-                            let n = q.doc.as_ref().map(|d| d.lines.len()).unwrap_or(0);
                             q.scroll = q
                                 .scroll
                                 .saturating_add_signed(dir as isize * 3)
@@ -7863,10 +7886,12 @@ impl App {
                         edit.cursor = 0;
                         edit.select_all = false;
                     }
-                    let byte = char_to_byte(&edit.text, edit.cursor);
-                    edit.text.insert(byte, ch);
-                    edit.cursor += 1;
-                    changed = true;
+                    if edit.text.chars().count() < MAX_EDIT_CHARS {
+                        let byte = char_to_byte(&edit.text, edit.cursor);
+                        edit.text.insert(byte, ch);
+                        edit.cursor += 1;
+                        changed = true;
+                    }
                 }
             }
         }
@@ -7891,9 +7916,12 @@ impl App {
             edit.cursor = 0;
             edit.select_all = false;
         }
+        let pasted = sanitize_edit_input(pasted);
+        let room = MAX_EDIT_CHARS.saturating_sub(edit.text.chars().count());
+        let insert: String = pasted.chars().take(room).collect();
         let byte = char_to_byte(&edit.text, edit.cursor);
-        edit.text.insert_str(byte, pasted);
-        edit.cursor += pasted.chars().count();
+        edit.text.insert_str(byte, &insert);
+        edit.cursor += insert.chars().count();
         let target = edit.target;
         let text = edit.text.clone();
         self.edit = Some(edit);
@@ -9148,9 +9176,35 @@ impl App {
         close.contains(x, y)
     }
 
+    /// Line height shared by Quick Look / Viewer drawing and drag-selection
+    /// hit-testing, so selection always matches the rendered lines.
+    pub fn quick_line_h(&self) -> i32 {
+        ((self.metrics.type_.small * 1.42).round() as i32).max(16)
+    }
+
+    /// Number of lines in whichever document view is active (raw source, JSON
+    /// tree, formatted document, or a plain-text preview).
+    fn quick_active_line_count(&self) -> usize {
+        let Some(q) = &self.quick else { return 0 };
+        if let Some(d) = &q.doc {
+            return if q.raw {
+                d.raw.lines().count()
+            } else if d.kind == crate::textview::Kind::Json && q.json_tree {
+                d.tree.len()
+            } else {
+                d.lines.len()
+            };
+        }
+        q.text
+            .as_ref()
+            .and_then(|r| r.as_ref().ok())
+            .map(|(t, _)| t.lines().count())
+            .unwrap_or(0)
+    }
+
     fn quick_scroll(&mut self, delta: isize) {
+        let n = self.quick_active_line_count();
         if let Some(q) = &mut self.quick {
-            let n = q.doc.as_ref().map(|d| d.lines.len()).unwrap_or(0);
             q.scroll = q
                 .scroll
                 .saturating_add_signed(delta)
@@ -9162,19 +9216,29 @@ impl App {
     fn quick_copy(&mut self) {
         let Some(q) = &self.quick else { return };
         let Some(doc) = &q.doc else { return };
+        // Copy the lines the user is actually looking at: raw source, JSON
+        // tree or the formatted document. The raw document is still used for
+        // an unselected "copy everything".
+        let active: Vec<&str> = if q.raw {
+            doc.raw.lines().collect()
+        } else if doc.kind == crate::textview::Kind::Json && q.json_tree {
+            doc.tree.iter().map(|l| l.text.as_str()).collect()
+        } else {
+            doc.lines.iter().map(|l| l.text.as_str()).collect()
+        };
         let text = match q.sel {
             Some((a, b)) => {
                 let (a, b) = (a.min(b), a.max(b));
-                if a == 0 && b + 1 >= doc.lines.len() {
+                if a == 0 && b + 1 >= active.len() {
                     doc.raw.clone()
                 } else {
-                    let lines: Vec<&str> = doc
-                        .raw
-                        .lines()
+                    active
+                        .iter()
                         .skip(a)
                         .take(b.saturating_sub(a) + 1)
-                        .collect();
-                    lines.join("\n")
+                        .copied()
+                        .collect::<Vec<_>>()
+                        .join("\n")
                 }
             }
             None => doc.raw.clone(),
@@ -9198,7 +9262,6 @@ impl App {
 
     fn quick_text_line_at(&self, x: i32, y: i32) -> Option<usize> {
         let q = self.quick.as_ref()?;
-        let doc = q.doc.as_ref()?;
         let r = self.quick_rect();
         let footer = Rect::new(r.x + 16, r.bottom() - 52, r.w - 32, 36);
         let body = Rect::new(r.x + 16, r.y + 56, r.w - 32, footer.y - r.y - 68);
@@ -9211,8 +9274,8 @@ impl App {
         if x < area.x || x >= area.right() || y < area.y || y >= area.bottom() {
             return None;
         }
-        let line = q.scroll + ((y - area.y - 8).max(0) / 16) as usize;
-        Some(line.min(doc.lines.len().saturating_sub(1)))
+        let line = q.scroll + ((y - area.y - 8).max(0) / self.quick_line_h()) as usize;
+        Some(line.min(self.quick_active_line_count().saturating_sub(1)))
     }
 
     fn quick_click(&mut self, x: i32, y: i32) {
@@ -12023,6 +12086,19 @@ mod tests {
             app.uses_modal_edit_prompt(EditTarget::Filter),
             "the collapsed filter icon must open the modal prompt at 800 px"
         );
+    }
+
+    #[test]
+    fn sanitize_edit_input_strips_newlines_tabs_and_control_bytes() {
+        assert_eq!(sanitize_edit_input("foo\nbar\r\nbaz\x07\n"), "foo bar baz");
+        assert_eq!(
+            sanitize_edit_input("  keep trailing space  "),
+            "  keep trailing space  "
+        );
+        let long: String = "x".repeat(MAX_EDIT_CHARS + 100);
+        let clean = sanitize_edit_input(&long);
+        assert_eq!(clean.chars().count(), MAX_EDIT_CHARS);
+        assert!(clean.chars().all(|c| c == 'x'));
     }
 }
 
