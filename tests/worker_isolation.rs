@@ -251,6 +251,9 @@ fn decode_until_ready(
                     reasons.push(reason);
                     std::thread::sleep(after.min(Duration::from_millis(400)));
                 }
+                Outcome::Failed { reason } => {
+                    panic!("decode unexpectedly became terminal: {reason}")
+                }
             },
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
                 reasons.push("no result before test timeout".into());
@@ -278,6 +281,7 @@ fn engine_recovers_after_worker_abort() {
     let crash_reason = match first.outcome {
         Outcome::Retry { reason, .. } => reason,
         Outcome::Ready { .. } => panic!("poison path must crash the worker"),
+        Outcome::Failed { reason } => panic!("unexpected terminal failure: {reason}"),
     };
     assert!(
         crash_reason.contains("crash") || crash_reason.contains("replaced"),
@@ -312,6 +316,7 @@ fn engine_recovers_after_worker_hang() {
     let timeout_reason = match first.outcome {
         Outcome::Retry { reason, .. } => reason,
         Outcome::Ready { .. } => panic!("poison path must hang the worker"),
+        Outcome::Failed { reason } => panic!("unexpected terminal failure: {reason}"),
     };
     assert!(
         timeout_reason.contains("deadline"),

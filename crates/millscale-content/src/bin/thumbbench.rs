@@ -250,7 +250,7 @@ fn run_viewports(
                         decode_ms += d;
                         got += 1;
                     }
-                    Outcome::Retry { .. } => {
+                    Outcome::Retry { .. } | Outcome::Failed { .. } => {
                         failures += 1;
                         got += 1;
                     }
@@ -406,7 +406,7 @@ fn faults(args: &Args, files: &[(PathBuf, u64, i64)], cache: &Arc<DiskCache>) {
             match rx.recv_timeout(Duration::from_secs(20)) {
                 Ok(m) => match m.outcome {
                     Outcome::Ready { .. } => ok += 1,
-                    Outcome::Retry { reason, .. } => {
+                    Outcome::Retry { reason, .. } | Outcome::Failed { reason } => {
                         fail += 1;
                         errs.push(reason);
                     }
@@ -573,7 +573,7 @@ fn faults(args: &Args, files: &[(PathBuf, u64, i64)], cache: &Arc<DiskCache>) {
     for _ in 0..(bad_ids.len() + 1) {
         match rx.recv_timeout(Duration::from_secs(10)) {
             Ok(m) => {
-                if matches!(m.outcome, Outcome::Retry { .. }) {
+                if matches!(m.outcome, Outcome::Retry { .. } | Outcome::Failed { .. }) {
                     bad += 1;
                 }
             }

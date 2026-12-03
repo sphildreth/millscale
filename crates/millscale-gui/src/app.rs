@@ -631,6 +631,8 @@ pub const DISCOVERY_ROWS: usize = 9;
 /// Hard cap on a single-line edit value. Pasting a megabyte into a path or
 /// filter field must not turn every keystroke into a full-string scan.
 pub const MAX_EDIT_CHARS: usize = 4096;
+/// Transient thumbnail failures stop retrying after this many attempts.
+pub const MAX_THUMB_ATTEMPTS: u8 = 4;
 
 /// Normalize clipboard or typed input for a single-line field: trailing line
 /// breaks are ignored, interior line breaks and tabs become spaces, and any
@@ -10080,6 +10082,14 @@ impl App {
         let now = Instant::now();
         let cgen = self.content.generation();
         let leaves = self.visible_panes();
+        // Only pause gallery work while Quick Look is actually decoding its
+        // preview. Once the image (or text) is ready, background photo panes
+        // resume, and a later preview request jumps the priority queue.
+        let preview_busy = self.overlay == Overlay::Quick
+            && self
+                .quick
+                .as_ref()
+                .is_some_and(|q| self.pending_preview.contains_key(&q.tab_key));
         let mut active_tabs: Vec<TabId> = Vec::new();
         for id in &leaves {
             if let Some(p) = self.pane(*id) {
@@ -10204,7 +10214,7 @@ impl App {
             if t.scanning || t.len() == 0 {
                 continue;
             }
-            if self.overlay == Overlay::Quick {
+            if preview_busy {
                 continue;
             }
             match t.mode {
@@ -10236,7 +10246,7 @@ impl App {
         // A Quick Look / viewer request takes priority: pause gallery work so the
         // preview is not queued behind dozens of thumbnails.
         let mut requests: Vec<(TabId, usize, ContentRequest)> = Vec::new();
-        for id in leaves.iter().filter(|_| self.overlay != Overlay::Quick) {
+        for id in leaves.iter().filter(|_| !preview_busy) {
             let lr = self.list_rect(*id);
             let Some(idx) = self.pane_idx(*id) else {
                 continue;
@@ -10775,22 +10785,7 @@ impl App {
                 if is_preview {
                     self.pending_preview.remove(&key);
                 }
-                // A completed thumbnail dirties one visible cell (and the
-                // caption/footer that may mention it), not the whole window.
-                if is_preview
-                    || matches!(
-                        self.overlay,
-                        Overlay::Quick | Overlay::Props | Overlay::Diagnostics | Overlay::Settings
-                    )
-                {
-                    self.invalidate_all();
-                } else {
-                    self.dirty_tab_entry(key, entry);
-                    if let Some(p) = self.pane_of_tab(key) {
-                        self.dirty.push(self.pane_footer_rect(p));
-                    }
-                    self.dirty.push(self.chrome().status);
-                }
+                self.content_damage(key, entry, is_preview);
             }
             Outcome::Retry {
                 reason,
@@ -10799,18 +10794,24 @@ impl App {
             } => {
                 let rid = self.intern_reason(&reason);
                 let mut delay = after;
+                let mut terminal = false;
                 if let Some(tab) = self.tab_by_key_mut(key) {
                     if entry < tab.thumbs.len() {
                         tab.reason[entry] = rid;
-                        tab.thumbs[entry] = ThumbState::None;
                         tab.attempts[entry] =
                             tab.attempts[entry].saturating_add(attempts_hint.max(1));
-                        let mult = 1u32 << (tab.attempts[entry].min(4) as u32);
-                        delay = after.mul_f32(mult as f32);
-                        if tab.attempts[entry] >= 6 {
-                            delay = delay.max(Duration::from_secs(120));
+                        if tab.attempts[entry] >= MAX_THUMB_ATTEMPTS {
+                            // Bounded backoff: a repeatedly failing transient
+                            // decode becomes terminal instead of retrying forever.
+                            tab.thumbs[entry] = ThumbState::Failed;
+                            tab.retry_at[entry] = None;
+                            terminal = true;
+                        } else {
+                            tab.thumbs[entry] = ThumbState::None;
+                            let mult = 1u32 << (tab.attempts[entry].min(4) as u32);
+                            delay = after.mul_f32(mult as f32);
+                            tab.retry_at[entry] = Some(Instant::now() + delay);
                         }
-                        tab.retry_at[entry] = Some(Instant::now() + delay);
                     }
                     if is_preview {
                         tab.preview_img = None;
@@ -10818,22 +10819,52 @@ impl App {
                     }
                 }
                 self.pending_preview.remove(&key);
-                self.last_failure = Some((reason, Instant::now() + delay));
-                if is_preview
-                    || matches!(
-                        self.overlay,
-                        Overlay::Quick | Overlay::Props | Overlay::Diagnostics | Overlay::Settings
-                    )
-                {
-                    self.invalidate_all();
-                } else {
-                    self.dirty_tab_entry(key, entry);
-                    if let Some(p) = self.pane_of_tab(key) {
-                        self.dirty.push(self.pane_footer_rect(p));
-                    }
-                    self.dirty.push(self.chrome().status);
-                }
+                self.last_failure = Some((
+                    reason,
+                    if terminal {
+                        Instant::now()
+                    } else {
+                        Instant::now() + delay
+                    },
+                ));
+                self.content_damage(key, entry, is_preview);
             }
+            Outcome::Failed { reason } => {
+                let rid = self.intern_reason(&reason);
+                if let Some(tab) = self.tab_by_key_mut(key) {
+                    if entry < tab.thumbs.len() {
+                        tab.reason[entry] = rid;
+                        tab.thumbs[entry] = ThumbState::Failed;
+                        tab.retry_at[entry] = None;
+                    }
+                    if is_preview {
+                        tab.preview_img = None;
+                        tab.preview_entry = None;
+                    }
+                }
+                self.pending_preview.remove(&key);
+                self.last_failure = Some((reason, Instant::now()));
+                self.content_damage(key, entry, is_preview);
+            }
+        }
+    }
+
+    /// Repaint only what a content result affects, unless a surface that shows
+    /// the preview is open.
+    fn content_damage(&mut self, key: TabId, entry: usize, is_preview: bool) {
+        if is_preview
+            || matches!(
+                self.overlay,
+                Overlay::Quick | Overlay::Props | Overlay::Diagnostics | Overlay::Settings
+            )
+        {
+            self.invalidate_all();
+        } else {
+            self.dirty_tab_entry(key, entry);
+            if let Some(p) = self.pane_of_tab(key) {
+                self.dirty.push(self.pane_footer_rect(p));
+            }
+            self.dirty.push(self.chrome().status);
         }
     }
 
@@ -10987,7 +11018,10 @@ impl App {
                     continue;
                 }
                 any = true;
-                if t.thumbs.get(e) != Some(&ThumbState::Ready) {
+                if !matches!(
+                    t.thumbs.get(e),
+                    Some(ThumbState::Ready) | Some(ThumbState::Failed)
+                ) {
                     return false;
                 }
             }
@@ -11974,6 +12008,70 @@ mod tests {
         assert_eq!(app.active_tab().map(|t| t.selected_bytes()), Some(1_000));
         app.toggle_selection();
         assert_eq!(app.active_tab().map(|t| t.selected_bytes()), Some(1_000));
+    }
+
+    fn content_message(
+        app: &App,
+        key: TabId,
+        entry: usize,
+        outcome: Outcome,
+    ) -> millscale_content::Msg {
+        millscale_content::Msg {
+            id: (key << 33) | entry as u64,
+            generation: app.content.generation(),
+            outcome,
+        }
+    }
+
+    #[test]
+    fn terminal_thumbnail_failure_marks_cell_unavailable_without_retry() {
+        let mut app = test_app(900, 700);
+        install_test_entries(&mut app, &["broken.jpg"]);
+        let key = app.active_tab().unwrap().key;
+        app.dirty_all = false;
+        app.dirty.clear();
+        app.handle_content(content_message(
+            &app,
+            key,
+            0,
+            Outcome::Failed {
+                reason: "unsupported format".into(),
+            },
+        ));
+        let tab = app.active_tab().unwrap();
+        assert_eq!(tab.thumbs[0], ThumbState::Failed);
+        assert!(tab.retry_at[0].is_none());
+        assert_eq!(app.reason_text(tab.reason[0]), "unsupported format");
+        assert!(
+            !app.dirty_all,
+            "a terminal cell failure must not repaint the window"
+        );
+    }
+
+    #[test]
+    fn transient_thumbnail_failures_become_terminal_after_the_attempt_cap() {
+        let mut app = test_app(900, 700);
+        install_test_entries(&mut app, &["flaky.jpg"]);
+        let key = app.active_tab().unwrap().key;
+        for _ in 0..MAX_THUMB_ATTEMPTS {
+            app.handle_content(content_message(
+                &app,
+                key,
+                0,
+                Outcome::Retry {
+                    reason: "io: temporary".into(),
+                    after: Duration::from_millis(1),
+                    attempts_hint: 1,
+                },
+            ));
+        }
+        let tab = app.active_tab().unwrap();
+        assert_eq!(
+            tab.thumbs[0],
+            ThumbState::Failed,
+            "the attempt cap must end the retry loop"
+        );
+        assert!(tab.retry_at[0].is_none());
     }
 
     #[test]

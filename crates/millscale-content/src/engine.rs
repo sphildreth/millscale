@@ -141,6 +141,9 @@ pub enum Outcome {
         after: Duration,
         attempts_hint: u8,
     },
+    /// Terminal: the source is unsupported, oversized, malformed or otherwise
+    /// cannot ever produce a thumbnail. Never retried at idle.
+    Failed { reason: String },
 }
 
 #[derive(Default)]
@@ -251,8 +254,39 @@ impl Drop for Permit<'_> {
 type InFlightKey = (u64, u32, u32, u8, u64);
 type InFlight = Arc<Mutex<HashSet<InFlightKey>>>;
 
+/// Three-tier request queue: explicit previews first, then visible work, then
+/// bounded prefetch. FIFO within each tier so prefetch cannot starve visible.
+#[derive(Default)]
+struct PriorityQueue {
+    preview: std::collections::VecDeque<Request>,
+    visible: std::collections::VecDeque<Request>,
+    prefetch: std::collections::VecDeque<Request>,
+    closed: bool,
+}
+
+impl PriorityQueue {
+    fn push(&mut self, req: Request) {
+        match req.priority {
+            2.. => self.preview.push_back(req),
+            0 => self.visible.push_back(req),
+            _ => self.prefetch.push_back(req),
+        }
+    }
+
+    fn pop(&mut self) -> Option<Request> {
+        self.preview
+            .pop_front()
+            .or_else(|| self.visible.pop_front())
+            .or_else(|| self.prefetch.pop_front())
+    }
+
+    fn is_empty(&self) -> bool {
+        self.preview.is_empty() && self.visible.is_empty() && self.prefetch.is_empty()
+    }
+}
+
 pub struct Engine {
-    tx: Option<Sender<Request>>,
+    queue: Arc<(Mutex<PriorityQueue>, Condvar)>,
     pub cache: Option<Arc<DiskCache>>,
     generation: Arc<AtomicU64>,
     wanted: Arc<Mutex<HashSet<u64>>>,
@@ -266,8 +300,7 @@ pub struct Engine {
 
 impl Engine {
     pub fn new(limits: Limits, cache: Option<Arc<DiskCache>>) -> (Self, Receiver<Msg>) {
-        let (tx, rx) = mpsc::channel::<Request>();
-        let rx = Arc::new(Mutex::new(rx));
+        let queue = Arc::new((Mutex::new(PriorityQueue::default()), Condvar::new()));
         let (out_tx, out_rx) = mpsc::channel::<Msg>();
         let generation = Arc::new(AtomicU64::new(1));
         let wanted = Arc::new(Mutex::new(HashSet::new()));
@@ -276,7 +309,7 @@ impl Engine {
         let mem = Arc::new(MemoryBudget::new(limits.mem_max));
 
         for i in 0..limits.workers {
-            let rx = rx.clone();
+            let queue = queue.clone();
             let out = out_tx.clone();
             let generation = generation.clone();
             let wanted = wanted.clone();
@@ -289,7 +322,7 @@ impl Engine {
                 .name(format!("ms-content-{i}"))
                 .spawn(move || {
                     worker(
-                        rx, out, generation, wanted, inflight, stats, mem, cache, lim,
+                        queue, out, generation, wanted, inflight, stats, mem, cache, lim,
                     )
                 })
                 .expect("spawn content worker");
@@ -298,7 +331,7 @@ impl Engine {
 
         (
             Self {
-                tx: Some(tx),
+                queue,
                 cache,
                 generation,
                 wanted,
@@ -375,9 +408,17 @@ impl Engine {
         }
         self.stats.queue_len.fetch_add(1, Ordering::Relaxed);
         self.stats.submitted.fetch_add(1, Ordering::Relaxed);
-        let tx = self.tx.as_ref().expect("engine used after shutdown");
-        match tx.send(r) {
-            Ok(()) => true,
+        let (lock, cv) = &*self.queue;
+        match lock.lock() {
+            Ok(mut q) if !q.closed => {
+                q.push(r);
+                cv.notify_one();
+                true
+            }
+            Ok(_) => {
+                self.stats.queue_len.fetch_sub(1, Ordering::Relaxed);
+                false
+            }
             Err(_) => {
                 self.stats.queue_len.fetch_sub(1, Ordering::Relaxed);
                 false
@@ -415,19 +456,27 @@ impl Engine {
     }
 
     pub fn shutdown(&mut self) {
-        self.tx = None;
+        self.close();
+    }
+
+    fn close(&self) {
+        let (lock, cv) = &*self.queue;
+        if let Ok(mut q) = lock.lock() {
+            q.closed = true;
+        }
+        cv.notify_all();
     }
 }
 
 impl Drop for Engine {
     fn drop(&mut self) {
-        self.tx = None;
+        self.close();
     }
 }
 
 #[allow(clippy::too_many_arguments)]
 fn worker(
-    rx: Arc<Mutex<Receiver<Request>>>,
+    queue: Arc<(Mutex<PriorityQueue>, Condvar)>,
     out: Sender<Msg>,
     generation: Arc<AtomicU64>,
     wanted: Arc<Mutex<HashSet<u64>>>,
@@ -441,9 +490,17 @@ fn worker(
     let mut next_spawn = Instant::now();
     let mut spawned_before = false;
     loop {
-        let req = match rx.lock().ok().and_then(|r| r.recv().ok()) {
-            Some(r) => r,
-            None => return,
+        let req = {
+            let (lock, cv) = &*queue;
+            let Ok(mut q) = lock.lock() else { return };
+            while !q.closed && q.is_empty() {
+                match cv.wait(q) {
+                    Ok(g) => q = g,
+                    Err(_) => return,
+                }
+            }
+            let Some(req) = q.pop() else { return };
+            req
         };
         stats.queue_len.fetch_sub(1, Ordering::Relaxed);
         let dk = (
@@ -591,7 +648,13 @@ fn worker(
         match res {
             Ok(v) => {
                 stats.decoded.fetch_add(1, Ordering::Relaxed);
-                stats.full.fetch_add(1, Ordering::Relaxed);
+                match v.decode_path {
+                    DecodePath::ExifThumb => stats.from_exif.fetch_add(1, Ordering::Relaxed),
+                    DecodePath::JpegScaled => stats.jpeg_scaled.fetch_add(1, Ordering::Relaxed),
+                    DecodePath::Full | DecodePath::Cache => {
+                        stats.full.fetch_add(1, Ordering::Relaxed)
+                    }
+                };
                 stats.bytes_read.fetch_add(v.bytes_read, Ordering::Relaxed);
                 if let Some(c) = &cache {
                     c.put(
@@ -629,21 +692,22 @@ fn worker(
             }
             Err(WorkerError::Decode(e)) => {
                 stats.failed.fetch_add(1, Ordering::Relaxed);
-                let after = if e.contains("unsupported") {
-                    Duration::from_secs(120)
-                } else if e.contains("too large") {
-                    Duration::from_secs(30)
+                let transient = e.starts_with("io:") || e.contains("source changed");
+                let outcome = if transient {
+                    Outcome::Retry {
+                        reason: e,
+                        after: Duration::from_secs(5),
+                        attempts_hint: 1,
+                    }
                 } else {
-                    Duration::from_secs(45)
+                    // Unsupported, too large, malformed, budget or symlink
+                    // failures are terminal: retrying cannot change the file.
+                    Outcome::Failed { reason: e }
                 };
                 let _ = out.send(Msg {
                     id: req.id,
                     generation: req.generation,
-                    outcome: Outcome::Retry {
-                        reason: e,
-                        after,
-                        attempts_hint: 1,
-                    },
+                    outcome,
                 });
             }
             Err(e) => {
@@ -766,5 +830,41 @@ mod tests {
         assert_eq!(l.per_worker_as_mb(), 512);
         assert_eq!(l.effective_aggregate_mb(), 1536);
         assert!(l.effective_aggregate_mb() <= l.worker_aggregate_mb);
+    }
+    fn request(id: u64, priority: u8) -> Request {
+        Request {
+            id,
+            generation: 1,
+            path: PathBuf::from("/tmp/not-read"),
+            src_size: 1,
+            src_mtime: 0,
+            src_dev: 0,
+            src_ino: 0,
+            tw: 16,
+            th: 16,
+            quality: Quality::Thumb,
+            priority,
+            frame_pct: 0,
+        }
+    }
+
+    #[test]
+    fn priority_queue_orders_preview_then_visible_then_prefetch() {
+        let mut q = PriorityQueue::default();
+        q.push(request(1, 1)); // prefetch
+        q.push(request(2, 0)); // visible
+        q.push(request(3, 2)); // preview
+        q.push(request(4, 0)); // visible
+        q.push(request(5, 1)); // prefetch
+        let mut order = Vec::new();
+        while let Some(r) = q.pop() {
+            order.push(r.id);
+        }
+        assert_eq!(
+            order,
+            vec![3, 2, 4, 1, 5],
+            "preview before visible before prefetch, FIFO within a tier"
+        );
+        assert!(q.is_empty());
     }
 }

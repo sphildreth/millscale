@@ -93,6 +93,9 @@ pub enum ThumbState {
     None,
     Queued,
     Ready,
+    /// Terminal: the source cannot be decoded (unsupported, malformed,
+    /// oversized). Never resubmitted at idle.
+    Failed,
 }
 
 pub type ThumbPx = (Arc<Vec<Px>>, u32, u32);
