@@ -147,9 +147,17 @@ pub fn thumbnail(path: &Path, p: ThumbParams) -> Result<Thumb> {
     let (yuv, codec, mut phases) = match container {
         // The hand-written MP4/H.264 path is faster; HEVC and every other
         // supported container go through the generic OxideAV pipeline.
-        Container::Mp4 => match mp4_demux::Mp4File::open(path) {
-            Ok(m) if m.track.codec == "h264" => mp4_h264::decode_keyframe(path, p.position_pct)?,
-            _ => generic::decode_keyframe(path, container, p.position_pct)?,
+        Container::Mp4 => match mp4_demux::Mp4File::open_h264_only(path) {
+            Ok(Some((mp4, open_ms))) => {
+                mp4_h264::decode_keyframe_from_mp4(mp4, open_ms, p.position_pct)?
+            }
+            // The open file's first video track is not H.264: let the generic
+            // OxideAV pipeline handle HEVC and every other codec.
+            Ok(None) => generic::decode_keyframe(path, container, p.position_pct)?,
+            // Preserve the fragmented-MP4 diagnosis rather than silently
+            // treating it as "unsupported by the fast path".
+            Err(e @ MediaError::Unsupported(_)) => return Err(e),
+            Err(_) => generic::decode_keyframe(path, container, p.position_pct)?,
         },
         Container::Asf => asf_wmv::decode_keyframe(path, p.position_pct)?,
         Container::Matroska | Container::Avi => {

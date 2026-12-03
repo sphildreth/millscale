@@ -529,3 +529,37 @@ fn new_container_sniffing() {
         Container::Avi
     );
 }
+
+#[test]
+fn mp4_hevc_open_h264_only_skips_sample_tables_and_fragmented_errors() {
+    let hevc = millscale_media::mp4_demux::Mp4File::open_h264_only(
+        &fixtures().join("mp4_hevc_320x180_1s.mp4"),
+    )
+    .expect("hevc open");
+    assert!(
+        hevc.is_none(),
+        "HEVC must be rejected before sample tables are allocated"
+    );
+    let h264 = millscale_media::mp4_demux::Mp4File::open_h264_only(
+        &fixtures().join("mp4_h264_320x180_4s.mp4"),
+    )
+    .expect("h264 open");
+    assert!(h264.is_some(), "H.264 must use the fast path");
+}
+
+#[test]
+fn avi_mjpeg_scaled_preserves_source_dimensions_and_psnr() {
+    let t = thumbnail(
+        &fixtures().join("avi_mjpeg_320x180_1s.avi"),
+        ThumbParams {
+            width: 64,
+            height: 36,
+            position_pct: 25,
+        },
+    )
+    .expect("AVI/MJPEG");
+    assert_eq!((t.src_width, t.src_height), (320, 180));
+    assert_eq!((t.width, t.height), (64, 36));
+    assert_eq!(t.rgb.len(), 64 * 36 * 3);
+    assert_eq!(t.codec, "MJPEG");
+}

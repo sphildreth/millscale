@@ -299,6 +299,15 @@ fn decode_inner(
 /// AVI/MJPEG is not handled by a registered OxideAV decoder. Each packet is a
 /// complete JPEG, so it is decoded directly and resized in RGB. Returns `None`
 /// for AVI files whose video track is not MJPEG.
+/// Expand an 8-bit grayscale JPEG frame to RGB24.
+fn expand_l8_to_rgb(pixels: Vec<u8>) -> Vec<u8> {
+    let mut v = Vec::with_capacity(pixels.len() * 3);
+    for p in pixels {
+        v.extend_from_slice(&[p, p, p]);
+    }
+    v
+}
+
 pub fn try_mjpeg_thumbnail(
     path: &std::path::Path,
     p: crate::ThumbParams,
@@ -370,13 +379,39 @@ fn mjpeg_inner(path: &std::path::Path, p: crate::ThumbParams) -> Result<Option<c
         return Err(MediaError::Budget("MJPEG: no frame near target".into()));
     };
     let mut dec = jpeg_decoder::Decoder::new(std::io::Cursor::new(&jpeg));
-    let rgb = dec
+    // Read the true native dimensions first, then ask the decoder for a
+    // reduced-resolution IDCT close to the thumbnail size instead of decoding
+    // full 1080p/4K and downscaling afterwards.
+    dec.read_info()
+        .map_err(|e| MediaError::Decode(format!("MJPEG: {e}")))?;
+    let info0 = dec
+        .info()
+        .ok_or_else(|| MediaError::Malformed("MJPEG: missing JPEG header".into()))?;
+    let (src_w, src_h) = (info0.width as u32, info0.height as u32);
+    if src_w == 0 || src_h == 0 || src_w as u64 * src_h as u64 > 64_000_000 {
+        return Err(MediaError::Decode("MJPEG: invalid frame geometry".into()));
+    }
+    let (tw, th) = crate::resize::fit(src_w, src_h, p.width, p.height);
+    let _ = dec.scale(
+        tw.min(u16::MAX as u32) as u16,
+        th.min(u16::MAX as u32) as u16,
+    );
+    let pixels = dec
         .decode()
         .map_err(|e| MediaError::Decode(format!("MJPEG: {e}")))?;
     let info = dec
         .info()
         .ok_or_else(|| MediaError::Malformed("MJPEG: missing JPEG header".into()))?;
     let (sw, sh) = (info.width as u32, info.height as u32);
+    let rgb = match info.pixel_format {
+        jpeg_decoder::PixelFormat::RGB24 => pixels,
+        jpeg_decoder::PixelFormat::L8 => expand_l8_to_rgb(pixels),
+        other => {
+            return Err(MediaError::Unsupported(format!(
+                "MJPEG pixel format {other:?}"
+            )));
+        }
+    };
     if sw == 0
         || sh == 0
         || sw as u64 * sh as u64 > 64_000_000
@@ -385,26 +420,32 @@ fn mjpeg_inner(path: &std::path::Path, p: crate::ThumbParams) -> Result<Option<c
         return Err(MediaError::Decode("MJPEG: invalid frame geometry".into()));
     }
     let t2 = Instant::now();
-    let src = fast_image_resize::images::Image::from_vec_u8(
-        sw,
-        sh,
-        rgb,
-        fast_image_resize::PixelType::U8x3,
-    )
-    .map_err(|e| MediaError::Decode(format!("MJPEG resize source: {e}")))?;
-    let (tw, th) = crate::resize::fit(sw, sh, p.width, p.height);
-    let mut dst = fast_image_resize::images::Image::new(tw, th, fast_image_resize::PixelType::U8x3);
-    let mut resizer = fast_image_resize::Resizer::new();
-    resizer
-        .resize(
-            &src,
-            &mut dst,
-            &fast_image_resize::ResizeOptions::new().resize_alg(
-                fast_image_resize::ResizeAlg::Convolution(fast_image_resize::FilterType::Bilinear),
-            ),
+    let out = if (sw, sh) == (tw, th) {
+        rgb
+    } else {
+        let src = fast_image_resize::images::Image::from_vec_u8(
+            sw,
+            sh,
+            rgb,
+            fast_image_resize::PixelType::U8x3,
         )
-        .map_err(|e| MediaError::Decode(format!("MJPEG resize: {e}")))?;
-    let out = dst.into_vec();
+        .map_err(|e| MediaError::Decode(format!("MJPEG resize source: {e}")))?;
+        let mut dst =
+            fast_image_resize::images::Image::new(tw, th, fast_image_resize::PixelType::U8x3);
+        let mut resizer = fast_image_resize::Resizer::new();
+        resizer
+            .resize(
+                &src,
+                &mut dst,
+                &fast_image_resize::ResizeOptions::new().resize_alg(
+                    fast_image_resize::ResizeAlg::Convolution(
+                        fast_image_resize::FilterType::Bilinear,
+                    ),
+                ),
+            )
+            .map_err(|e| MediaError::Decode(format!("MJPEG resize: {e}")))?;
+        dst.into_vec()
+    };
     let pts_ms = pts
         .map(|p| (p as i128 * 1_000_000 / tb.den().max(1) as i128 * tb.num() as i128) / 1000)
         .unwrap_or(0) as u64;
@@ -412,8 +453,8 @@ fn mjpeg_inner(path: &std::path::Path, p: crate::ThumbParams) -> Result<Option<c
         width: tw,
         height: th,
         rgb: out,
-        src_width: sw,
-        src_height: sh,
+        src_width: src_w,
+        src_height: src_h,
         pts_ms,
         duration_ms: (duration_us / 1000).clamp(0, u32::MAX as i64) as u32,
         codec: "MJPEG".into(),

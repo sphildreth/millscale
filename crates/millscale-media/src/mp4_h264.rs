@@ -53,7 +53,10 @@ fn parse_avcc(d: &[u8]) -> Option<AvcC> {
 
 pub fn decode_keyframe(path: &std::path::Path, pct: u32) -> Result<(DecodedYuv, String, Phases)> {
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        decode_keyframe_inner(path, pct)
+        let t = Instant::now();
+        let mp4 = crate::mp4_demux::Mp4File::open(path)?;
+        let open_ms = t.elapsed().as_secs_f64() * 1e3;
+        decode_keyframe_from_mp4_inner(mp4, open_ms, pct)
     })) {
         Ok(r) => r,
         Err(_) => Err(MediaError::Decode(
@@ -62,39 +65,64 @@ pub fn decode_keyframe(path: &std::path::Path, pct: u32) -> Result<(DecodedYuv, 
     }
 }
 
-fn decode_keyframe_inner(path: &std::path::Path, pct: u32) -> Result<(DecodedYuv, String, Phases)> {
+/// Decode a keyframe from an already-open demuxed file. The demuxer's file
+/// descriptor is reused for the sample read, so `moov` is parsed exactly once.
+pub fn decode_keyframe_from_mp4(
+    mp4: crate::mp4_demux::Mp4File,
+    open_ms: f64,
+    pct: u32,
+) -> Result<(DecodedYuv, String, Phases)> {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        decode_keyframe_from_mp4_inner(mp4, open_ms, pct)
+    })) {
+        Ok(r) => r,
+        Err(_) => Err(MediaError::Decode(
+            "contained decoder panic on malformed MP4 input".into(),
+        )),
+    }
+}
+
+fn decode_keyframe_from_mp4_inner(
+    mut mp4: crate::mp4_demux::Mp4File,
+    open_ms: f64,
+    pct: u32,
+) -> Result<(DecodedYuv, String, Phases)> {
     let mut ph = Phases::default();
     let io0 = crate::metrics::physical_read_bytes();
+    // The demuxer already parsed `moov` and owns the open descriptor; no
+    // second open and no second sample-table parse.
+    ph.open_ms = open_ms;
 
-    let t0 = Instant::now();
-    // Lazy demuxer: reads `moov`, keeps only the video track's tables. No sample
-    // structures are materialised and no other track is parsed.
-    let mp4 = crate::mp4_demux::Mp4File::open(path)?;
-    ph.open_ms = t0.elapsed().as_secs_f64() * 1e3;
-    let track = &mp4.track;
-
-    let dur = track.duration_ms();
-    let target_ms = dur * pct.min(99) as u64 / 100;
-    let t1 = Instant::now();
-    let idx = track
-        .sample_for_time(target_ms)
-        .ok_or_else(|| MediaError::Malformed("no keyframe for target time".into()))?;
-    let (off, len) = track
-        .sample_location(idx)
-        .ok_or_else(|| MediaError::Malformed("sample outside chunk table".into()))?;
-    ph.seek_ms = t1.elapsed().as_secs_f64() * 1e3;
+    let (off, len, avcc_bytes, nal_len, codec, pts_ms, dur) = {
+        let track = &mp4.track;
+        let dur = track.duration_ms();
+        let target_ms = dur * pct.min(99) as u64 / 100;
+        let t1 = Instant::now();
+        let idx = track
+            .sample_for_time(target_ms)
+            .ok_or_else(|| MediaError::Malformed("no keyframe for target time".into()))?;
+        let (off, len) = track
+            .sample_location(idx)
+            .ok_or_else(|| MediaError::Malformed("sample outside chunk table".into()))?;
+        ph.seek_ms = t1.elapsed().as_secs_f64() * 1e3;
+        (
+            off,
+            len,
+            track.avcc.clone(),
+            track.nal_len,
+            track.codec.clone(),
+            track.time_ms(idx),
+            dur,
+        )
+    };
 
     let t2 = Instant::now();
-    let mut f = std::fs::File::open(path).map_err(|e| MediaError::Io(e.to_string()))?;
-    let data = crate::mp4_demux::read_sample(&mut f, off, len)?;
+    let data = crate::mp4_demux::read_sample(&mut mp4.file, off, len)?;
     ph.packet_ms = t2.elapsed().as_secs_f64() * 1e3;
     ph.payload_bytes = data.len() as u64;
 
-    let avcc = parse_avcc(&track.avcc)
+    let avcc = parse_avcc(&avcc_bytes)
         .ok_or_else(|| MediaError::Malformed("avcC missing or truncated".into()))?;
-    let nal_len = track.nal_len;
-    let codec = track.codec.clone();
-    let pts_ms = track.time_ms(idx);
 
     let t3 = Instant::now();
     let mut dec = Decoder::new();

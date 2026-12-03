@@ -162,6 +162,9 @@ impl Track {
 pub struct Mp4File {
     pub track: Track,
     pub fragmented: bool,
+    /// The already-open file, so callers can read a sample without reopening
+    /// or re-parsing `moov`.
+    pub file: File,
 }
 
 // ---------------------------------------------------------------- box walking
@@ -206,44 +209,73 @@ impl Mp4File {
     pub fn open(path: &std::path::Path) -> Result<Self> {
         let mut f = File::open(path).map_err(io)?;
         let len = f.metadata().map_err(io)?.len();
-
-        // Top level: locate `moov`, note fragmentation, ignore the rest.
-        let mut pos = 0u64;
-        let mut moov: Option<(u64, u64)> = None;
-        let mut fragmented = false;
-        while pos + 8 <= len {
-            f.seek(SeekFrom::Start(pos)).map_err(io)?;
-            let h = match read_header(&mut f, len)? {
-                Some(h) => h,
-                None => break,
-            };
-            if pos + h.size > len {
-                // Declaration runs past EOF: stop here rather than trusting it.
-                break;
-            }
-            match &h.kind {
-                b"moov" => moov = Some((pos + h.hdr, h.size - h.hdr)),
-                b"moof" => fragmented = true,
-                _ => {}
-            }
-            pos += h.size;
-        }
-        let (moov_off, moov_len) =
-            moov.ok_or_else(|| MediaError::Malformed("no moov box".into()))?;
-        if moov_len > MAX_MOOV_BYTES {
-            return Err(MediaError::Budget(format!("moov {} bytes", moov_len)));
-        }
-        if fragmented {
-            return Err(MediaError::Unsupported(
-                "fragmented MP4 (moof present)".into(),
-            ));
-        }
-
+        let (moov_off, moov_len, fragmented) = locate_moov(&mut f, len)?;
         // `moov` is parsed by seeking: container payloads are never buffered, so
         // memory does not scale with file duration beyond the sample arrays.
-        let track = parse_moov(&mut f, moov_off, moov_len)?;
-        Ok(Mp4File { track, fragmented })
+        let track = parse_moov(&mut f, moov_off, moov_len, false)?
+            .ok_or_else(|| MediaError::Unsupported("no supported video track".into()))?;
+        Ok(Mp4File {
+            track,
+            fragmented,
+            file: f,
+        })
     }
+
+    /// Open only if the first video track is H.264. The `stsd` codec is checked
+    /// before any sample table is read or allocated, so an HEVC file pays for
+    /// track headers only and never for `stsz`/`stco`/`stts`/`stss` vectors.
+    /// The open descriptor is returned for reuse by the decoder.
+    pub fn open_h264_only(path: &std::path::Path) -> Result<Option<(Self, f64)>> {
+        let t0 = std::time::Instant::now();
+        let mut f = File::open(path).map_err(io)?;
+        let len = f.metadata().map_err(io)?.len();
+        let (moov_off, moov_len, fragmented) = locate_moov(&mut f, len)?;
+        let Some(track) = parse_moov(&mut f, moov_off, moov_len, true)? else {
+            return Ok(None);
+        };
+        let open_ms = t0.elapsed().as_secs_f64() * 1e3;
+        Ok(Some((
+            Mp4File {
+                track,
+                fragmented,
+                file: f,
+            },
+            open_ms,
+        )))
+    }
+}
+
+fn locate_moov(f: &mut File, len: u64) -> Result<(u64, u64, bool)> {
+    let mut pos = 0u64;
+    let mut moov: Option<(u64, u64)> = None;
+    let mut fragmented = false;
+    while pos + 8 <= len {
+        f.seek(SeekFrom::Start(pos)).map_err(io)?;
+        let h = match read_header(f, len)? {
+            Some(h) => h,
+            None => break,
+        };
+        if pos + h.size > len {
+            // Declaration runs past EOF: stop here rather than trusting it.
+            break;
+        }
+        match &h.kind {
+            b"moov" => moov = Some((pos + h.hdr, h.size - h.hdr)),
+            b"moof" => fragmented = true,
+            _ => {}
+        }
+        pos += h.size;
+    }
+    let (moov_off, moov_len) = moov.ok_or_else(|| MediaError::Malformed("no moov box".into()))?;
+    if moov_len > MAX_MOOV_BYTES {
+        return Err(MediaError::Budget(format!("moov {} bytes", moov_len)));
+    }
+    if fragmented {
+        return Err(MediaError::Unsupported(
+            "fragmented MP4 (moof present)".into(),
+        ));
+    }
+    Ok((moov_off, moov_len, fragmented))
 }
 
 // ---------------------------------------------------------------- moov parsing
@@ -346,15 +378,25 @@ fn read_payload(f: &mut File, at: u64, len: u64, cap: u64) -> Result<Vec<u8>> {
     Ok(v)
 }
 
-fn parse_moov(f: &mut File, base: u64, len: u64) -> Result<Track> {
+fn parse_moov(f: &mut File, base: u64, len: u64, h264_only: bool) -> Result<Option<Track>> {
     let mut best: Option<Track> = None;
     let mut unsupported: Option<MediaError> = None;
+    let mut decided = false;
     walk_boxes(f, base, len, |f, kind, p, l| {
+        if decided {
+            return Ok(());
+        }
         match &kind {
             // Only the first video track is ever parsed; audio/subtitle/hint
             // tracks are skipped without reading their tables.
-            b"trak" if best.is_none() => match parse_trak(f, p, l) {
-                Ok(t) => best = Some(t),
+            b"trak" if best.is_none() => match parse_trak(f, p, l, h264_only) {
+                Ok(Some(t)) => best = Some(t),
+                Ok(None) => {}
+                Err(MediaError::Unsupported(m)) if h264_only && m == "not h264" => {
+                    // The first video track is not H.264: the caller falls back
+                    // to the generic pipeline instead of parsing more tracks.
+                    decided = true;
+                }
                 Err(MediaError::Unsupported(m)) => {
                     if unsupported.is_none() {
                         unsupported = Some(MediaError::Unsupported(m))
@@ -372,14 +414,17 @@ fn parse_moov(f: &mut File, base: u64, len: u64) -> Result<Track> {
         }
         Ok(())
     })?;
+    if h264_only {
+        return Ok(best);
+    }
     match best {
-        Some(t) => Ok(t),
+        Some(t) => Ok(Some(t)),
         None => Err(unsupported
             .unwrap_or_else(|| MediaError::Unsupported("no supported video track".into()))),
     }
 }
 
-fn parse_trak(f: &mut File, base: u64, len: u64) -> Result<Track> {
+fn parse_trak(f: &mut File, base: u64, len: u64, h264_only: bool) -> Result<Option<Track>> {
     let mut width = 0u32;
     let mut height = 0u32;
     let mut is_video = false;
@@ -452,9 +497,27 @@ fn parse_trak(f: &mut File, base: u64, len: u64) -> Result<Track> {
     })?;
 
     if !is_video {
-        return Err(MediaError::Malformed("not a video track".into()));
+        return Ok(None);
     }
-    let (sb, sl) = stbl.ok_or_else(|| MediaError::Malformed("no stbl".into()))?;
+    let Some((sb, sl)) = stbl else {
+        return Ok(None);
+    };
+    if h264_only {
+        // Read only `stsd` before deciding. A non-H.264 track returns here with
+        // no sample vectors allocated.
+        let mut codec = String::new();
+        let mut avcc = Vec::new();
+        let mut nal_len = 4;
+        walk_boxes(f, sb, sl, |f, kind, p, l| {
+            if &kind == b"stsd" {
+                parse_stsd(f, p, l, &mut codec, &mut avcc, &mut nal_len)?;
+            }
+            Ok(())
+        })?;
+        if codec != "h264" {
+            return Err(MediaError::Unsupported("not h264".into()));
+        }
+    }
     let tables = parse_stbl(f, sb, sl)?;
     if tables.sizes.is_empty() {
         return Err(MediaError::Malformed("empty sample table".into()));
@@ -479,7 +542,7 @@ fn parse_trak(f: &mut File, base: u64, len: u64) -> Result<Track> {
     sync.sort_unstable();
     sync.dedup();
 
-    Ok(Track {
+    Ok(Some(Track {
         timescale,
         duration_ticks: duration,
         width,
@@ -493,7 +556,7 @@ fn parse_trak(f: &mut File, base: u64, len: u64) -> Result<Track> {
         stts,
         sync,
         all_sync: tables.all_sync,
-    })
+    }))
 }
 
 struct Tables {
@@ -528,29 +591,7 @@ fn parse_stbl(f: &mut File, base: u64, len: u64) -> Result<Tables> {
     walk_boxes(f, base, len, |f, kind, p, l| {
         match &kind {
             b"stsd" => {
-                let body = read_payload(f, p, l, 1 << 20)?;
-                let mut s = Cursor::new(&body);
-                s.skip(8);
-                while let Some((k, b)) = s.child() {
-                    let fourcc = String::from_utf8_lossy(&k).to_string();
-                    if matches!(fourcc.as_str(), "avc1" | "avc3" | "hvc1" | "hev1") {
-                        t.codec = match fourcc.as_str() {
-                            "avc1" | "avc3" => "h264".to_string(),
-                            _ => "hevc".to_string(),
-                        };
-                        if b.len() > 78 {
-                            let mut v = Cursor::new(&b[78..]);
-                            while let Some((k2, b2)) = v.child() {
-                                if &k2 == b"avcC" {
-                                    t.avcc = b2.to_vec();
-                                    if b2.len() >= 5 {
-                                        t.nal_len = (b2[4] & 3) + 1;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
+                parse_stsd(f, p, l, &mut t.codec, &mut t.avcc, &mut t.nal_len)?;
             }
             b"stts" => {
                 let body = read_payload(f, p, l, MAX_TABLE_BYTES)?;
@@ -659,6 +700,41 @@ fn parse_stbl(f: &mut File, base: u64, len: u64) -> Result<Tables> {
         }
     }
     Ok(t)
+}
+
+/// Parse one `stsd` box into the codec label and `avcC`/NAL-length fields.
+fn parse_stsd(
+    f: &mut File,
+    p: u64,
+    l: u64,
+    codec: &mut String,
+    avcc: &mut Vec<u8>,
+    nal_len: &mut u8,
+) -> Result<()> {
+    let body = read_payload(f, p, l, 1 << 20)?;
+    let mut s = Cursor::new(&body);
+    s.skip(8);
+    while let Some((k, b)) = s.child() {
+        let fourcc = String::from_utf8_lossy(&k).to_string();
+        if matches!(fourcc.as_str(), "avc1" | "avc3" | "hvc1" | "hev1") {
+            *codec = match fourcc.as_str() {
+                "avc1" | "avc3" => "h264".to_string(),
+                _ => "hevc".to_string(),
+            };
+            if b.len() > 78 {
+                let mut v = Cursor::new(&b[78..]);
+                while let Some((k2, b2)) = v.child() {
+                    if &k2 == b"avcC" {
+                        *avcc = b2.to_vec();
+                        if b2.len() >= 5 {
+                            *nal_len = (b2[4] & 3) + 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Read one sample's bytes with a single positioned read.
