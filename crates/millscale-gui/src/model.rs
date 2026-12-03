@@ -603,7 +603,20 @@ impl Tab {
         sum
     }
 
-    /// Set the exact logical image box. The nearest preset is only a label.
+    /// Live drag preview: change the display box without touching decoded
+    /// pixels or scheduling state. Existing thumbnails scale smoothly in place
+    /// and no decode is submitted until the drag ends.
+    pub fn set_thumb_box_preview(&mut self, w: i32, h: i32, preset: ThumbSize) {
+        let w = w.clamp(crate::theme::THUMB_MIN, crate::theme::THUMB_MAX);
+        let h = h.clamp(crate::theme::THUMB_MIN, crate::theme::THUMB_MAX);
+        self.thumb_w = w;
+        self.thumb_h = h;
+        self.thumb = preset;
+    }
+
+    /// Set the settled logical image box. The nearest preset is only a label.
+    /// Decoded pixels stay visible in their slots until each replacement
+    /// decodes at the new native size; only the scheduling state is reset.
     pub fn set_thumb_box(&mut self, w: i32, h: i32, preset: ThumbSize) {
         let w = w.clamp(crate::theme::THUMB_MIN, crate::theme::THUMB_MAX);
         let h = h.clamp(crate::theme::THUMB_MIN, crate::theme::THUMB_MAX);
@@ -611,7 +624,6 @@ impl Tab {
             self.thumb_w = w;
             self.thumb_h = h;
             self.last_thumb_w = 0;
-            self.thumb_img.iter_mut().for_each(|i| *i = None);
             self.thumbs.iter_mut().for_each(|s| *s = ThumbState::None);
             self.retry_at.iter_mut().for_each(|r| *r = None);
             self.attempts.iter_mut().for_each(|a| *a = 0);
@@ -1251,6 +1263,37 @@ mod tests {
         t.desc = true;
         t.resort();
         assert_eq!(t.name(0), "file");
+    }
+
+    #[test]
+    fn set_thumb_box_keeps_existing_pixels_until_replacement_and_resets_state_to_none() {
+        let mut t = Tab::new(1, PathBuf::from("/"), false, ThumbSize::Medium);
+        t.install(table_of(&["a"]), vec![0]);
+        t.thumb_img[0] = Some((Arc::new(vec![0xff00_0000]), 1, 1));
+        t.thumbs[0] = ThumbState::Ready;
+        t.attempts[0] = 3;
+        t.retry_at[0] = Some(Instant::now());
+        t.set_thumb_box(240, 180, ThumbSize::Xxl);
+        assert_eq!(t.thumbs[0], ThumbState::None, "decode state is requeued");
+        assert!(
+            t.thumb_img[0].is_some(),
+            "the old thumbnail stays visible until replaced"
+        );
+        assert_eq!((t.thumb_w, t.thumb_h), (240, 180));
+        assert_eq!(t.attempts[0], 0);
+        assert!(t.retry_at[0].is_none());
+    }
+
+    #[test]
+    fn set_thumb_box_preview_leaves_thumb_states_untouched_during_drag() {
+        let mut t = Tab::new(1, PathBuf::from("/"), false, ThumbSize::Medium);
+        t.install(table_of(&["a"]), vec![0]);
+        t.thumb_img[0] = Some((Arc::new(vec![0xff00_0000]), 1, 1));
+        t.thumbs[0] = ThumbState::Ready;
+        t.set_thumb_box_preview(200, 150, ThumbSize::Large);
+        assert_eq!((t.thumb_w, t.thumb_h), (200, 150));
+        assert_eq!(t.thumbs[0], ThumbState::Ready, "drag must not requeue");
+        assert!(t.thumb_img[0].is_some());
     }
 
     #[test]

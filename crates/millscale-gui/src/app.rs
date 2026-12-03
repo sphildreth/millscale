@@ -2453,24 +2453,31 @@ impl App {
         let Some(t) = self.active_tab_mut() else {
             return;
         };
-        if dir == 0 {
+        let changed = if dir == 0 {
             t.set_thumb_box(default_box.0, default_box.1, default_preset);
             self.set_msg(
                 &format!("Thumbnail size reset to {}", default_preset.label()),
                 false,
             );
+            true
         } else {
             let h = (t.thumb_h + dir * 16).clamp(crate::theme::THUMB_MIN, crate::theme::THUMB_MAX);
             if h == t.thumb_h {
-                return;
+                false
+            } else {
+                // Preserve the current aspect ratio while stepping continuously.
+                let ratio = t.thumb_w as f32 / t.thumb_h.max(1) as f32;
+                let w = ((h as f32 * ratio).round() as i32)
+                    .clamp(crate::theme::THUMB_MIN, crate::theme::THUMB_MAX);
+                let preset = crate::config::nearest_preset_of(&presets, w, h);
+                t.set_thumb_box(w, h, preset);
+                self.set_msg(&format!("Thumbnail size: {w}×{h}"), false);
+                true
             }
-            // Preserve the current aspect ratio while stepping continuously.
-            let ratio = t.thumb_w as f32 / t.thumb_h.max(1) as f32;
-            let w = ((h as f32 * ratio).round() as i32)
-                .clamp(crate::theme::THUMB_MIN, crate::theme::THUMB_MAX);
-            let preset = crate::config::nearest_preset_of(&presets, w, h);
-            t.set_thumb_box(w, h, preset);
-            self.set_msg(&format!("Thumbnail size: {w}×{h}"), false);
+        };
+        if changed {
+            // Abandon superseded zoom-step jobs before they touch the disk.
+            self.content.bump_generation();
         }
         self.content.bump_generation();
         self.invalidate_all();
@@ -6064,11 +6071,13 @@ impl App {
             let w = ((h as f32 * 4.0 / 3.0).round() as i32)
                 .clamp(crate::theme::THUMB_MIN, crate::theme::THUMB_MAX);
             let preset = self.cfg.nearest_preset(w, h);
-            if let Some(tab) = self.pane_mut(pane).map(|p| p.tab_mut())
-                && (tab.thumb_w, tab.thumb_h) != (w, h)
-            {
-                tab.set_thumb_box(w, h, preset);
-                self.invalidate_all();
+            if let Some(tab) = self.pane_mut(pane).map(|p| p.tab_mut()) {
+                tab.set_thumb_box_preview(w, h, preset);
+            }
+            // Only the pane under the drag changes; no decodes are submitted
+            // while the pointer is down.
+            if let Some(pr) = self.pane_rect(pane) {
+                self.dirty.push(pr);
             }
             return;
         }
@@ -7324,6 +7333,25 @@ impl App {
         let Some(drag) = self.drag.take() else {
             return;
         };
+        // The drag now has its settled geometry: allow the next scheduling pass
+        // to requeue native-size decodes once.
+        match &drag {
+            Drag::ThumbSlider { pane, .. } => {
+                if let Some(t) = self.pane_mut(*pane).map(|p| p.tab_mut()) {
+                    t.last_thumb_w = 0;
+                }
+            }
+            Drag::Divider { .. } => {
+                for p in &mut self.panes {
+                    for t in &mut p.tabs {
+                        if t.mode == Mode::Thumbs {
+                            t.last_thumb_w = 0;
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
         match drag {
             Drag::Rows { moved, paths, .. } => {
                 if !moved {
@@ -10129,23 +10157,40 @@ impl App {
 
         // Requeue gallery thumbnails when the cell size changes (window resize,
         // divider drag, or thumbnail-size setting). The old image stays visible
-        // until its replacement arrives.
-        for id in &leaves {
-            let lr = self.list_rect(*id);
-            let Some(idx) = self.pane_idx(*id) else {
-                continue;
-            };
-            let (_, cell_w, _) = self.cell_metrics(self.panes[idx].tab(), lr);
-            let tw = (cell_w - 16).max(32);
-            let t = self.panes[idx].tab_mut();
-            if t.mode == Mode::Thumbs && t.last_thumb_w != tw {
-                t.last_thumb_w = tw;
-                for st in &mut t.thumbs {
-                    if *st == ThumbState::Ready {
-                        *st = ThumbState::Queued;
+        // until its replacement arrives. While the user is dragging a slider or
+        // divider, defer the requeue until the settled geometry is known.
+        let resizing = matches!(
+            self.drag,
+            Some(Drag::ThumbSlider { .. } | Drag::Divider { .. })
+        );
+        let mut width_changed = false;
+        if !resizing {
+            for id in &leaves {
+                let lr = self.list_rect(*id);
+                let Some(idx) = self.pane_idx(*id) else {
+                    continue;
+                };
+                let (_, cell_w, _) = self.cell_metrics(self.panes[idx].tab(), lr);
+                let tw = (cell_w - 16).max(32);
+                let t = self.panes[idx].tab_mut();
+                if t.mode == Mode::Thumbs && t.last_thumb_w != tw {
+                    t.last_thumb_w = tw;
+                    for st in &mut t.thumbs {
+                        // Every settled or in-flight state is requeued; a
+                        // future terminal state must not survive a size change.
+                        if *st != ThumbState::None {
+                            *st = ThumbState::None;
+                        }
                     }
+                    t.attempts.fill(0);
+                    t.retry_at.fill(None);
+                    width_changed = true;
                 }
             }
+        }
+        if width_changed {
+            // Abandon superseded native-size jobs before they reach the disk.
+            self.content.bump_generation();
         }
 
         // ---- declare wanted ids before submitting (workers filter on them).
