@@ -96,7 +96,7 @@ operations.
 
 No code was changed and no evidence was produced by this reconciliation. The table
 records only that the requirements now have owners and measurable acceptance
-criteria. See [REQUIREMENTS-RECONCILIATION.md](REQUIREMENTS-RECONCILIATION.md) for
+criteria. See [REQUIREMENTS-RECONCILIATION.md](../../REQUIREMENTS-RECONCILIATION.md) for
 the gap matrix, observed baseline and open decisions.
 
 | Item | Status | Prerequisite / gate |
@@ -121,7 +121,7 @@ operations.
 
 Implementation evidence is in [`development/SESSION-04.md`](../../development/SESSION-04.md),
 screenshots under `design/ui/implementation/session-04/`, and measurements in
-[`PERFORMANCE.md`](PERFORMANCE.md). Write operations remain unapproved.
+[`PERFORMANCE.md`](../../PERFORMANCE.md). Write operations remain unapproved.
 
 | Item | Status | Evidence / remaining work |
 |---|---|---|
@@ -141,7 +141,7 @@ operations.
 ## Status after Session 05 (M0/M1/M2 evidence closure)
 
 Evidence: [`development/SESSION-05.md`](../../development/SESSION-05.md),
-[`PERFORMANCE.md`](PERFORMANCE.md), Session 04 captures. CI success:
+[`PERFORMANCE.md`](../../PERFORMANCE.md), Session 04 captures. CI success:
 [`46209839834`](https://github.com/sphildreth/millscale/actions/runs/46209839834)
 on `174711d`; `v0.0.1` tag on the CI-green pre-Session-04 tree (`1a4f832`).
 `v0.0.1-import` preserves the historical import commit `48759f6`; its CI run failed
