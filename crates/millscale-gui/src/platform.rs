@@ -21,6 +21,10 @@ use crate::x11::{ClipboardAtoms, WmAtoms, X11, XdndAtoms};
 pub enum Backend {
     X11(Box<X11>),
     Wayland(Box<crate::wayland::Wayland>),
+    /// Test-only backend: no display server is contacted, every operation is a
+    /// no-op. Headless tests construct `App` state against a deterministic size.
+    #[cfg(test)]
+    Headless,
 }
 
 pub enum Event {
@@ -88,6 +92,22 @@ impl Window {
         })
     }
 
+    /// A display-free window used by headless unit tests. It has no socket,
+    /// clipboard or input source; only geometry is meaningful.
+    #[cfg(test)]
+    pub fn headless(width: u16, height: u16) -> Self {
+        Self {
+            w: width,
+            h: height,
+            atoms: zero_wm_atoms(),
+            clipboard_atoms: zero_clipboard_atoms(),
+            xdnd: zero_xdnd_atoms(),
+            monitors: Vec::new(),
+            initial_state: WindowState::Normal,
+            backend: Backend::Headless,
+        }
+    }
+
     fn open_wayland(
         width: u16,
         height: u16,
@@ -135,6 +155,8 @@ impl Window {
         match &mut self.backend {
             Backend::X11(x) => x.poll_event().map(Event::X11),
             Backend::Wayland(w) => w.poll_event().map(Event::Wayland),
+            #[cfg(test)]
+            Backend::Headless => None,
         }
     }
 
@@ -144,6 +166,8 @@ impl Window {
         match &mut self.backend {
             Backend::X11(x) => crate::x11::wait_readable(x.fd(), timeout_ms),
             Backend::Wayland(w) => w.wait(timeout_ms),
+            #[cfg(test)]
+            Backend::Headless => {}
         }
     }
 
@@ -151,12 +175,16 @@ impl Window {
         match &mut self.backend {
             Backend::X11(x) => x.flush(),
             Backend::Wayland(w) => w.flush(),
+            #[cfg(test)]
+            Backend::Headless => {}
         }
     }
     pub fn set_title(&self, title: &str) {
         match &self.backend {
             Backend::X11(x) => x.set_title(title),
             Backend::Wayland(w) => w.set_title(title),
+            #[cfg(test)]
+            Backend::Headless => {}
         }
     }
     pub fn set_physical_size(&mut self, width: u16, height: u16) {
@@ -169,6 +197,8 @@ impl Window {
         match &self.backend {
             Backend::Wayland(w) => w.output_scale(),
             Backend::X11(_) => 1.0,
+            #[cfg(test)]
+            Backend::Headless => 1.0,
         }
     }
 
@@ -176,6 +206,8 @@ impl Window {
         match &mut self.backend {
             Backend::X11(x) => x.set_scale(scale),
             Backend::Wayland(w) => w.set_scale(scale),
+            #[cfg(test)]
+            Backend::Headless => {}
         }
     }
     /// Backend-suggested scale (Xft.dpi on X11, compositor output scale on
@@ -184,30 +216,44 @@ impl Window {
         match &self.backend {
             Backend::X11(x) => x.xft_dpi().map(|dpi| dpi / 96.0),
             Backend::Wayland(w) => Some(w.scale),
+            #[cfg(test)]
+            Backend::Headless => None,
         }
     }
     pub fn window_geometry(&self) -> Option<(i32, i32, u16, u16)> {
         match &self.backend {
             Backend::X11(x) => x.window_geometry(),
             Backend::Wayland(w) => w.window_geometry(),
+            #[cfg(test)]
+            Backend::Headless => None,
         }
     }
     pub fn window_state(&self) -> WindowState {
         match &self.backend {
             Backend::X11(x) => x.window_state(),
             Backend::Wayland(w) => w.window_state(),
+            #[cfg(test)]
+            Backend::Headless => WindowState::Normal,
         }
     }
     pub fn put_image(&mut self, x: i32, y: i32, w: u32, h: u32, px: &[Px]) {
         match &mut self.backend {
             Backend::X11(b) => b.put_image(x, y, w, h, px),
             Backend::Wayland(b) => b.put_image(x, y, w, h, px),
+            #[cfg(test)]
+            Backend::Headless => {
+                let _ = (x, y, w, h, px);
+            }
         }
     }
     pub fn copy_area(&self, src_y: i32, dst_y: i32, x: i32, w: u32, h: u32) {
         match &self.backend {
             Backend::X11(b) => b.copy_area(src_y, dst_y, x, w, h),
             Backend::Wayland(b) => b.copy_area(src_y, dst_y, x, w, h),
+            #[cfg(test)]
+            Backend::Headless => {
+                let _ = (src_y, dst_y, x, w, h);
+            }
         }
     }
     pub fn is_wayland(&self) -> bool {
@@ -225,6 +271,8 @@ impl Window {
         match &self.backend {
             Backend::X11(x) => x.keys.lookup(keycode, shift),
             Backend::Wayland(_) => None,
+            #[cfg(test)]
+            Backend::Headless => None,
         }
     }
 
@@ -241,6 +289,10 @@ impl Window {
         match &mut self.backend {
             Backend::X11(x) => x.own_clipboard(),
             Backend::Wayland(w) => w.set_clipboard(text, files, cut),
+            #[cfg(test)]
+            Backend::Headless => {
+                let _ = (text, files, cut);
+            }
         }
     }
 
@@ -248,6 +300,8 @@ impl Window {
         match &mut self.backend {
             Backend::X11(x) => x.request_uri_list(),
             Backend::Wayland(w) => w.start_paste(),
+            #[cfg(test)]
+            Backend::Headless => {}
         }
     }
 
@@ -257,12 +311,16 @@ impl Window {
         match &mut self.backend {
             Backend::X11(x) => x.request_text(),
             Backend::Wayland(w) => w.start_paste_text(),
+            #[cfg(test)]
+            Backend::Headless => {}
         }
     }
     pub fn read_paste_property(&self) -> Option<String> {
         match &self.backend {
             Backend::X11(x) => x.read_paste_property(),
             Backend::Wayland(_) => None,
+            #[cfg(test)]
+            Backend::Headless => None,
         }
     }
     pub fn respond_selection(
@@ -292,24 +350,32 @@ impl Window {
         match &self.backend {
             Backend::X11(x) => x.pointer_root(),
             Backend::Wayland(_) => None,
+            #[cfg(test)]
+            Backend::Headless => None,
         }
     }
     pub fn find_xdnd_target(&self) -> Option<u32> {
         match &self.backend {
             Backend::X11(x) => x.find_xdnd_target(),
             Backend::Wayland(_) => None,
+            #[cfg(test)]
+            Backend::Headless => None,
         }
     }
     pub fn root_to_local(&self, x: i16, y: i16) -> Option<(i32, i32)> {
         match &self.backend {
             Backend::X11(b) => b.root_to_local(x, y),
             Backend::Wayland(_) => None,
+            #[cfg(test)]
+            Backend::Headless => None,
         }
     }
     pub fn xdnd_offers_uri_list(&self, source: u32, more: bool, types: [u32; 3]) -> bool {
         match &self.backend {
             Backend::X11(x) => x.xdnd_offers_uri_list(source, more, types),
             Backend::Wayland(_) => false,
+            #[cfg(test)]
+            Backend::Headless => false,
         }
     }
     pub fn own_xdnd_selection(&self) {
@@ -356,6 +422,8 @@ impl Window {
         match &self.backend {
             Backend::X11(x) => x.is_drop_requestor(requestor, target),
             Backend::Wayland(_) => false,
+            #[cfg(test)]
+            Backend::Headless => false,
         }
     }
     pub fn refuse_selection(&self, ev: &SelectionRequestEvent) {
@@ -372,6 +440,8 @@ impl Window {
         match &self.backend {
             Backend::X11(x) => x.read_xdnd_property(),
             Backend::Wayland(_) => None,
+            #[cfg(test)]
+            Backend::Headless => None,
         }
     }
 }

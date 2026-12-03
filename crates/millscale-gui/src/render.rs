@@ -309,25 +309,10 @@ pub fn scene(app: &App, p: &mut Pen) {
         draw_mouse_capture(app, p, action);
     }
     if let Some(edit) = &app.edit
-        && uses_modal_edit_prompt(edit.target)
+        && app.uses_modal_edit_prompt(edit.target)
     {
         draw_edit_prompt(app, p, edit);
     }
-}
-
-/// The path, filter, palette and search fields are drawn inline by their owning
-/// surface. Every other edit is a modal prompt; keep this list in sync when
-/// adding an inline editor so a new prompt cannot stay invisible.
-fn uses_modal_edit_prompt(target: EditTarget) -> bool {
-    !matches!(
-        target,
-        EditTarget::Path
-            | EditTarget::Filter
-            | EditTarget::Palette
-            | EditTarget::HelpSearch
-            | EditTarget::KeyboardSearch
-            | EditTarget::OpenWithSearch
-    )
 }
 
 fn draw_mouse_capture(app: &App, p: &mut Pen, action: MouseNav) {
@@ -361,13 +346,12 @@ fn draw_mouse_capture(app: &App, p: &mut Pen, action: MouseNav) {
     );
 }
 
-/// Small modal input used by bookmark labels, preset dimensions and the
-/// terminal override. The text field is keyboard-driven and clicking outside
-/// commits, matching the existing path-edit convention.
+/// Small modal input used by bookmark labels, preset dimensions, workspace
+/// actions, file-operation names and the narrow-window filter. Geometry comes
+/// from `App` so hit-testing uses the exact drawn rectangle. The field is
+/// keyboard-driven; Enter saves and Escape or an outside click cancels.
 fn draw_edit_prompt(app: &App, p: &mut Pen, edit: &Edit) {
-    let w = 560.min(app.x.w as i32 - 48);
-    let h = 168;
-    let r = Rect::new((app.x.w as i32 - w) / 2, (app.x.h as i32 - h) / 2, w, h);
+    let r = app.edit_prompt_rect();
     p.blend(0, 0, app.x.w as i32, app.x.h as i32, 0, 110);
     p.round(r, th::RADIUS, th::ELEVATED);
     p.stroke_round(r, th::RADIUS, th::BORDER_STRONG, 1);
@@ -435,6 +419,10 @@ fn draw_edit_prompt(app: &App, p: &mut Pen, edit: &Edit) {
             "Add network location",
             "Enter an absolute path such as smb://server/share.",
         ),
+        EditTarget::Filter => (
+            "Filter this pane",
+            "Case-insensitive substring over filenames. Leave empty to clear.",
+        ),
         _ => ("Edit", ""),
     };
     p.text(p.m.type_.dialog, true, r.x + 20, r.y + 34, title, th::TEXT);
@@ -447,7 +435,7 @@ fn draw_edit_prompt(app: &App, p: &mut Pen, edit: &Edit) {
         r.w - 40,
         th::TEXT_DIM,
     );
-    let field = Rect::new(r.x + 20, r.y + 78, r.w - 40, 38);
+    let field = app.edit_prompt_field_rect();
     p.round(field, th::RADIUS_SMALL, th::WINDOW);
     p.stroke_round(field, th::RADIUS_SMALL, th::FOCUS, 1);
     let shown = if edit.text.is_empty() {
@@ -477,7 +465,7 @@ fn draw_edit_prompt(app: &App, p: &mut Pen, edit: &Edit) {
         false,
         r.right() - 20,
         r.bottom() - 18,
-        "Enter saves · Esc cancels",
+        "Enter saves · Esc or outside click cancels",
         th::TEXT_FAINT,
     );
 }
@@ -5780,8 +5768,8 @@ fn draw_discovery(app: &App, p: &mut Pen) {
 
 #[cfg(test)]
 mod tests {
-    use super::{Pen, uses_modal_edit_prompt};
-    use crate::app::EditTarget;
+    use super::Pen;
+    use crate::app::{EditTarget, edit_target_is_inline};
     use crate::gfx::{BG, Canvas, Fonts};
     use crate::theme as th;
 
@@ -5871,22 +5859,25 @@ mod tests {
             EditTarget::WorkspaceSave,
         ] {
             assert!(
-                uses_modal_edit_prompt(target),
+                !edit_target_is_inline(target),
                 "{target:?} must render a visible prompt"
             );
         }
         for target in [
             EditTarget::Path,
-            EditTarget::Filter,
             EditTarget::Palette,
             EditTarget::HelpSearch,
             EditTarget::KeyboardSearch,
             EditTarget::OpenWithSearch,
         ] {
             assert!(
-                !uses_modal_edit_prompt(target),
+                edit_target_is_inline(target),
                 "{target:?} is drawn inline by its surface"
             );
         }
+        // Filter is inline while the toolbar has the full box and modal once
+        // it collapses to an icon. `App::uses_modal_edit_prompt` owns that
+        // width-dependent decision and is covered by the app tests.
+        assert!(!edit_target_is_inline(EditTarget::Filter));
     }
 }

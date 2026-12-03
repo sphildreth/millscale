@@ -665,6 +665,21 @@ pub struct Edit {
     pub select_all: bool,
 }
 
+/// Edit targets whose field is drawn inline by their owning surface (path and
+/// filter in the toolbar, searches inside their overlay). Everything else uses
+/// the shared modal prompt. Kept pure so the prompt/inline contract can be
+/// asserted without a display server.
+pub fn edit_target_is_inline(target: EditTarget) -> bool {
+    matches!(
+        target,
+        EditTarget::Path
+            | EditTarget::Palette
+            | EditTarget::HelpSearch
+            | EditTarget::KeyboardSearch
+            | EditTarget::OpenWithSearch
+    )
+}
+
 #[derive(Default)]
 pub struct PaletteState {
     pub sel: usize,
@@ -3052,6 +3067,57 @@ impl App {
         });
         if target == EditTarget::Filter {
             self.overlay = Overlay::None;
+        }
+        self.invalidate_all();
+    }
+
+    /// Geometry of the shared modal input prompt. Drawing and hit-testing use
+    /// one definition so an outside click can always be distinguished from a
+    /// click on the field.
+    pub fn edit_prompt_rect(&self) -> Rect {
+        let w = 560.min((self.x.w as i32 - 48).max(200));
+        let h = 168;
+        Rect::new((self.x.w as i32 - w) / 2, (self.x.h as i32 - h) / 2, w, h)
+    }
+
+    pub fn edit_prompt_field_rect(&self) -> Rect {
+        let r = self.edit_prompt_rect();
+        Rect::new(r.x + 20, r.y + 78, r.w - 40, 38)
+    }
+
+    /// Whether this edit is drawn as an inline control owned by a surface, or
+    /// as the shared modal prompt. The filter is inline while the toolbar has
+    /// room for the full box and becomes modal when the toolbar collapses it
+    /// to an icon (narrow windows and high display scales).
+    pub fn uses_modal_edit_prompt(&self, target: EditTarget) -> bool {
+        if edit_target_is_inline(target) {
+            return false;
+        }
+        if target == EditTarget::Filter {
+            return self
+                .toolbar_rects()
+                .filter
+                .is_none_or(|r| r.w <= crate::theme::CONTROL_H);
+        }
+        true
+    }
+
+    /// Abandon the active edit without running its command. Live-mutated
+    /// search/filter state is restored to the value captured when the edit was
+    /// opened; every other target has no side effects before commit.
+    fn cancel_edit(&mut self) {
+        self.text_paste_pending = false;
+        let Some(edit) = self.edit.take() else { return };
+        match edit.target {
+            EditTarget::Filter => {
+                if let Some(t) = self.active_tab_mut() {
+                    t.filter = edit.saved;
+                    t.rebuild_view();
+                }
+            }
+            EditTarget::HelpSearch => self.help_query = edit.saved,
+            EditTarget::KeyboardSearch => self.settings_ui.kb_search = edit.saved,
+            _ => {}
         }
         self.invalidate_all();
     }
@@ -6283,23 +6349,72 @@ impl App {
     }
 
     fn click(&mut self, x: i32, y: i32, ctrl: bool, shift: bool) {
+        // A. The shared modal prompt owns the pointer while it is open. A
+        // click outside cancels it: committing here would execute the
+        // operation the user just declined (rename, new folder, workspace
+        // delete, …).
+        if let Some(edit) = &self.edit
+            && self.uses_modal_edit_prompt(edit.target)
+        {
+            let mr = self.edit_prompt_rect();
+            if !mr.contains(x, y) {
+                self.cancel_edit();
+                return;
+            }
+            if let Some(e) = &mut self.edit {
+                e.select_all = false;
+            }
+            self.invalidate_all();
+            return;
+        }
+        // B. Overlay routing must happen before any inline-edit commit: the
+        // palette, Open With and help overlays own their own focused fields,
+        // and commit_edit on those targets launches or runs a row.
+        if self.overlay != Overlay::None {
+            self.overlay_click(x, y, ctrl);
+            return;
+        }
+        // C. An inline toolbar edit (path, or a filter box wide enough to be
+        // inline). Clicking its own field keeps editing; clicking elsewhere
+        // commits first so the new control acts on the first click.
         if self.edit.is_some() {
             let toolbar = self.chrome().toolbar;
             if !toolbar.contains(x, y) {
                 self.commit_edit();
                 return;
             }
-        }
-        if self.overlay != Overlay::None {
-            self.overlay_click(x, y, ctrl);
-            return;
+            let target = self.edit.as_ref().map(|e| e.target);
+            let tr = self.toolbar_rects();
+            let inside = match target {
+                Some(EditTarget::Path) => tr.crumb.contains(x, y),
+                Some(EditTarget::Filter) => tr.filter.is_some_and(|r| r.contains(x, y)),
+                _ => false,
+            };
+            if inside {
+                if target == Some(EditTarget::Filter)
+                    && self.active_tab().is_some_and(|t| !t.filter.is_empty())
+                    && let Some(fr) = tr.filter
+                    && Rect::new(fr.right() - 26, fr.y + 8, 18, fr.h - 16).contains(x, y)
+                {
+                    if let Some(t) = self.active_tab_mut() {
+                        t.filter.clear();
+                        t.rebuild_view();
+                    }
+                    self.edit = None;
+                    self.invalidate_all();
+                    return;
+                }
+                if let Some(e) = &mut self.edit {
+                    e.select_all = false;
+                }
+                self.invalidate_all();
+                return;
+            }
+            self.commit_edit();
         }
         let c = self.chrome();
         if c.toolbar.contains(x, y) {
             if let Some(t) = self.toolbar_tool_at(x, y) {
-                if self.edit.is_some() {
-                    self.commit_edit();
-                }
                 self.tool_action(t);
             }
             return;
@@ -7569,24 +7684,21 @@ impl App {
         match sym {
             KEY_ESCAPE => {
                 let target = edit.target;
-                let saved = edit.saved;
-                self.text_paste_pending = false;
-                if target == EditTarget::Filter {
-                    if let Some(t) = self.active_tab_mut() {
-                        t.filter = saved;
-                        t.rebuild_view();
+                // The palette and Open With chooser own their whole overlay:
+                // Escape dismisses the surface. Every other edit cancels just
+                // the field and restores live-mutated search/filter state.
+                if target == EditTarget::Palette || target == EditTarget::OpenWithSearch {
+                    if target == EditTarget::OpenWithSearch {
+                        self.open_with = None;
                     }
-                } else if target == EditTarget::Palette || target == EditTarget::HelpSearch {
                     self.overlay = Overlay::None;
-                    self.help_query.clear();
-                } else if target == EditTarget::OpenWithSearch {
-                    self.overlay = Overlay::None;
-                    self.open_with = None;
-                } else if target == EditTarget::KeyboardSearch {
-                    self.settings_ui.kb_search.clear();
+                    self.edit = None;
+                    self.text_paste_pending = false;
+                    self.invalidate_all();
+                    return;
                 }
-                self.edit = None;
-                self.invalidate_all();
+                self.edit = Some(edit);
+                self.cancel_edit();
                 return;
             }
             KEY_RETURN => {
@@ -8663,33 +8775,73 @@ impl App {
     fn overlay_click(&mut self, x: i32, y: i32, _ctrl: bool) {
         match self.overlay {
             Overlay::Palette => {
-                if self.point_in_close(x, y) {
+                let r = self.palette_rect();
+                if self.point_in_close(x, y) || !r.contains(x, y) {
                     self.overlay = Overlay::None;
                     self.edit = None;
                     self.invalidate_all();
                     return;
                 }
-                let r = self.palette_rect();
                 for (i, rr) in self.palette_row_rects(r).iter().enumerate() {
                     if rr.contains(x, y) {
                         self.palette.sel = self.palette.scroll + i;
+                        self.edit = None;
                         self.run_palette_selection();
                         self.invalidate_all();
                         return;
                     }
+                }
+                // Clicking the query box keeps the palette's own inline editor
+                // focused instead of letting the click fall through.
+                let query = Rect::new(r.x + 16, r.y + 60, r.w - 32, 40);
+                if query.contains(x, y) {
+                    if let Some(e) = &mut self.edit
+                        && e.target == EditTarget::Palette
+                    {
+                        e.select_all = false;
+                    }
+                    self.invalidate_all();
                 }
             }
             Overlay::Settings => self.settings_click(x, y),
             Overlay::Quick => self.quick_click(x, y),
             Overlay::About => self.about_click(x, y),
             Overlay::Help => {
-                if self.point_in_close(x, y) {
+                let r = self.help_rect();
+                if self.point_in_close(x, y) || !r.contains(x, y) {
                     self.overlay = Overlay::None;
                     self.edit = None;
                     self.invalidate_all();
                     return;
                 }
-                let r = self.help_rect();
+                let search = Rect::new(r.x + 20, r.y + 58, r.w - 40, 34);
+                if !self.help_query.is_empty()
+                    && Rect::new(search.right() - 32, search.y, 32, search.h).contains(x, y)
+                {
+                    self.help_query.clear();
+                    self.help_scroll = 0;
+                    if let Some(e) = &mut self.edit
+                        && e.target == EditTarget::HelpSearch
+                    {
+                        e.text.clear();
+                        e.cursor = 0;
+                        e.saved.clear();
+                        e.select_all = false;
+                    }
+                    self.invalidate_all();
+                    return;
+                }
+                if search.contains(x, y) {
+                    self.edit = Some(Edit {
+                        target: EditTarget::HelpSearch,
+                        text: self.help_query.clone(),
+                        cursor: self.help_query.chars().count(),
+                        saved: self.help_query.clone(),
+                        select_all: false,
+                    });
+                    self.invalidate_all();
+                    return;
+                }
                 let customize = Rect::new(r.right() - 224, r.bottom() - 46, 204, 32);
                 if customize.contains(x, y) {
                     self.overlay = Overlay::Settings;
@@ -8700,9 +8852,15 @@ impl App {
                 }
             }
             Overlay::Props | Overlay::Diagnostics => {
-                if self.point_in_close(x, y) {
+                let r = if self.overlay == Overlay::Props {
+                    self.props_rect()
+                } else {
+                    self.diagnostics_rect()
+                };
+                if self.point_in_close(x, y) || !r.contains(x, y) {
                     self.overlay = Overlay::None;
                     self.props = None;
+                    self.show_metrics = false;
                     self.invalidate_all();
                 }
             }
@@ -8748,6 +8906,12 @@ impl App {
                 }
             }
             Overlay::Trash => {
+                if self.point_in_close(x, y) {
+                    self.overlay = Overlay::None;
+                    self.trash = None;
+                    self.invalidate_all();
+                    return;
+                }
                 let r = self.trash_rect();
                 for (i, rr) in self.trash_rows(r).iter().enumerate() {
                     if rr.contains(x, y) {
@@ -8785,6 +8949,15 @@ impl App {
                 }
             }
             Overlay::ArchiveList => {
+                if self.point_in_close(x, y) {
+                    if let Some(h) = self.archive_list_handle.take() {
+                        h.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+                    }
+                    self.archive_list = None;
+                    self.overlay = Overlay::None;
+                    self.invalidate_all();
+                    return;
+                }
                 let r = self.archive_list_rect();
                 for (i, rr) in self.archive_list_rows(r).iter().enumerate() {
                     if rr.contains(x, y) {
@@ -8805,6 +8978,12 @@ impl App {
                 }
             }
             Overlay::ActionPick => {
+                if self.point_in_close(x, y) {
+                    self.action_pick = None;
+                    self.overlay = Overlay::None;
+                    self.invalidate_all();
+                    return;
+                }
                 let r = self.action_pick_rect();
                 for (i, rr) in self.action_pick_rows(r).iter().enumerate() {
                     if rr.contains(x, y) {
@@ -8821,6 +9000,10 @@ impl App {
                 }
             }
             Overlay::Discovery => {
+                if self.point_in_close(x, y) {
+                    self.close_discovery();
+                    return;
+                }
                 let r = self.discovery_rect();
                 for (i, rr) in self.discovery_rows(r).iter().enumerate() {
                     if rr.contains(x, y) {
@@ -8838,21 +9021,23 @@ impl App {
             }
             Overlay::OpenWith => {
                 let r = self.open_with_rect();
+                if self.point_in_close(x, y) || !r.contains(x, y) {
+                    self.open_with = None;
+                    self.edit = None;
+                    self.overlay = Overlay::None;
+                    self.invalidate_all();
+                    return;
+                }
                 for (i, rr) in self.open_with_rows(r).iter().enumerate() {
                     if rr.contains(x, y) {
                         let scroll = self.open_with.as_ref().map(|s| s.scroll).unwrap_or(0);
                         if let Some(st) = &mut self.open_with {
                             st.sel = scroll + i;
                         }
+                        self.edit = None;
                         self.open_with_launch();
                         return;
                     }
-                }
-                if !r.contains(x, y) {
-                    self.open_with = None;
-                    self.edit = None;
-                    self.overlay = Overlay::None;
-                    self.invalidate_all();
                 }
             }
             Overlay::Menu => {
@@ -11374,6 +11559,300 @@ mod tests {
         assert!(d1.contains("1 item(s)"), "{d1}");
         assert!(d7.contains("7 item(s)"), "{d7}");
     }
+
+    /// Minimal App state for headless routing tests: a display-free window,
+    /// real worker channels (idle), and one pane whose tab is not scanned.
+    /// Nothing reads or writes the operator's config, cache or home directory.
+    fn test_app(w: u16, h: u16) -> App {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        static SEQ: AtomicU32 = AtomicU32::new(0);
+        let cfg = Config::default();
+        let metrics = Metrics::new(cfg.density, cfg.text_scale);
+        let keymap = cfg.keymap();
+        let (work, rx) = Work::spawn(1, 1, 1);
+        let watch = crate::watch::Watcher::start(work.msg_tx());
+        let (content, content_rx) = Engine::new(
+            Limits {
+                workers: 1,
+                queue_max: 8,
+                mem_max: 1 << 20,
+                ..Default::default()
+            },
+            None,
+        );
+        let (op_tx, op_rx) = mpsc::channel();
+        let n = SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("ms-app-unit-{}-{n}", std::process::id()));
+        let tab = Tab::new(1, dir, false, cfg.thumb_size);
+        App {
+            x: crate::platform::Window::headless(w, h),
+            fonts: Some(Fonts::load()),
+            canvas: Canvas::new(),
+            brand: None,
+            cfg,
+            metrics,
+            panes: vec![Pane::new(1, tab)],
+            layout: LayoutNode::Leaf(1),
+            preset: LayoutPreset::Single,
+            active: 1,
+            target: 1,
+            next_pane: 2,
+            next_tab: 2,
+            work,
+            rx,
+            watch,
+            watch_sent: None,
+            watch_last_send: None,
+            fs_dirty: HashMap::new(),
+            content,
+            content_rx,
+            cache: None,
+            content_snap: Default::default(),
+            cache_snap: Default::default(),
+            tel: Telemetry::new(),
+            reasons: vec![String::new()],
+            last_failure: None,
+            overlay: Overlay::None,
+            edit: None,
+            palette: PaletteState::default(),
+            settings_ui: SettingsUi::default(),
+            quick: None,
+            props: None,
+            about: None,
+            about_logo: None,
+            about_logo_px: 0,
+            menu: MenuState::default(),
+            confirm: None,
+            conflict: None,
+            progress: None,
+            trash: None,
+            trash_loading: false,
+            archive_list: None,
+            archive_list_handle: None,
+            action_pick: None,
+            open_with: None,
+            discovery: None,
+            foreign_paste_pending: false,
+            text_paste_pending: false,
+            op_tx,
+            op_rx,
+            undo_stack: Vec::new(),
+            hover: Hover::None,
+            clipboard: None,
+            clipboard_files: None,
+            keymap,
+            help_query: String::new(),
+            help_scroll: 0,
+            closed_tabs: Vec::new(),
+            pressed_keys: HashSet::new(),
+            mouse: (0, 0),
+            drag: None,
+            xdnd_out: None,
+            xdnd_in: None,
+            wayland_drag: false,
+            quick_drag: false,
+            msg: None,
+            last_click: None,
+            dirty: Vec::new(),
+            dirty_all: true,
+            running: true,
+            show_metrics: false,
+            devices: Vec::new(),
+            networks: Vec::new(),
+            places: Vec::new(),
+            bookmark_avail: Vec::new(),
+            workspaces: crate::workspaces::WorkspaceStore::default(),
+            bookmark_sel: None,
+            network_sel: None,
+            bookmark_gen: 0,
+            bookmark_import_gen: 0,
+            bookmark_refresh: false,
+            ui_scale: 1.0,
+            window_state: crate::window::WindowState::Normal,
+            window_normal: None,
+            window_dirty: false,
+            window_last_save: Instant::now(),
+            session_warned: false,
+            startup: Instant::now(),
+            startup_painted: false,
+            nav_t0: None,
+            first_thumb_ms: None,
+            viewport_done_ms: None,
+            pending_preview: HashMap::new(),
+            tel_tick: Instant::now(),
+            last_present: Instant::now(),
+            scroll_start: None,
+            scroll_tick: Instant::now(),
+            scroll_dir: true,
+            last_rescan: Instant::now(),
+            endurance_phase: 0,
+            endurance_next: Instant::now(),
+            endurance_scroll_tick: Instant::now(),
+            endurance_scroll_up: false,
+            args: Args::default(),
+            script_index: 0,
+            script_wait_until: Instant::now(),
+            script_start: Instant::now(),
+            script_log_file: None,
+            script_failed: false,
+            script_done: false,
+            pending_overlay: None,
+            copied_once: false,
+            scripted_done: false,
+        }
+    }
+
+    fn open_edit(app: &mut App, target: EditTarget, text: &str) {
+        app.edit = Some(Edit {
+            target,
+            text: text.to_string(),
+            cursor: text.chars().count(),
+            saved: text.to_string(),
+            select_all: false,
+        });
+    }
+
+    #[test]
+    fn palette_row_click_executes_clicked_row_and_backdrop_dismisses() {
+        let mut app = test_app(1400, 900);
+        let idx = |cmd: Cmd| {
+            commands::COMMANDS
+                .iter()
+                .position(|m| m.id == cmd)
+                .expect("command registry entry")
+        };
+        // Row 0 switches to the gallery; row 2 quits, an unmistakable effect.
+        app.palette.matches = vec![idx(Cmd::ViewGrid), idx(Cmd::ViewList), idx(Cmd::Quit)];
+        app.active_tab_mut().unwrap().mode = Mode::Detailed;
+        app.overlay = Overlay::Palette;
+        open_edit(&mut app, EditTarget::Palette, "");
+        let r = app.palette_rect();
+        let rows = app.palette_row_rects(r);
+        let row2 = rows[2];
+        app.click(row2.x + 10, row2.y + 10, false, false);
+        assert_eq!(app.palette.sel, 2, "the clicked row must be selected");
+        assert!(!app.running, "row 2 (Quit) must run, not row 0");
+        assert_eq!(
+            app.active_tab().map(|t| t.mode),
+            Some(Mode::Detailed),
+            "row 0 must not run"
+        );
+        assert_eq!(app.overlay, Overlay::None);
+        assert!(app.edit.is_none());
+
+        // Backdrop dismisses without running anything.
+        app.running = true;
+        app.active_tab_mut().unwrap().mode = Mode::Detailed;
+        app.overlay = Overlay::Palette;
+        open_edit(&mut app, EditTarget::Palette, "");
+        app.click(4, 4, false, false);
+        assert_eq!(app.overlay, Overlay::None);
+        assert!(app.edit.is_none());
+        assert!(app.running, "dismissing the palette must not execute a row");
+        assert_eq!(app.active_tab().map(|t| t.mode), Some(Mode::Detailed));
+
+        // The drawn × button closes it.
+        app.overlay = Overlay::Palette;
+        open_edit(&mut app, EditTarget::Palette, "");
+        let r = app.palette_rect();
+        app.click(r.right() - 26, r.y + 20, false, false);
+        assert_eq!(app.overlay, Overlay::None);
+        assert!(app.edit.is_none());
+        assert!(app.running);
+    }
+
+    #[test]
+    fn open_with_close_and_backdrop_cancel_without_launching() {
+        let mut app = test_app(1400, 900);
+        let open = |app: &mut App| {
+            let (tx, rx) = mpsc::channel();
+            app.open_with = Some(OpenWithState {
+                paths: vec![PathBuf::from("/tmp/example.txt")],
+                mime: "text/plain".into(),
+                apps: Vec::new(),
+                matches: Vec::new(),
+                default_id: None,
+                sel: 0,
+                scroll: 0,
+                loading: false,
+                error: None,
+                tx,
+                rx,
+            });
+            app.overlay = Overlay::OpenWith;
+            open_edit(app, EditTarget::OpenWithSearch, "");
+        };
+        open(&mut app);
+        let r = app.open_with_rect();
+        app.click(r.right() - 26, r.y + 20, false, false);
+        assert!(app.open_with.is_none());
+        assert!(app.edit.is_none());
+        assert_eq!(app.overlay, Overlay::None);
+        assert!(
+            app.msg.as_ref().map(|m| m.0.as_str()) != Some("Launching application…"),
+            "closing the chooser must not launch anything"
+        );
+
+        open(&mut app);
+        app.click(4, 4, false, false);
+        assert!(app.open_with.is_none());
+        assert!(app.edit.is_none());
+        assert_eq!(app.overlay, Overlay::None);
+        assert!(
+            app.msg.as_ref().map(|m| m.0.as_str()) != Some("Launching application…"),
+            "an outside click must cancel, not launch"
+        );
+    }
+
+    #[test]
+    fn help_close_and_customize_act_on_first_click_while_search_focused() {
+        let mut app = test_app(1400, 900);
+        app.overlay = Overlay::Help;
+        open_edit(&mut app, EditTarget::HelpSearch, "zoom");
+        let r = app.help_rect();
+        let customize = Rect::new(r.right() - 224, r.bottom() - 46, 204, 32);
+        app.click(customize.x + 10, customize.y + 10, false, false);
+        assert_eq!(
+            app.overlay,
+            Overlay::Settings,
+            "Customize must switch overlays on the first click"
+        );
+        assert!(app.edit.is_none());
+    }
+
+    #[test]
+    fn modal_prompt_outside_click_cancels_instead_of_committing() {
+        let mut app = test_app(1400, 900);
+        app.cfg.confirm_operations = true;
+        app.overlay = Overlay::None;
+        open_edit(&mut app, EditTarget::NewFolder, "unwanted-dir");
+        let mr = app.edit_prompt_rect();
+        assert!(!mr.contains(8, 8));
+        app.click(8, 8, false, false);
+        assert!(app.edit.is_none(), "outside click must cancel the prompt");
+        assert!(
+            app.confirm.is_none(),
+            "no plan or confirmation may be created by a cancel"
+        );
+        assert_eq!(app.overlay, Overlay::None);
+        assert!(app.progress.is_none(), "no operation may start");
+    }
+
+    #[test]
+    fn narrow_window_filter_uses_modal_prompt() {
+        let mut app = test_app(1400, 900);
+        assert!(
+            !app.uses_modal_edit_prompt(EditTarget::Filter),
+            "the full 220 px filter box is inline at 1400 px"
+        );
+        assert!(!app.uses_modal_edit_prompt(EditTarget::Path));
+        assert!(app.uses_modal_edit_prompt(EditTarget::NewFolder));
+        app.x.w = 800;
+        assert!(
+            app.uses_modal_edit_prompt(EditTarget::Filter),
+            "the collapsed filter icon must open the modal prompt at 800 px"
+        );
+    }
 }
 
 // ---------------------------------------------------------------- helpers
@@ -12421,6 +12900,27 @@ impl App {
     }
 
     pub fn settings_click(&mut self, x: i32, y: i32) {
+        // Keyboard search is drawn inline by Settings itself. A click inside
+        // it keeps editing; any other click commits the query and continues,
+        // so categories, profile buttons, actions and Close act on the very
+        // first click instead of being swallowed to blur the field.
+        let pending_search = self
+            .edit
+            .as_ref()
+            .filter(|e| e.target == EditTarget::KeyboardSearch)
+            .map(|e| e.text.clone());
+        if let Some(text) = pending_search {
+            let r = self.settings_rect();
+            let (_, _, body) = self.settings_geometry(r);
+            if self.keyboard_search_rect(body).contains(x, y) {
+                if let Some(e) = &mut self.edit {
+                    e.select_all = false;
+                }
+                return;
+            }
+            self.settings_ui.kb_search = text;
+            self.edit = None;
+        }
         if self.point_in_close(x, y) {
             self.overlay = Overlay::None;
             self.invalidate_all();
