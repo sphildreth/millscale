@@ -1313,8 +1313,12 @@ impl App {
         let brand = BrandMark::load((28.0 * ui_scale).round() as u32);
         let metrics = Metrics::new(cfg.density, cfg.text_scale);
 
-        let (work, rx) = Work::spawn(2, cfg.meta_workers as usize, 1);
-        let watch = crate::watch::Watcher::start(work.msg_tx());
+        // Every background channel wakes the event loop through one self-pipe,
+        // letting A settled loop sleep with an infinite timeout.
+        let waker = x.waker();
+        let notify: Option<crate::platform::Notify> = Some(Arc::new(move || waker.wake()));
+        let (work, rx) = Work::spawn_with_waker(2, cfg.meta_workers as usize, 1, notify.clone());
+        let watch = crate::watch::Watcher::start_with_waker(work.msg_tx(), work.notify());
         let cache = if args.no_cache {
             None
         } else {
@@ -1335,7 +1339,7 @@ impl App {
                 Some(DiskCache::open_async(dir, budget))
             }
         };
-        let (content, content_rx) = Engine::new(
+        let (content, content_rx) = Engine::new_with_waker(
             Limits {
                 // The persisted setting is the normal source; the CLI exists
                 // for scripted runs and overrides it for this process.
@@ -1346,6 +1350,7 @@ impl App {
                 ..Default::default()
             },
             cache.clone(),
+            notify,
         );
 
         let home = std::env::var_os("HOME")
@@ -4510,7 +4515,9 @@ impl App {
     }
 
     fn start_plan(&mut self, plan: crate::ops::Plan) {
-        let handle = crate::ops::start(plan, self.op_tx.clone());
+        let waker = self.x.waker();
+        let notify: Option<crate::platform::Notify> = Some(Arc::new(move || waker.wake()));
+        let handle = crate::ops::start_with_waker(plan, self.op_tx.clone(), notify);
         self.progress = Some(OpProgress {
             done: 0,
             total: 0,
@@ -4700,11 +4707,13 @@ impl App {
         });
         self.overlay = Overlay::Discovery;
         self.invalidate_all();
+        let waker = self.x.waker();
         let spawned = std::thread::Builder::new()
             .name("ms-discover".into())
             .spawn(move || {
                 let report = crate::discover::discover(&cancel, crate::discover::DEFAULT_BUDGET);
                 let _ = tx.send(report);
+                waker.wake();
             });
         if let Err(e) = spawned {
             self.set_msg(&format!("cannot start network discovery: {e}"), true);
@@ -4854,6 +4863,7 @@ impl App {
         });
         self.invalidate_all();
         let first = paths[0].clone();
+        let waker = self.x.waker();
         let spawned = std::thread::Builder::new()
             .name("ms-openwith-load".into())
             .spawn(move || {
@@ -4868,6 +4878,7 @@ impl App {
                     default_id,
                     error: None,
                 });
+                waker.wake();
             });
         if let Err(e) = spawned {
             self.set_msg(&format!("cannot load applications: {e}"), true);
@@ -4969,12 +4980,14 @@ impl App {
         let mime = st.mime.clone();
         let tx = st.tx.clone();
         let name = app.name.clone();
+        let waker = self.x.waker();
         let _ = std::thread::Builder::new()
             .name("ms-openwith-launch".into())
             .spawn(move || {
                 let result =
                     crate::openwith::launch(&app, &paths, &mime).map_err(|e| e.to_string());
                 let _ = tx.send(OpenWithMsg::Launched { name, result });
+                waker.wake();
             });
         self.set_msg("Launching application…", false);
     }
@@ -4989,6 +5002,7 @@ impl App {
         let app_id = st.apps[i].id.clone();
         let mime = st.mime.clone();
         let tx = st.tx.clone();
+        let waker = self.x.waker();
         let _ = std::thread::Builder::new()
             .name("ms-openwith-default".into())
             .spawn(move || {
@@ -4996,6 +5010,7 @@ impl App {
                 let result =
                     crate::openwith::set_default(&dirs, &mime, &app_id).map_err(|e| e.to_string());
                 let _ = tx.send(OpenWithMsg::DefaultSet { app_id, result });
+                waker.wake();
             });
     }
 
@@ -10072,10 +10087,144 @@ impl App {
 
     // ------------------------------------------------------------ scheduling
 
-    pub fn has_work(&self) -> bool {
-        self.content.queue_len() > 0
-            || self.work.pending() > 0
-            || self.panes.iter().any(|p| p.tabs.iter().any(|t| t.scanning))
+    /// Earliest time at which an armed timer or unsent scheduling tick needs
+    /// the event loop. `None` means nothing is pending and the loop may block
+    /// indefinitely on input or a worker wake.
+    fn has_unsent_schedule_work(&self, now: Instant) -> Option<Instant> {
+        let mut min: Option<Instant> = None;
+        for p in &self.panes {
+            for t in &p.tabs {
+                if matches!(t.sort, SortKey::Size | SortKey::Mtime)
+                    && !t.full_meta
+                    && !t.scanning
+                    && t.len() > 0
+                {
+                    let at = t.last_meta_tick + Duration::from_millis(12);
+                    min = Some(min.map_or(at, |m: Instant| m.min(at)));
+                }
+            }
+        }
+        if self.content.queue_len() >= 160 {
+            let at = now + Duration::from_millis(16);
+            min = Some(min.map_or(at, |m: Instant| m.min(at)));
+        }
+        if let Some(q) = &self.quick
+            && let Some(tab) = self.tab_by_key(q.tab_key)
+        {
+            let pos = tab.view.iter().position(|&e| e == q.entry);
+            let fresh = tab.preview_entry != Some(q.entry as usize) && q.text.is_none();
+            let is_media = pos
+                .map(|p| media_kind(&tab.ext(p).to_ascii_lowercase()).is_some())
+                .unwrap_or(false);
+            if fresh && is_media {
+                let at = tab.last_sel + Duration::from_millis(60);
+                min = Some(min.map_or(at, |m: Instant| m.min(at)));
+            }
+        }
+        min
+    }
+
+    /// Timeout for `poll(2)`/calloop: `-1` when genuinely idle, otherwise the
+    /// nearest deadline in milliseconds (at least 1).
+    pub fn next_wait_ms(&self, now: Instant) -> i32 {
+        let mut min: Option<Instant> = None;
+        let mut consider = |at: Instant| {
+            min = Some(min.map_or(at, |m: Instant| m.min(at)));
+        };
+
+        // Harness modes that drive the application without user input.
+        if self.scroll_start.is_some() {
+            consider(now + Duration::from_millis(10));
+        }
+        if self.args.endurance.is_some() {
+            consider(now + Duration::from_millis(35));
+        }
+        if let Some(ms) = self.args.rescan_every {
+            consider(self.last_rescan + Duration::from_millis(ms.max(1)));
+        }
+        if !self.args.script.is_empty() {
+            consider(self.script_wait_until);
+        }
+        if let Some(secs) = self.args.exit_after {
+            consider(self.script_start + Duration::from_secs_f64(secs.max(0.0)));
+        }
+
+        if let Some(at) = self.has_unsent_schedule_work(now) {
+            consider(at);
+        }
+        if let Some(earliest) = self.fs_dirty.values().copied().min() {
+            // The earliest marked directory drives the debounced rescan.
+            consider(earliest + Duration::from_millis(crate::watch::REFRESH_DEBOUNCE_MS));
+        }
+        if self.window_dirty {
+            consider(self.window_last_save + Duration::from_secs(1));
+        }
+        if let Some(d) = &self.xdnd_out
+            && let Some(at) = d.deadline
+        {
+            consider(at);
+        }
+        if let Some((_, at, _)) = &self.msg {
+            consider(*at + Duration::from_secs(8));
+        }
+        if let Some((_, at)) = self.about.as_ref().and_then(|a| a.flash.as_ref()) {
+            consider(*at + Duration::from_millis(1800));
+        }
+        if self.show_metrics || self.overlay == Overlay::Diagnostics {
+            consider(self.tel_tick + Duration::from_millis(400));
+        }
+        // Explicit retry times for visible gallery thumbnails.
+        for id in self.visible_panes() {
+            let Some(tab) = self.pane(id).map(|p| p.tab()) else {
+                continue;
+            };
+            if tab.mode != Mode::Thumbs {
+                continue;
+            }
+            let mut vis = Vec::new();
+            self.visible_items(id, &mut vis);
+            for item in vis {
+                let e = tab.entry(item) as usize;
+                if tab.thumbs.get(e) == Some(&ThumbState::None)
+                    && let Some(at) = tab.media(e).and_then(|m| m.retry_at)
+                {
+                    consider(at);
+                }
+            }
+        }
+        // In-flight operations and overlays that poll their own channels by
+        // design (file operations, Open With, network discovery) get a short
+        // bounded poll rather than an infinite sleep.
+        if self.progress.is_some()
+            || self.trash_loading
+            || self.open_with.is_some()
+            || self.discovery.is_some()
+        {
+            consider(now + Duration::from_millis(30));
+        }
+        // The scoped watcher set is replaced at most once per second; if the
+        // visible directories changed inside that window, arm the next send.
+        if let Some(sent) = &self.watch_sent {
+            let mut dirs: Vec<PathBuf> = Vec::new();
+            for id in self.visible_panes() {
+                if let Some(t) = self.pane(id).map(|p| p.tab())
+                    && !dirs.contains(&t.cwd)
+                {
+                    dirs.push(t.cwd.clone());
+                }
+            }
+            if sent != &dirs {
+                consider(self.watch_last_send.unwrap_or(now) + Duration::from_secs(1));
+            }
+        }
+
+        match min {
+            Some(at) => at
+                .saturating_duration_since(now)
+                .as_millis()
+                .clamp(1, i32::MAX as u128) as i32,
+            None => -1,
+        }
     }
 
     pub fn schedule_work(&mut self) -> bool {
@@ -11644,19 +11793,10 @@ impl App {
                 break;
             }
             if !busy {
-                // Content results arrive on an mpsc channel that cannot wake the
-                // X11 poll, so poll tightly only while work is pending. Fully idle
-                // browsing sleeps longer; input still wakes the loop immediately.
-                let content_mode = self.panes.iter().any(|p| p.tab().mode == Mode::Thumbs)
-                    || self.overlay == Overlay::Quick
-                    || self.scroll_start.is_some();
-                let timeout = if self.has_work() {
-                    4
-                } else if content_mode {
-                    15
-                } else {
-                    100
-                };
+                // Worker channels wake the poll/calloop through the self-pipe,
+                // so only genuinely armed timers shorten the sleep. A settled
+                // gallery or Quick Look sleeps with timeout -1.
+                let timeout = self.next_wait_ms(Instant::now());
                 self.x.wait(timeout);
             }
         }
@@ -12221,6 +12361,45 @@ mod tests {
             app.active_tab().unwrap().resort_count,
             0,
             "Type sorting depends on filename extension, not statx"
+        );
+    }
+
+    #[test]
+    fn settled_thumbs_and_quick_look_compute_infinite_wait_timeout() {
+        let mut app = test_app(900, 700);
+        install_test_entries(&mut app, &["a.jpg", "b.jpg"]);
+        let key = app.active_tab().unwrap().key;
+        {
+            let id = app.active;
+            let tab = app.pane_mut(id).unwrap().tab_mut();
+            tab.mode = Mode::Thumbs;
+            tab.thumbs.iter_mut().for_each(|s| *s = ThumbState::Ready);
+            tab.preview_entry = Some(0);
+            tab.last_preview = 0;
+        }
+        assert_eq!(
+            app.next_wait_ms(Instant::now()),
+            -1,
+            "settled gallery must sleep until input or a worker wake"
+        );
+
+        app.overlay = Overlay::Quick;
+        app.quick = Some(QuickState {
+            tab_key: key,
+            entry: 0,
+            viewer: false,
+            text: Some(Ok(("plain text".into(), false))),
+            text_nonce: 1,
+            doc: None,
+            scroll: 0,
+            sel: None,
+            raw: false,
+            json_tree: false,
+        });
+        assert_eq!(
+            app.next_wait_ms(Instant::now()),
+            -1,
+            "a ready Quick Look preview must not keep a polling timer"
         );
     }
 

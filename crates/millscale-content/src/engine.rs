@@ -28,6 +28,10 @@ use crate::decode::{DecodePath, Quality};
 use crate::probe::{self, Probe};
 use crate::worker::{Job, WorkerError, WorkerProcess};
 
+/// Optional wake callback invoked right after a result is sent, so the GUI's
+/// event loop can sleep indefinitely when idle.
+pub type Notify = Arc<dyn Fn() + Send + Sync>;
+
 #[derive(Clone)]
 pub struct Limits {
     pub workers: usize,
@@ -300,6 +304,14 @@ pub struct Engine {
 
 impl Engine {
     pub fn new(limits: Limits, cache: Option<Arc<DiskCache>>) -> (Self, Receiver<Msg>) {
+        Self::new_with_waker(limits, cache, None)
+    }
+
+    pub fn new_with_waker(
+        limits: Limits,
+        cache: Option<Arc<DiskCache>>,
+        notify: Option<Notify>,
+    ) -> (Self, Receiver<Msg>) {
         let queue = Arc::new((Mutex::new(PriorityQueue::default()), Condvar::new()));
         let (out_tx, out_rx) = mpsc::channel::<Msg>();
         let generation = Arc::new(AtomicU64::new(1));
@@ -318,11 +330,12 @@ impl Engine {
             let mem = mem.clone();
             let cache = cache.clone();
             let lim = limits.clone();
+            let notify = notify.clone();
             std::thread::Builder::new()
                 .name(format!("ms-content-{i}"))
                 .spawn(move || {
                     worker(
-                        queue, out, generation, wanted, inflight, stats, mem, cache, lim,
+                        queue, out, notify, generation, wanted, inflight, stats, mem, cache, lim,
                     )
                 })
                 .expect("spawn content worker");
@@ -478,6 +491,7 @@ impl Drop for Engine {
 fn worker(
     queue: Arc<(Mutex<PriorityQueue>, Condvar)>,
     out: Sender<Msg>,
+    notify: Option<Notify>,
     generation: Arc<AtomicU64>,
     wanted: Arc<Mutex<HashSet<u64>>>,
     inflight: InFlight,
@@ -486,6 +500,12 @@ fn worker(
     cache: Option<Arc<DiskCache>>,
     lim: Limits,
 ) {
+    let emit = |msg: Msg| {
+        let _ = out.send(msg);
+        if let Some(n) = &notify {
+            n();
+        }
+    };
     let mut worker: Option<WorkerProcess> = None;
     let mut next_spawn = Instant::now();
     let mut spawned_before = false;
@@ -545,7 +565,7 @@ fn worker(
             let t = Instant::now();
             if let Some((px, cw, ch, kk, dd, sw, sh, codec)) = c.get(&key) {
                 stats.cache_hits.fetch_add(1, Ordering::Relaxed);
-                let _ = out.send(Msg {
+                emit(Msg {
                     id: req.id,
                     generation: req.generation,
                     outcome: Outcome::Ready {
@@ -580,7 +600,7 @@ fn worker(
         if worker.is_none() {
             if Instant::now() < next_spawn {
                 stats.failed.fetch_add(1, Ordering::Relaxed);
-                let _ = out.send(Msg {
+                emit(Msg {
                     id: req.id,
                     generation: req.generation,
                     outcome: Outcome::Retry {
@@ -608,7 +628,7 @@ fn worker(
                     stats.worker_spawn_failures.fetch_add(1, Ordering::Relaxed);
                     stats.failed.fetch_add(1, Ordering::Relaxed);
                     next_spawn = Instant::now() + Duration::from_secs(2);
-                    let _ = out.send(Msg {
+                    emit(Msg {
                         id: req.id,
                         generation: req.generation,
                         outcome: Outcome::Retry {
@@ -669,7 +689,7 @@ fn worker(
                         &v.codec,
                     );
                 }
-                let _ = out.send(Msg {
+                emit(Msg {
                     id: req.id,
                     generation: req.generation,
                     outcome: Outcome::Ready {
@@ -704,7 +724,7 @@ fn worker(
                     // failures are terminal: retrying cannot change the file.
                     Outcome::Failed { reason: e }
                 };
-                let _ = out.send(Msg {
+                emit(Msg {
                     id: req.id,
                     generation: req.generation,
                     outcome,
@@ -754,7 +774,7 @@ fn worker(
                 }
                 next_spawn = Instant::now() + Duration::from_millis(250);
                 stats.failed.fetch_add(1, Ordering::Relaxed);
-                let _ = out.send(Msg {
+                emit(Msg {
                     id: req.id,
                     generation: req.generation,
                     outcome: Outcome::Retry {

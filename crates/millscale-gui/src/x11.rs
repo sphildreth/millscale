@@ -1073,28 +1073,25 @@ fn query_monitors(
     }]
 }
 
-/// Block until `fd` is readable or `timeout_ms` elapses. Used to sleep instead of
-/// spinning, so idle CPU is ~0.
-pub fn wait_readable(fd: i32, timeout_ms: i32) {
-    #[repr(C)]
-    struct PollFd {
-        fd: i32,
-        events: i16,
-        revents: i16,
-    }
-    let mut p = PollFd {
-        fd,
-        events: 1, // POLLIN
-        revents: 0,
-    };
-    unsafe {
-        millscale_sys::raw::syscall3(
-            millscale_sys::SYS_poll,
-            &mut p as *mut PollFd as usize,
-            1,
-            timeout_ms as usize,
-        );
-    }
+/// Wait for the X11 socket or the worker wake pipe. Returns true when the wake
+/// pipe itself became readable (the caller drains it).
+pub fn wait_readable_pair(fd: i32, wake_fd: i32, timeout_ms: i32) -> bool {
+    let mut fds = [
+        millscale_sys::inotify::PollFd {
+            fd,
+            events: 1, // POLLIN
+            revents: 0,
+        },
+        millscale_sys::inotify::PollFd {
+            fd: wake_fd,
+            events: 1,
+            revents: 0,
+        },
+    ];
+    // Negative timeouts are passed through unchanged: poll(2) interprets -1 as
+    // "block forever".
+    let _ = millscale_sys::inotify::poll(&mut fds, timeout_ms);
+    fds[1].revents & 1 != 0
 }
 
 /// Serialise an absolute local path as an RFC 3986 `file:` URI. Bytes that are

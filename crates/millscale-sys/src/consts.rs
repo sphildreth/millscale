@@ -87,6 +87,7 @@ pub const O_TRUNC: u32 = 0o1000;
 pub const O_DIRECTORY: u32 = 0o200000;
 pub const O_NOFOLLOW: u32 = 0o400000;
 pub const O_CLOEXEC: u32 = 0o2000000;
+pub const O_NONBLOCK: u32 = 0o4000;
 pub const O_NOATIME: u32 = 0o1000000;
 pub const O_PATH: u32 = 0o10000000;
 

@@ -11,12 +11,93 @@
 //! translation exists, so the X11 input path remains byte-for-byte identical
 //! during the transition.
 
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::sync::Arc;
+
 use x11rb::protocol::xproto::{Atom, SelectionRequestEvent};
 
 use crate::config::WindowPlacement;
 use crate::gfx::Px;
 use crate::window::{Monitor, WindowRecord, WindowState};
 use crate::x11::{ClipboardAtoms, WmAtoms, X11, XdndAtoms};
+
+/// Callback invoked by a background worker immediately after it sends to a
+/// channel, so the event loop can be woken without polling.
+pub type Notify = Arc<dyn Fn() + Send + Sync>;
+
+/// Write end of the non-blocking self-pipe. Cloning is cheap and every clone
+/// keeps the descriptor alive until the last user drops it.
+#[derive(Clone)]
+pub struct Waker {
+    write: Arc<OwnedFd>,
+}
+
+impl Waker {
+    /// Wake the event loop. A full pipe already makes `poll` readable, so
+    /// `EAGAIN` is success and bursts coalesce for free.
+    pub fn wake(&self) {
+        let byte = [1u8];
+        unsafe {
+            let _ = millscale_sys::raw::syscall3(
+                millscale_sys::SYS_write,
+                self.write.as_raw_fd() as usize,
+                byte.as_ptr() as usize,
+                byte.len(),
+            );
+        }
+    }
+}
+
+/// Read end of the self-pipe, registered with `poll`/calloop.
+#[derive(Clone)]
+pub struct WakeFd {
+    read: Arc<OwnedFd>,
+    _write: Arc<OwnedFd>,
+}
+
+impl WakeFd {
+    pub fn new() -> std::io::Result<(Self, Waker)> {
+        let (r, w) = millscale_sys::fs::pipe2(millscale_sys::O_CLOEXEC | millscale_sys::O_NONBLOCK)
+            .map_err(|e| std::io::Error::from_raw_os_error(e.0))?;
+        // OwnedFd closes the descriptors on the final Arc drop; no borrowed
+        // 'static descriptors or manual close paths.
+        let read = Arc::new(unsafe { OwnedFd::from_raw_fd(r) });
+        let write = Arc::new(unsafe { OwnedFd::from_raw_fd(w) });
+        Ok((
+            Self {
+                read: read.clone(),
+                _write: write.clone(),
+            },
+            Waker { write },
+        ))
+    }
+
+    pub fn raw(&self) -> i32 {
+        self.read.as_raw_fd()
+    }
+
+    pub fn owned(&self) -> Arc<OwnedFd> {
+        self.read.clone()
+    }
+
+    /// Drain all pending wake bytes. Stops at `EAGAIN`.
+    pub fn drain(&self) {
+        let mut buf = [0u8; 256];
+        loop {
+            match millscale_sys::inotify::read(self.raw(), &mut buf) {
+                Ok(0) => break,
+                Ok(_) => {}
+                Err(e)
+                    if e.0 == millscale_sys::Errno::EAGAIN
+                        || e.0 == millscale_sys::Errno::EINTR =>
+                {
+                    break;
+                }
+                Err(_) => break,
+            }
+        }
+    }
+}
 
 pub enum Backend {
     X11(Box<X11>),
@@ -50,6 +131,8 @@ pub struct Window {
     pub xdnd: XdndAtoms,
     pub monitors: Vec<Monitor>,
     pub initial_state: WindowState,
+    wake_fd: WakeFd,
+    waker: Waker,
     backend: Backend,
 }
 
@@ -62,6 +145,7 @@ impl Window {
         placement: WindowPlacement,
         record: Option<&WindowRecord>,
     ) -> Result<Self, Box<dyn std::error::Error>> {
+        let (wake_fd, waker) = WakeFd::new()?;
         let use_wayland = match kind {
             BackendKind::X11 => false,
             BackendKind::Wayland => true,
@@ -70,7 +154,7 @@ impl Window {
             BackendKind::Auto => std::env::var_os("WAYLAND_DISPLAY").is_some(),
         };
         if use_wayland {
-            return Self::open_wayland(width, height, title, placement, record);
+            return Self::open_wayland(width, height, title, placement, record, wake_fd, waker);
         }
         let x = X11::open(width, height, title, placement, record)?;
         let w = x.w;
@@ -88,6 +172,8 @@ impl Window {
             xdnd,
             monitors,
             initial_state,
+            wake_fd,
+            waker,
             backend: Backend::X11(Box::new(x)),
         })
     }
@@ -96,6 +182,7 @@ impl Window {
     /// clipboard or input source; only geometry is meaningful.
     #[cfg(test)]
     pub fn headless(width: u16, height: u16) -> Self {
+        let (wake_fd, waker) = WakeFd::new().expect("wake pipe");
         Self {
             w: width,
             h: height,
@@ -104,16 +191,21 @@ impl Window {
             xdnd: zero_xdnd_atoms(),
             monitors: Vec::new(),
             initial_state: WindowState::Normal,
+            wake_fd,
+            waker,
             backend: Backend::Headless,
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn open_wayland(
         width: u16,
         height: u16,
         title: &str,
         placement: WindowPlacement,
         record: Option<&WindowRecord>,
+        wake_fd: WakeFd,
+        waker: Waker,
     ) -> Result<Self, Box<dyn std::error::Error>> {
         let (mut width, mut height) = (width, height);
         if placement == WindowPlacement::Restore
@@ -125,7 +217,13 @@ impl Window {
             width = r.w.clamp(1, u16::MAX as i32) as u16;
             height = r.h.clamp(1, u16::MAX as i32) as u16;
         }
-        let wl = crate::wayland::Wayland::open(width, height, title)?;
+        let wl = crate::wayland::Wayland::open(
+            width,
+            height,
+            title,
+            Some(wake_fd.clone()),
+            Some(waker.clone()),
+        )?;
         if let Some(r) = record {
             match r.state {
                 WindowState::Maximized => wl.set_maximized(),
@@ -147,6 +245,8 @@ impl Window {
             xdnd: zero_xdnd_atoms(),
             monitors,
             initial_state,
+            wake_fd,
+            waker,
             backend: Backend::Wayland(Box::new(wl)),
         })
     }
@@ -160,11 +260,21 @@ impl Window {
         }
     }
 
-    /// Block until input or timeout. The X11 backend polls its socket; a Wayland
-    /// backend will dispatch its event loop here.
+    /// A clone of the self-pipe writer for background workers.
+    pub fn waker(&self) -> Waker {
+        self.waker.clone()
+    }
+
+    /// Block until input, a worker wake or timeout. The X11 backend polls its
+    /// socket and the wake pipe together; Wayland registers the pipe with
+    /// calloop.
     pub fn wait(&mut self, timeout_ms: i32) {
         match &mut self.backend {
-            Backend::X11(x) => crate::x11::wait_readable(x.fd(), timeout_ms),
+            Backend::X11(x) => {
+                if crate::x11::wait_readable_pair(x.fd(), self.wake_fd.raw(), timeout_ms) {
+                    self.wake_fd.drain();
+                }
+            }
             Backend::Wayland(w) => w.wait(timeout_ms),
             #[cfg(test)]
             Backend::Headless => {}
@@ -488,5 +598,29 @@ fn zero_xdnd_atoms() -> XdndAtoms {
         action_copy: 0,
         action_move: 0,
         data_prop: 0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use millscale_sys::inotify::{PollFd, poll};
+
+    #[test]
+    fn wake_pipe_wakes_poll_immediately_and_coalesces_bursts() {
+        let (wake, waker) = WakeFd::new().unwrap();
+        for _ in 0..500 {
+            waker.wake();
+        }
+        let mut fds = [PollFd {
+            fd: wake.raw(),
+            events: 1,
+            revents: 0,
+        }];
+        assert!(poll(&mut fds, 0).unwrap() > 0);
+        assert_ne!(fds[0].revents & 1, 0, "wake pipe must be readable");
+        wake.drain();
+        fds[0].revents = 0;
+        assert_eq!(poll(&mut fds, 0).unwrap(), 0, "drain empties the pipe");
     }
 }

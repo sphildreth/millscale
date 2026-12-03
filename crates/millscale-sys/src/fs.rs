@@ -63,6 +63,14 @@ pub unsafe fn openat2(dirfd: i32, path: *const u8, how: &OpenHow) -> SysResult<i
     check(r).map(|v| v as i32)
 }
 
+/// `pipe2(2)`: create a pipe with `O_CLOEXEC`/`O_NONBLOCK` atomically.
+#[inline(always)]
+pub fn pipe2(flags: u32) -> SysResult<(i32, i32)> {
+    let mut fds = [0i32; 2];
+    let r = unsafe { raw::syscall2(SYS_pipe2, fds.as_mut_ptr() as usize, flags as usize) };
+    check(r).map(|_| (fds[0], fds[1]))
+}
+
 #[inline(always)]
 pub fn close(fd: i32) -> SysResult<()> {
     let r = unsafe { raw::syscall1(SYS_close, fd as usize) };

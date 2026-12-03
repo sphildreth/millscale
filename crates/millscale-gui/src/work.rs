@@ -135,9 +135,29 @@ impl Generations {
     }
 }
 
+/// Sender wrapper that wakes the GUI after a successful message send.
+#[derive(Clone)]
+struct MsgTx {
+    tx: mpsc::Sender<Msg>,
+    notify: Option<crate::platform::Notify>,
+}
+
+impl MsgTx {
+    fn send(&self, msg: Msg) -> Result<(), mpsc::SendError<Msg>> {
+        let r = self.tx.send(msg);
+        if r.is_ok()
+            && let Some(n) = &self.notify
+        {
+            n();
+        }
+        r
+    }
+}
+
 pub struct Work {
     scan_tx: mpsc::Sender<ScanReq>,
     msg_tx: mpsc::Sender<Msg>,
+    notify: Option<crate::platform::Notify>,
     meta_tx: mpsc::Sender<MetaReq>,
     text_tx: mpsc::Sender<TextReq>,
     aux_tx: mpsc::Sender<AuxReq>,
@@ -157,10 +177,24 @@ impl Work {
         self.msg_tx.clone()
     }
 
+    pub fn notify(&self) -> Option<crate::platform::Notify> {
+        self.notify.clone()
+    }
+
+    #[allow(dead_code)] // compatibility wrapper; the GUI uses spawn_with_waker
     pub fn spawn(
         scan_workers: usize,
         meta_workers: usize,
         text_workers: usize,
+    ) -> (Work, mpsc::Receiver<Msg>) {
+        Self::spawn_with_waker(scan_workers, meta_workers, text_workers, None)
+    }
+
+    pub fn spawn_with_waker(
+        scan_workers: usize,
+        meta_workers: usize,
+        text_workers: usize,
+        notify: Option<crate::platform::Notify>,
     ) -> (Work, mpsc::Receiver<Msg>) {
         let (tx, rx) = mpsc::channel::<Msg>();
         let msg_tx = tx.clone();
@@ -175,7 +209,10 @@ impl Work {
         let scan_rx = Arc::new(Mutex::new(scan_rx));
         for i in 0..scan_workers.max(1) {
             let rx = scan_rx.clone();
-            let tx = tx.clone();
+            let tx = MsgTx {
+                tx: tx.clone(),
+                notify: notify.clone(),
+            };
             let gens = gens.clone();
             let pending = pending_scan.clone();
             std::thread::Builder::new()
@@ -224,7 +261,10 @@ impl Work {
         let meta_rx = Arc::new(Mutex::new(meta_rx));
         for i in 0..meta_workers.max(1) {
             let rx = meta_rx.clone();
-            let tx = tx.clone();
+            let tx = MsgTx {
+                tx: tx.clone(),
+                notify: notify.clone(),
+            };
             let gens = gens.clone();
             let pending = pending_meta.clone();
             std::thread::Builder::new()
@@ -262,7 +302,10 @@ impl Work {
         let text_rx = Arc::new(Mutex::new(text_rx));
         for i in 0..text_workers.max(1) {
             let rx = text_rx.clone();
-            let tx = tx.clone();
+            let tx = MsgTx {
+                tx: tx.clone(),
+                notify: notify.clone(),
+            };
             let gens = gens.clone();
             let pending = pending_text.clone();
             std::thread::Builder::new()
@@ -300,7 +343,10 @@ impl Work {
         let aux_rx = Arc::new(Mutex::new(aux_rx));
         for i in 0..2 {
             let rx = aux_rx.clone();
-            let tx = tx.clone();
+            let tx = MsgTx {
+                tx: tx.clone(),
+                notify: notify.clone(),
+            };
             std::thread::Builder::new()
                 .name(format!("ms-aux-{i}"))
                 .spawn(move || {
@@ -349,6 +395,7 @@ impl Work {
             Work {
                 scan_tx,
                 msg_tx,
+                notify,
                 meta_tx,
                 text_tx,
                 aux_tx,
@@ -439,13 +486,6 @@ impl Work {
 
     pub fn open_terminal(&self, dir: PathBuf, program: Option<PathBuf>) -> bool {
         self.aux_tx.send(AuxReq::Terminal { dir, program }).is_ok()
-    }
-
-    pub fn pending(&self) -> usize {
-        self.pending_scan.load(Ordering::Relaxed)
-            + self.pending_meta.load(Ordering::Relaxed)
-            + self.pending_text.load(Ordering::Relaxed)
-            + self.pending_probe.load(Ordering::Relaxed)
     }
 }
 

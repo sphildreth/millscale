@@ -223,28 +223,45 @@ pub struct Handle {
 
 /// Start a plan on a dedicated worker. The caller polls `rx`; a conflict policy
 /// question is answered through the responder carried by `Msg::NeedPolicy`.
+#[allow(dead_code)] // compatibility wrapper; the GUI uses start_with_waker
 pub fn start(plan: Plan, tx: Sender<Msg>) -> Handle {
+    start_with_waker(plan, tx, None)
+}
+
+/// Start an operation and wake the GUI's event loop when the terminal message
+/// is queued. Progress messages are additionally polled while the operation is
+/// visible.
+pub fn start_with_waker(
+    plan: Plan,
+    tx: Sender<Msg>,
+    notify: Option<crate::platform::Notify>,
+) -> Handle {
     let cancel = Arc::new(AtomicBool::new(false));
     let c = cancel.clone();
     std::thread::Builder::new()
         .name("ms-file-op".into())
-        .spawn(move || run(plan, tx, c))
+        .spawn(move || run(plan, tx, c, notify))
         .expect("spawn file-operation worker");
     Handle { cancel }
 }
 
-fn run(plan: Plan, tx: Sender<Msg>, cancel: Arc<AtomicBool>) {
+fn run(
+    plan: Plan,
+    tx: Sender<Msg>,
+    cancel: Arc<AtomicBool>,
+    notify: Option<crate::platform::Notify>,
+) {
     let mut undo = Vec::new();
+    let done = |m: Msg| {
+        let _ = tx.send(m);
+        if let Some(n) = &notify {
+            n();
+        }
+    };
     match execute(&plan, &tx, &cancel, &mut undo) {
-        Ok(summary) => {
-            let _ = tx.send(Msg::Done { summary, undo });
-        }
-        Err(OpError::Cancelled) => {
-            let _ = tx.send(Msg::Cancelled { undo });
-        }
-        Err(OpError::Failed(error)) => {
-            let _ = tx.send(Msg::Failed { error, undo });
-        }
+        Ok(summary) => done(Msg::Done { summary, undo }),
+        Err(OpError::Cancelled) => done(Msg::Cancelled { undo }),
+        Err(OpError::Failed(error)) => done(Msg::Failed { error, undo }),
     }
 }
 

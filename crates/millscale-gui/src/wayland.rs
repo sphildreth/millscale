@@ -16,6 +16,7 @@ use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver};
 use std::time::Duration;
 
+use smithay_client_toolkit::reexports::calloop::{Interest, Mode, PostAction, generic::Generic};
 use smithay_client_toolkit::reexports::protocols::wp::viewporter::client::{
     wp_viewport::WpViewport, wp_viewporter::WpViewporter,
 };
@@ -55,6 +56,7 @@ use wayland_client::{
 };
 
 use crate::gfx::Px;
+use crate::platform::{WakeFd, Waker};
 use crate::window::{Monitor, WindowState};
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -191,10 +193,17 @@ pub struct Wayland {
     state: State,
     pub scale: f32,
     paste_rx: Option<Receiver<(bool, Vec<u8>)>>,
+    waker: Option<Waker>,
 }
 
 impl Wayland {
-    pub fn open(width: u16, height: u16, title: &str) -> Result<Self, Box<dyn std::error::Error>> {
+    pub fn open(
+        width: u16,
+        height: u16,
+        title: &str,
+        wake: Option<WakeFd>,
+        waker: Option<Waker>,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
         let conn = Connection::connect_to_env()?;
         let (globals, event_queue) = registry_queue_init(&conn)?;
         let qh = event_queue.handle();
@@ -205,6 +214,16 @@ impl Wayland {
             event_queue,
         )
         .insert(event_loop.handle())?;
+        if let Some(wf) = &wake {
+            let wf = wf.clone();
+            event_loop.handle().insert_source(
+                Generic::new(wf.owned(), Interest::READ, Mode::Level),
+                move |_, _, _| {
+                    wf.drain();
+                    Ok(PostAction::Continue)
+                },
+            )?;
+        }
         let compositor = CompositorState::bind(&globals, &qh)?;
         let xdg_shell = XdgShell::bind(&globals, &qh)?;
         let shm = Shm::bind(&globals, &qh)?;
@@ -260,6 +279,7 @@ impl Wayland {
             dnd_pos: (0, 0),
             clipboard_text: String::new(),
             clipboard_uris: String::new(),
+            waker: waker.clone(),
             serial: 0,
             seats: Vec::new(),
             drop_rx: None,
@@ -273,6 +293,7 @@ impl Wayland {
             state,
             scale: 1.0,
             paste_rx: None,
+            waker,
         })
     }
 
@@ -452,6 +473,7 @@ impl Wayland {
             return;
         };
         let (tx, rx) = mpsc::channel();
+        let waker = self.waker.clone();
         std::thread::Builder::new()
             .name("ms-wl-paste".into())
             .spawn(move || {
@@ -459,6 +481,9 @@ impl Wayland {
                 let mut data = Vec::new();
                 let _ = (&mut pipe).take(MAX_PIPE_BYTES).read_to_end(&mut data);
                 let _ = tx.send((uris, data));
+                if let Some(w) = &waker {
+                    w.wake();
+                }
             })
             .ok();
         self.paste_rx = Some(rx);
@@ -646,6 +671,7 @@ struct State {
     dnd_pos: (i32, i32),
     clipboard_text: String,
     clipboard_uris: String,
+    waker: Option<Waker>,
     serial: u32,
     seats: Vec<wl_seat::WlSeat>,
     drop_rx: Option<Receiver<(i32, i32, Vec<u8>)>>,
@@ -732,6 +758,7 @@ impl State {
         let (x, y) = (offer.x.round() as i32, offer.y.round() as i32);
         self.drop_offer = Some(offer.clone());
         let (tx, rx) = mpsc::channel();
+        let waker = self.waker.clone();
         std::thread::Builder::new()
             .name("ms-wl-drop".into())
             .spawn(move || {
@@ -739,6 +766,9 @@ impl State {
                 let mut data = Vec::new();
                 let _ = (&mut pipe).take(MAX_PIPE_BYTES).read_to_end(&mut data);
                 let _ = tx.send((x, y, data));
+                if let Some(w) = &waker {
+                    w.wake();
+                }
             })
             .ok();
         self.drop_rx = Some(rx);

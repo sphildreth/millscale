@@ -46,11 +46,19 @@ pub struct Watcher {
 }
 
 impl Watcher {
+    #[allow(dead_code)] // compatibility wrapper; the GUI uses start_with_waker
     pub fn start(out: Sender<crate::work::Msg>) -> Self {
+        Self::start_with_waker(out, None)
+    }
+
+    pub fn start_with_waker(
+        out: Sender<crate::work::Msg>,
+        notify: Option<crate::platform::Notify>,
+    ) -> Self {
         let (tx, rx) = mpsc::channel::<Req>();
         std::thread::Builder::new()
             .name("ms-watcher".into())
-            .spawn(move || run(rx, out))
+            .spawn(move || run(rx, out, notify))
             .expect("spawn fs watcher");
         Watcher { tx: Some(tx) }
     }
@@ -190,14 +198,25 @@ impl WatchState {
     }
 }
 
-fn run(rx: mpsc::Receiver<Req>, out: Sender<crate::work::Msg>) {
+fn run(
+    rx: mpsc::Receiver<Req>,
+    out: Sender<crate::work::Msg>,
+    notify: Option<crate::platform::Notify>,
+) {
+    let send = |msg: crate::work::Msg| -> bool {
+        let ok = out.send(msg).is_ok();
+        if ok && let Some(n) = &notify {
+            n();
+        }
+        ok
+    };
     let mut state = match WatchState::new() {
         Ok(Some(s)) => s,
         Ok(None) => return,
         Err(e) => {
             // inotify unavailable (ancient kernel): report once, keep polling
             // the control channel so the app can rely on manual refresh.
-            let _ = out.send(crate::work::Msg::FsEvents {
+            let _ = send(crate::work::Msg::FsEvents {
                 paths: Vec::new(),
                 error: Some(e),
             });
@@ -224,13 +243,10 @@ fn run(rx: mpsc::Receiver<Req>, out: Sender<crate::work::Msg>) {
         if !changed.is_empty() {
             // The channel is the app's own bounded poll loop; a send failure
             // means the app is gone — exit.
-            if out
-                .send(crate::work::Msg::FsEvents {
-                    paths: changed,
-                    error: None,
-                })
-                .is_err()
-            {
+            if !send(crate::work::Msg::FsEvents {
+                paths: changed,
+                error: None,
+            }) {
                 state.clear();
                 let _ = millscale_sys::inotify::close(state.fd);
                 return;
