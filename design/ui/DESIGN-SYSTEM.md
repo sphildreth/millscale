@@ -227,10 +227,10 @@ scrim, never separate top-level windows.
 1. **Quick Look**: the mockup shows playback controls, a timeline scrubber and audio.
    The current build does not play media, so the implemented overlay shows a large
    still, metadata and Open/Close/Previous/Next only. A scrubber would imply playback.
-2. **Write commands**: the mockups show Copy/Move/Rename/Delete. File operations are
-   unapproved until M3. They are present in the command registry and F-key strip but
-   disabled with an explicit reason ("file operations are disabled until M3"). No
-   dead button pretends to work.
+2. **Write commands**: the mockups show Copy/Move/Rename/Delete. Those operations
+   are implemented through the plan/validate/execute pipeline and the optional
+   confirmation dialog (default off); Trash is recoverable by default. Buttons are
+   enabled only when `command_reason` says the selection supports the command.
 3. **Pane grid**: the mockup's gallery shows the same directory in both panes. The
    implementation keeps independent histories, tabs and modes per pane.
 4. **Fonts**: the mockup's Inter-like face is approximated with the host's DejaVu

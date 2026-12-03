@@ -2,8 +2,8 @@
 
 Millscale opens with two independent panes. The left pane is active (orange border)
 and the right pane is the default transfer target (a small `TARGET →` chip in its
-tab strip; the status bar repeats the destination). The target concept is visible
-now but transfer commands remain disabled until M3.
+tab strip; the status bar repeats the destination). `F5` copies and `F6` moves the
+selection to the `TARGET →` pane.
 
 ## First window
 
@@ -15,7 +15,7 @@ now but transfer commands remain disabled until M3.
 | Pane breadcrumb | Click a segment to navigate; click the current segment or empty tail for path entry |
 | Pane footer | Item count, filter state, selected count/size, current thumbnail size |
 | Status bar | Focused item or message, target pane, diagnostics toggle |
-| F-key strip | Clickable profile slots (eight on narrow windows, ten when width allows); disabled commands report a reason on click |
+| F-key strip | Ten clickable profile slots (`F1`–`F10`), compacting automatically on narrow windows; disabled commands report a reason on click |
 
 ## Navigate
 
@@ -23,7 +23,7 @@ now but transfer commands remain disabled until M3.
 - `Enter` enters a directory. On a file it opens the desktop-associated application by default (`activation = system`); set `activation = preview` to make Enter open the native Quick Look instead. `F3` always opens the native viewer.
   files are never launched implicitly.
 - `Backspace` or `Alt+Up` goes to the parent; `Alt+Left`/`Alt+Right` walk history.
-- X11 side buttons 8/9 navigate back/forward by default. Mouse buttons are
+- Mouse side buttons (8/9 on X11 and `BTN_SIDE`/`BTN_EXTRA` on Wayland) navigate back/forward by default. Mouse buttons are
   configurable in Settings → Desktop: click **Mouse back button** or **Mouse
   forward button**, then press the side button. Left/right clicks stay reserved;
   button 4/5 remain wheel unless deliberately remapped.
@@ -78,7 +78,7 @@ remembered per tab.
 - `Space` opens Quick Look for the selection; `F3` opens the larger viewer. Both render bounded text and support Markdown (including offline Mermaid), JSON tree/pretty/raw, JSONL and highlighted source; use the wheel/PageUp/PageDown to scroll, click-drag or Up/Down (+Shift) to select lines, Ctrl+A to select all and Ctrl+C to copy exact source.
 - Quick Look shows a large still, name, path, size, type, dimensions, modified time,
   and for video the duration and codec when reported.
-- Text files show at most 64 KiB from the head; binary files are refused.
+- Text files show at most 512 KiB from the head; binary files are refused.
 - `Open externally` is an explicit button in Quick Look and an `Open externally`
   command in the command palette. It uses the desktop default application and is
   never used to generate previews.

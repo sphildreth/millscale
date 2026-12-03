@@ -67,9 +67,12 @@ Measured WCAG 2.x relative-luminance ratios are enforced by
   Latin-1 keysyms; IME/compose-based input for non-Latin scripts is not
   implemented. `Ctrl+A/C/X/V` work inside text fields, but there is no candidate
   window, dead-key composition or bidirectional text shaping.
-- **No system high-contrast or reduced-motion preference integration.** The
-  palette is the approved dark theme only. There is no light/high-contrast
-  variant and no reading of desktop accessibility settings.
+- **No system high-contrast or reduced-motion preference integration.** Six
+  semantic palettes are available (Graphite, Light, Midnight Commander Classic,
+  Breeze-inspired Dark, Commander Classic and Nordic) and automated WCAG-AA
+  semantic-pair tests cover all of them. Desktop forced-colours /
+  `prefers-contrast` portal integration is untested; see
+  `design/development/ACCEPTANCE-MATRIX.md` for the current evidence.
 - **Colour is not the only signal** for selection and focus (bar, outline and
   text weight are also used), but file-type icons do rely on colour plus shape.
 - The UI scale is clamped to 100–250%; values outside that range are rejected

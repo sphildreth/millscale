@@ -80,7 +80,13 @@ XWayland:
 Screenshots: `design/ui/implementation/session-09/wayland-app-auto.png`,
 `wayland-app-palette.png`. Log: `design/development/evidence/wayland-app.txt`.
 
-## Remaining phases
+## Historical phase list (superseded)
+
+This list predates the implementation recorded in the verification section at
+the end of this document. Current status is tracked in
+`design/development/ACCEPTANCE-MATRIX.md`; fractional scaling, Wayland pointer
+routing, clipboard, drag-and-drop and session restoration are implemented, while
+compositor-level re-captures remain test-tooling work.
 
 1. Add fractional scaling (`wp_fractional_scale_v1`/`wp_viewporter`); validate
    125/150/250% under Wayland (integer 1x/2x already verified).
@@ -95,3 +101,40 @@ Screenshots: `design/ui/implementation/session-09/wayland-app-auto.png`,
 5. Session restoration and resize verification; Wayland-specific tests.
 6. Packaging: clean-room build with `wayland-devel`/`libxkbcommon-devel` (added
    to BuildRequires) and runtime `Requires` generated from ELF dependencies.
+
+## Verification — RV-03 remediation (2026-12-03)
+
+The following fixes were implemented and unit-verified on the reference host;
+a live compositor re-run of scrolling and fractional scaling was **not**
+possible in this environment (no Wayland compositor was started). Treat the
+unit evidence as code-level verification, not as a compositor capture.
+
+- **In-buffer scrolling and partial damage.** `Wayland::copy_area` shifts the
+  CPU framebuffer (`copy_fb_area`, reverse row order when scrolling up) and
+  accumulates a physical damage rectangle. `present` copies only the damaged
+  rows into a recycled `wl_shm` buffer; a fresh/reallocated buffer is painted
+  in full once. No `SlotPool::new` is created per configure.
+- **Unified physical sizing.** Surface-logical size, compositor output scale and
+  the application UI scale now share `recompute_buffer_dims`:
+  `physical_w = round(round(surface_w * output_scale / ui_scale) * ui_scale)`.
+  `put_image` therefore never crops at fractional `--ui-scale`; configure and
+  scale changes keep the compositor-owned surface size instead of resetting to
+  the startup `--w/--h`.
+- **Input parity.** `AxisAccumulator` coalesces touchpad pixel deltas and
+  high-resolution `value120` wheel units, ignores stop/zero events and emits
+  only non-zero steps. Linux `BTN_SIDE`/`BTN_EXTRA` (0x113/0x114) map to X11
+  buttons 8/9 for Back/Forward and Settings capture. Pointer and DnD
+  coordinates are translated from surface-local into App logical space.
+- **Bounded clipboard/DnD reads.** Both the paste and drop pipe readers stop at
+  1 MiB, matching the X11 property limit.
+- **Event-loop wake pipe.** A `pipe2(O_CLOEXEC|O_NONBLOCK)` `WakeFd` is
+  registered with calloop; paste/drop threads wake the loop after sending. The
+  dispatch timeout maps a negative value to `None`, so a settled window blocks
+  until input or a worker wake.
+
+Unit tests: `wayland::tests::{copy_fb_area_shifts_up_and_down_without_aliasing,
+axis_accumulator_ignores_zero_stop_and_accumulates_touchpad_deltas,
+linux_mouse_buttons_map_side_buttons_to_x11_back_and_forward,
+recompute_buffer_dims_matches_put_image_at_fractional_ui_scale}`. Commands and
+observed output are recorded in `design/development/ACCEPTANCE-MATRIX.md`
+(rows RV-03 and RV-12).

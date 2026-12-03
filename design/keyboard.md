@@ -159,9 +159,10 @@ payload and the cut state. No file content is read for copy/cut.
 file payload so the clipboard is not ambiguously both a file list and a path list.
 
 Paste, copy-to-pane, move-to-pane, rename, new folder, trash and permanent delete
-are implemented as commands with availability reasons but perform no filesystem
-change until M3. Consequently undo/redo has no eligible operation and reports
-that honestly; no fake history is maintained.
+are implemented as commands with availability reasons and execute through the
+operation worker. Undo exists for rename/move/Trash/new-folder/copy/extract where
+recorded; redo is not implemented, so undo availability is reported honestly
+rather than faked.
 
 ## 9. Testing
 

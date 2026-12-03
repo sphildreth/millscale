@@ -15,7 +15,7 @@
   <a href="https://github.com/sphildreth/millscale/actions/workflows/ci.yml"><img src="https://github.com/sphildreth/millscale/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI build status"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT license"></a>
   <a href="Cargo.toml"><img src="https://img.shields.io/badge/rust-2024%20edition-orange.svg" alt="Rust 2024 edition"></a>
-  <a href="docs/installation.md"><img src="https://img.shields.io/badge/platform-Linux%20X11-lightgrey.svg" alt="Platform: Linux X11"></a>
+  <a href="docs/installation.md"><img src="https://img.shields.io/badge/platform-Linux%20X11%20%7C%20Wayland-lightgrey.svg" alt="Platform: Linux X11 and Wayland"></a>
   <a href="design/ROADMAP.md"><img src="https://img.shields.io/badge/status-file--manager%20alpha-orange.svg" alt="Status: file-manager alpha"></a>
 </p>
 
@@ -242,7 +242,7 @@ gate. CI runs the same script on Ubuntu 24.04.
 
 | Crate | Role |
 |---|---|
-| `millscale-gui` | X11 shell, pane model, renderer, command registry and app state |
+| `millscale-gui` | X11 and Wayland shell, pane model, renderer, command registry and app state |
 | `millscale-content` | Thumbnail engine, cache and isolated decoder workers |
 | `millscale-media` | Pure-Rust image and video decoders with synthetic fixtures |
 | `millscale-io` | Allocation-free directory enumeration, `statx` metadata and copy primitives |

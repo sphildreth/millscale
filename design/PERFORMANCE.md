@@ -297,3 +297,100 @@ No concurrent benchmark or build ran.
 
 This meets the <200 MiB aggregate target for the photo/navigation workload. It
 does not overturn the recorded Session 02 4K/HEVC/12 MP miss.
+
+## RV-14 re-measurement (2026-12-03)
+
+Environment and scope: Linux 7.3.6-300.fc45.x86_64, 24 logical CPUs, rustc
+1.100.1, `cargo 1.100.1`. The session had `DISPLAY=:0` but no way to capture a
+physical 4K X11/Wayland window; these are **headless microbenchmarks** in a
+disposable `/tmp` tree, not display frame-time or 4K measurements. No personal
+files, real cache or real Trash directory was used. All timings are **post-
+remediation only**: a clean baseline tree was not built in this environment, so
+no before/after delta is claimed.
+
+Fixture generation (synthetic JPEG masters and a 1,000-entry tree):
+
+```console
+$ rm -rf /tmp/ms-rv14
+$ target/release/fixtures --root /tmp/ms-rv14 --dirs 1000 --photos 120 --skip-1m
+fixtures under /tmp/ms-rv14
+  d1000  1000 entries  (+1000 in 0.0s, 6.7 µs/file)
+  photos/.masters  24 masters encoded in 3.4s
+  photos  120 photos  (+120 in 0.0s, 0.12 ms/file)
+```
+
+Cold thumbnail viewport (empty cache), 120 JPEGs, 36 visible cells, 2 workers:
+
+```console
+$ target/release/thumbbench --dir /tmp/ms-rv14/photos \
+    --cache /tmp/ms-rv14/cache --cache-mb 64 --workers 2 --views 1 --cold
+ time to first thumbnail       1.95 ms
+ viewport complete           167.81 ms   (4.66 ms/image over 36 cells)
+ throughput                   214.5 images/s
+ decode paths              exif 9 · jpeg-scaled 27 · full 0 · cache-hit 0
+ cache                     36 entries, 1.7/64 MiB, 0 hits, 36 misses
+ memory                    peak 5 MiB, sustained 5 MiB
+ abandonment               stale 0 · unwanted 0 · queue-refused 0 · dedup 0 · failures 0
+```
+
+Warm cache (same cache directory):
+
+```console
+$ target/release/thumbbench --dir /tmp/ms-rv14/photos \
+    --cache /tmp/ms-rv14/cache --cache-mb 64 --workers 2 --views 1 --warm
+ time to first thumbnail       0.23 ms
+ viewport complete             2.50 ms   (0.07 ms/image over 36 cells)
+ throughput                 14233.0 images/s
+ decode paths              exif 0 · jpeg-scaled 0 · full 0 · cache-hit 36
+```
+
+The cold viewport numbers demonstrate that the decode ladder is active
+(`jpeg-scaled 27`, `full 0`), not merely that files were served from memory.
+The warm numbers are a persistent-cache result, not a decoder result.
+
+Filesystem microbenchmark on 100,000 empty files (`statx`/`openat2`/walk):
+
+```console
+$ target/release/millscale-bench --dir /tmp/ms-rv14/bench --files 100000 --rounds 2
+  statx, 1 thread (per entry)                 100,000     1.035 µs     1.042 µs
+  statx, N threads (per entry)                100,000     96.21 ns    101.68 ns
+  openat2 + close (per file)                  100,000     2.177 µs     2.441 µs
+  copy_file_range 64 MiB (per file)                 1    37.482 ms    38.499 ms
+  walk_tree (per node)                              1    276.74 ns    281.59 ns
+  find -maxdepth 1 (per entry)                100,000    531.01 ns    531.01 ns
+  ls -l (per entry)                           100,000     4.619 µs     4.619 µs
+```
+
+### X11 launch and thumbnail smoke run
+
+An existing `DISPLAY=:0` allowed a short real-window run against the disposable
+fixtures and a disposable cache (no personal config: `MILLSCALE_NO_CONFIG=1`):
+
+```console
+$ MILLSCALE_NO_CONFIG=1 target/release/millscale \
+    --left /tmp/ms-rv14/photos --right /tmp/ms-rv14/d1000 \
+    --no-session --mode thumbs --cache-dir /tmp/ms-rv14/gui-cache2 \
+    --exit-after 5 --dump /tmp/ms-rv14/gui2.json
+telemetry written to /tmp/ms-rv14/gui2.json
+```
+
+| Metric | Observed |
+|---|---|
+| First paint / listing paint | 13.561 ms / 13.562 ms |
+| Paints in 5.002 s | 9 |
+| First thumbnail | 24.267 ms |
+| Content decoded | 8 (from_exif 2, jpeg_scaled 6, full 0), 0 failed |
+| Thumbnail decode p50 / p95 / max | 12.95 / 22.08 / 22.08 ms |
+| App RSS current/peak | 67,900 KiB / 67,900 KiB |
+| Worker RSS | 89,376 KiB |
+| Cache after run | 8 entries, 687,296 bytes, 0 corrupt |
+
+This verifies startup, first paint, the asynchronous cache open and the decode
+ladder on a real X11 window. It is **not** a 4K measurement and the window was
+not captured for documentation.
+
+Not measured in this session, and therefore not claimed: 4K partial-damage frame
+time, idle wakeups/second, 1M-entry RSS after the sparse-media change, live
+Wayland scrolling/fractional-scale captures, and before/after deltas. Persistent
+cache and cold source cache were separate runs; the OS page cache was not
+dropped (`/proc/sys/vm/drop_caches` was not written).

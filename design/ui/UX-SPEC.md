@@ -1,5 +1,10 @@
 # Millscale UX specification — multi-pane shell
 
+> **Status note (2026-12-03).** This specification records the intended UX;
+> `design/development/ACCEPTANCE-MATRIX.md` is the single source of truth for
+> what is verified today. Historical §14/§15 status notes below are dated
+> records, not current state.
+
 Status: implementation contract. The current development build is a file-manager
 alpha: M3 write operations, Trash, archives and mounted-network browsing are
 implemented on X11. Wayland and the remaining M4 work are listed in the final
@@ -169,7 +174,7 @@ larger (90% window) native viewer. The overlay shows:
 Left/Right moves through the pane selection; Escape or Space closes. "Open Externally"
 is an explicit, user-initiated `xdg-open`; it is never used to generate previews. There
 is no playback, audio decode, timeline scrubber or transcoding. Text previews read at
-most 64 KiB from the head of the file, off the UI thread, and only when the overlay is
+most 512 KiB from the head of the file, off the UI thread, and only when the overlay is
 open.
 
 ## 8. Properties

@@ -15,6 +15,8 @@ decoder path and tests exist.
 | BMP | `.bmp` | Bounded |
 | TIFF | `.tif`, `.tiff` | Bounded |
 
+PNG, WebP, GIF and TIFF keep straight alpha (`0xAARRGGBB`, cache version 9) and
+composite live over the active theme surface instead of a baked background.
 No native image library, codec helper or thumbnailer executable is used. Images
 larger than 64 megapixels or allocations above the decoder budget are rejected with
 a visible reason. EXIF orientation is applied before display.
@@ -29,7 +31,7 @@ a visible reason. EXIF orientation is applied before display.
 | Matroska/MKV + HEVC | Supported: 8-bit 4:2:0 |
 | AVI + H.264 | Supported: Annex-B packets through the generic path |
 | AVI + MPEG-4 Part 2 | Supported: decoder is 8-bit 4:2:0 |
-| AVI + MJPEG | Supported: each packet is a complete JPEG, decoded directly and resized |
+| AVI + MJPEG | Supported: each packet is a complete JPEG; a reduced-resolution JPEG IDCT is used before the final bilinear resize |
 | ASF/WMV2 | Supported: Simple Index random access; bounded unindexed fallback; keyframe only |
 | ASF/WMV1 | Supported for keyframe thumbnails through a dedicated WMV1 picture-header path plus the MS-MPEG4 v3 macroblock layer. P pictures are not decoded (the thumbnail path only decodes keyframes); multi-slice and Advanced Intra Coding streams report an explicit error instead of a corrupt picture |
 | ASF/WMV3, VC-1 | Keyframe extraction verified against FFmpeg on public test samples at 50.9/50.1 dB PSNR (real samples are not redistributed); B-frames, interlaced and additional profiles remain outside the tested matrix |
@@ -79,7 +81,7 @@ ASF random access:
 
 ## Text previews
 
-Regular text files get a bounded 64 KiB head preview in Quick Look. Binary files
+Regular text files get a bounded 512 KiB head preview in Quick Look. Binary files
 (NUL bytes), directories and special files are refused with a reason. No hash,
 directory size or full-file scan is performed automatically.
 
@@ -109,6 +111,9 @@ Quick Look and F3 render these natively without external tools:
 - Source files (`.rs`, `.py`, `.js`, `.ts`, `.sh`, `.c`, `.h`, `.toml`, `.yaml`, `.css`, `.html`, `.go`, `.java`, `.rb`) with keyword/string/comment/number highlighting
 - Plain UTF-8 text
 
-Text previews are bounded to 512 KiB; larger files show the first bounded
-portion and never block the UI thread. The raw document is retained for exact
-clipboard copies.
+Mermaid diagrams, JSON views and highlighted source render in the system
+monospace face when one is available (DejaVu Sans Mono, Liberation Mono, Noto
+Sans Mono or FreeMono), falling back to the proportional face. Text previews are
+bounded to 512 KiB; larger files show the first bounded portion, mark it
+`truncated at 512 KiB`, and never block the UI thread. The raw document is
+retained for exact clipboard copies.
