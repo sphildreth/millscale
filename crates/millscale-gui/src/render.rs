@@ -220,6 +220,19 @@ impl<'a> Pen<'a> {
     fn to_logical(&self, physical: f32) -> i32 {
         (physical / self.scale).round() as i32
     }
+    /// True when a logical rectangle overlaps the current physical clip. Used
+    /// to skip whole chrome regions during partial-damage repaints.
+    #[inline]
+    pub fn intersects(&self, r: Rect) -> bool {
+        if r.w <= 0 || r.h <= 0 {
+            return false;
+        }
+        let x0 = self.px(r.x) - self.ox;
+        let y0 = self.px(r.y) - self.oy;
+        let x1 = x0 + self.px(r.w);
+        let y1 = y0 + self.px(r.h);
+        x1 > self.cv.clip.0 && y1 > self.cv.clip.1 && x0 < self.cv.clip.2 && y0 < self.cv.clip.3
+    }
     #[inline]
     pub fn text_right(&mut self, size: f32, bold: bool, right: i32, base: i32, s: &str, c: Px) {
         let w = self.width(size, bold, s);
@@ -297,16 +310,32 @@ pub fn scene(app: &App, p: &mut Pen) {
     let w = app.x.w as i32;
     let h = app.x.h as i32;
     p.fill(0, 0, w, h, th::WINDOW);
-    draw_toolbar(app, p);
+    // During a partial repaint, skip chrome regions that cannot intersect the
+    // damage rectangle. A modal prompt or mouse-capture overlay disables this
+    // shortcut because those surfaces deliberately dim/blur what is beneath.
+    let cull = app.overlay == Overlay::None
+        && app
+            .edit
+            .as_ref()
+            .is_none_or(|e| !app.uses_modal_edit_prompt(e.target))
+        && app.settings_ui.mouse_capture.is_none();
     let chrome = app.chrome();
-    if chrome.sidebar.w > 0 {
+    if !cull || p.intersects(chrome.toolbar) {
+        draw_toolbar(app, p);
+    }
+    if chrome.sidebar.w > 0 && (!cull || p.intersects(chrome.sidebar)) {
         draw_sidebar(app, p);
     }
     let (rects, divs) = app.pane_rects();
     for (id, r) in &rects {
-        draw_pane(app, p, *id, *r);
+        if !cull || p.intersects(*r) {
+            draw_pane(app, p, *id, *r);
+        }
     }
     for (i, (r, _)) in divs.iter().enumerate() {
+        if cull && !p.intersects(*r) {
+            continue;
+        }
         let hot = app.drag.is_some() || app.hover == Hover::Divider(i);
         p.fill(r.x, r.y, r.w, r.h, th::WINDOW);
         p.fill(
@@ -323,10 +352,12 @@ pub fn scene(app: &App, p: &mut Pen) {
             );
         }
     }
-    if app.cfg.fkey_strip {
+    if app.cfg.fkey_strip && (!cull || p.intersects(chrome.fkeys)) {
         draw_fkeys(app, p);
     }
-    draw_status(app, p);
+    if !cull || p.intersects(chrome.status) {
+        draw_status(app, p);
+    }
     if app.overlay == Overlay::None && app.edit.is_none() {
         draw_tooltip(app, p);
     }
@@ -1330,162 +1361,174 @@ fn draw_pane(app: &App, p: &mut Pen, id: PaneId, pr: Rect) {
 
     // Tab strip.
     let strip = app.tab_strip_rect(pr);
-    p.rect(strip, th::WINDOW);
-    let (tabs, plus) = app.tab_layout_with(id, p.f);
-    for (i, (r, close)) in tabs.iter().enumerate() {
-        let is_active = i == pane.active;
-        let hot = app.hover == Hover::Tab(id, i);
-        if is_active {
-            p.rect(*r, th::PANE);
-            p.fill(r.x, r.y, r.w, 2, th::ORANGE);
-            p.vline(r.x, r.y, r.h, th::BORDER);
-            p.vline(r.right() - 1, r.y, r.h, th::BORDER);
-        } else if hot {
-            p.round(*r, th::RADIUS_SMALL, th::HOVER);
-        }
-        let col = if is_active { th::TEXT } else { th::TEXT_DIM };
-        p.icon(
-            Icon::Folder,
-            r.x + 10,
-            r.y + (r.h - 17) / 2,
-            17,
-            if is_active { th::C_DIR } else { th::TEXT_FAINT },
-        );
-        let close_w = 24;
-        p.text_fit(
-            p.m.type_.body,
-            is_active,
-            r.x + 34,
-            p.base(*r, p.m.type_.body),
-            &tab_title(&pane.tabs[i]),
-            r.w - 40 - close_w,
-            col,
-        );
-        let show_close = is_active || app.hover == Hover::Tab(id, i);
-        if show_close {
-            let chot = app.hover == Hover::TabClose(id, i);
-            if chot {
-                p.round(
-                    Rect::new(close.x, close.y, close.w, close.h),
-                    th::RADIUS_SMALL,
-                    th::HOVER,
+    let strip_visible = p.intersects(strip);
+    if strip_visible {
+        p.rect(strip, th::WINDOW);
+        let (tabs, plus) = app.tab_layout_with(id, p.f);
+        for (i, (r, close)) in tabs.iter().enumerate() {
+            let is_active = i == pane.active;
+            let hot = app.hover == Hover::Tab(id, i);
+            if is_active {
+                p.rect(*r, th::PANE);
+                p.fill(r.x, r.y, r.w, 2, th::ORANGE);
+                p.vline(r.x, r.y, r.h, th::BORDER);
+                p.vline(r.right() - 1, r.y, r.h, th::BORDER);
+            } else if hot {
+                p.round(*r, th::RADIUS_SMALL, th::HOVER);
+            }
+            let col = if is_active { th::TEXT } else { th::TEXT_DIM };
+            p.icon(
+                Icon::Folder,
+                r.x + 10,
+                r.y + (r.h - 17) / 2,
+                17,
+                if is_active { th::C_DIR } else { th::TEXT_FAINT },
+            );
+            let close_w = 24;
+            p.text_fit(
+                p.m.type_.body,
+                is_active,
+                r.x + 34,
+                p.base(*r, p.m.type_.body),
+                &tab_title(&pane.tabs[i]),
+                r.w - 40 - close_w,
+                col,
+            );
+            let show_close = is_active || app.hover == Hover::Tab(id, i);
+            if show_close {
+                let chot = app.hover == Hover::TabClose(id, i);
+                if chot {
+                    p.round(
+                        Rect::new(close.x, close.y, close.w, close.h),
+                        th::RADIUS_SMALL,
+                        th::HOVER,
+                    );
+                }
+                p.icon(
+                    Icon::Close,
+                    close.x + 2,
+                    close.y + 2,
+                    12,
+                    if chot { th::TEXT } else { th::TEXT_DIM },
                 );
             }
-            p.icon(
-                Icon::Close,
-                close.x + 2,
-                close.y + 2,
-                12,
-                if chot { th::TEXT } else { th::TEXT_DIM },
+        }
+        let hot_plus = app.hover == Hover::NewTab(id);
+        p.round(
+            plus,
+            th::RADIUS_SMALL,
+            if hot_plus { th::HOVER } else { th::WINDOW },
+        );
+        p.icon(
+            Icon::Plus,
+            plus.x + (plus.w - 14) / 2,
+            plus.y + (plus.h - 14) / 2,
+            14,
+            if hot_plus { th::TEXT } else { th::TEXT_DIM },
+        );
+        // Explicit textual pane role in addition to the border colour. Active and
+        // destination are never communicated by colour alone.
+        if let Some((role, chip)) = app.pane_role(id, pr) {
+            let (fill, stroke, fg) = if active {
+                (th::ORANGE, th::ORANGE, th::SEL_TEXT)
+            } else if role == "TARGET →" {
+                (th::ORANGE_SOFT, th::ORANGE, th::ORANGE_TEXT)
+            } else {
+                (th::PANE, th::BORDER, th::TEXT_DIM)
+            };
+            p.round(chip, th::RADIUS, fill);
+            p.stroke_round(chip, th::RADIUS, stroke, 1);
+            p.text_center(
+                p.m.type_.tiny,
+                true,
+                chip.x + chip.w / 2,
+                p.base(chip, p.m.type_.tiny),
+                role,
+                fg,
             );
         }
     }
-    let hot_plus = app.hover == Hover::NewTab(id);
-    p.round(
-        plus,
-        th::RADIUS_SMALL,
-        if hot_plus { th::HOVER } else { th::WINDOW },
-    );
-    p.icon(
-        Icon::Plus,
-        plus.x + (plus.w - 14) / 2,
-        plus.y + (plus.h - 14) / 2,
-        14,
-        if hot_plus { th::TEXT } else { th::TEXT_DIM },
-    );
-    // Explicit textual pane role in addition to the border colour. Active and
-    // destination are never communicated by colour alone.
-    if let Some((role, chip)) = app.pane_role(id, pr) {
-        let (fill, stroke, fg) = if active {
-            (th::ORANGE, th::ORANGE, th::SEL_TEXT)
-        } else if role == "TARGET →" {
-            (th::ORANGE_SOFT, th::ORANGE, th::ORANGE_TEXT)
-        } else {
-            (th::PANE, th::BORDER, th::TEXT_DIM)
-        };
-        p.round(chip, th::RADIUS, fill);
-        p.stroke_round(chip, th::RADIUS, stroke, 1);
-        p.text_center(
-            p.m.type_.tiny,
-            true,
-            chip.x + chip.w / 2,
-            p.base(chip, p.m.type_.tiny),
-            role,
-            fg,
-        );
-    }
-
     // Breadcrumb bar.
     let crumb = app.crumb_rect(pr);
-    p.rect(crumb, th::PANE);
-    draw_crumbs(app, p, crumb, id);
-    p.hline(crumb.x, crumb.bottom() - 1, crumb.w, th::BORDER);
+    if p.intersects(crumb) {
+        p.rect(crumb, th::PANE);
+        draw_crumbs(app, p, crumb, id);
+        p.hline(crumb.x, crumb.bottom() - 1, crumb.w, th::BORDER);
+    }
 
     let lr = app.list_rect(id);
-    p.rect(lr, th::PANE);
-    p.unclip();
-    p.clip(pr.intersect(lr));
-    if let Some(err) = &tab.err {
-        draw_state_message(p, lr, Icon::Info, "Cannot open this location", err, th::ERR);
-    } else if tab.scanning && tab.len() == 0 {
-        p.text_center(
-            p.m.type_.body,
-            false,
-            lr.x + lr.w / 2,
-            lr.y + lr.h / 2,
-            "Loading…",
-            th::TEXT_DIM,
-        );
-    } else if tab.sort_pending {
-        let label = match tab.sort {
-            crate::model::SortKey::Mtime => "Sorting by modified time…",
-            _ => "Sorting by size…",
-        };
-        p.text_center(
-            p.m.type_.body,
-            false,
-            lr.x + lr.w / 2,
-            lr.y + lr.h / 2,
-            label,
-            th::TEXT_DIM,
-        );
-    } else if tab.len() == 0 {
-        let (icon, title, sub) = if !tab.filter.is_empty() {
-            (
-                Icon::Filter,
-                "No items match the filter",
-                "Clear the filter with Escape".to_string(),
-            )
-        } else if !tab.show_hidden {
-            let sc = app.shortcut_text(commands::Cmd::ToggleHidden);
-            (
-                Icon::FolderOpen,
-                "This folder is empty",
-                if sc.is_empty() {
-                    "Hidden files may be filtered; assign a shortcut or use the menu".to_string()
-                } else {
-                    format!("Hidden files may be filtered — press {sc}")
-                },
-            )
+    let lr_visible = p.intersects(lr);
+    if lr_visible {
+        p.rect(lr, th::PANE);
+        p.unclip();
+        p.clip(pr.intersect(lr));
+        if let Some(err) = &tab.err {
+            draw_state_message(p, lr, Icon::Info, "Cannot open this location", err, th::ERR);
+        } else if tab.scanning && tab.len() == 0 {
+            p.text_center(
+                p.m.type_.body,
+                false,
+                lr.x + lr.w / 2,
+                lr.y + lr.h / 2,
+                "Loading…",
+                th::TEXT_DIM,
+            );
+        } else if tab.sort_pending {
+            let label = match tab.sort {
+                crate::model::SortKey::Mtime => "Sorting by modified time…",
+                _ => "Sorting by size…",
+            };
+            p.text_center(
+                p.m.type_.body,
+                false,
+                lr.x + lr.w / 2,
+                lr.y + lr.h / 2,
+                label,
+                th::TEXT_DIM,
+            );
+        } else if tab.len() == 0 {
+            let (icon, title, sub) = if !tab.filter.is_empty() {
+                (
+                    Icon::Filter,
+                    "No items match the filter",
+                    "Clear the filter with Escape".to_string(),
+                )
+            } else if !tab.show_hidden {
+                let sc = app.shortcut_text(commands::Cmd::ToggleHidden);
+                (
+                    Icon::FolderOpen,
+                    "This folder is empty",
+                    if sc.is_empty() {
+                        "Hidden files may be filtered; assign a shortcut or use the menu"
+                            .to_string()
+                    } else {
+                        format!("Hidden files may be filtered — press {sc}")
+                    },
+                )
+            } else {
+                (
+                    Icon::FolderOpen,
+                    "This folder is empty",
+                    "There is nothing here".to_string(),
+                )
+            };
+            draw_state_message(p, lr, icon, title, &sub, th::TEXT_DIM);
         } else {
-            (
-                Icon::FolderOpen,
-                "This folder is empty",
-                "There is nothing here".to_string(),
-            )
-        };
-        draw_state_message(p, lr, icon, title, &sub, th::TEXT_DIM);
-    } else {
-        match tab.mode {
-            Mode::Detailed => draw_detailed(app, p, id, lr),
-            Mode::Thumbs => draw_grid(app, p, id, lr),
+            match tab.mode {
+                Mode::Detailed => draw_detailed(app, p, id, lr),
+                Mode::Thumbs => draw_grid(app, p, id, lr),
+            }
         }
+        p.unclip();
+        p.clip(pr);
     }
-    p.unclip();
-    p.clip(pr);
 
-    draw_scrollbar(app, p, id, lr);
-    draw_pane_footer(app, p, id, pr);
+    if lr_visible {
+        draw_scrollbar(app, p, id, lr);
+    }
+    if p.intersects(app.pane_footer_rect(id)) {
+        draw_pane_footer(app, p, id, pr);
+    }
     p.unclip();
 }
 

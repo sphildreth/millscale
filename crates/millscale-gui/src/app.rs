@@ -2317,6 +2317,7 @@ impl App {
         } else {
             t.selected.insert(e);
         }
+        t.invalidate_selected_bytes();
         let n = t.selected.len();
         self.set_msg(&format!("{n} items selected"), false);
         self.invalidate_all();
@@ -2333,6 +2334,7 @@ impl App {
             let e = t.entry(t.sel.min(t.len().saturating_sub(1)));
             t.selected.insert(e);
         }
+        t.invalidate_selected_bytes();
         let n = t.selected.len();
         self.set_msg(&format!("{n} items selected"), false);
         self.invalidate_all();
@@ -3536,6 +3538,7 @@ impl App {
         tab.scroll = 0;
         tab.sel = 0;
         tab.selected.clear();
+        tab.invalidate_selected_bytes();
         tab.anchor = None;
         tab.err = None;
         tab.table = Default::default();
@@ -3836,6 +3839,7 @@ impl App {
             };
             tab.selected = tab.view.iter().copied().collect();
             tab.anchor = tab.view.first().copied();
+            tab.invalidate_selected_bytes();
             tab.selected.len()
         };
         self.set_msg(&format!("{n} items selected"), false);
@@ -5211,6 +5215,7 @@ impl App {
             tab.selected.insert(e);
             tab.anchor = Some(e);
         }
+        tab.invalidate_selected_bytes();
         self.ensure_visible(id);
         self.dirty_rows(id, old);
         self.dirty_rows(id, item);
@@ -5911,8 +5916,51 @@ impl App {
         }
     }
 
+    fn hover_uses_tooltip(h: Hover) -> bool {
+        matches!(
+            h,
+            Hover::Tool(_)
+                | Hover::Fkey(_)
+                | Hover::PaneView(_, _)
+                | Hover::ThumbSlider(_)
+                | Hover::Refresh(_)
+                | Hover::SortLabel(_)
+                | Hover::SortDir(_)
+                | Hover::Diagnostics
+                | Hover::Sidebar(_)
+                | Hover::Scrollbar(_)
+                | Hover::TabClose(_, _)
+                | Hover::NewTab(_)
+        )
+    }
+
+    fn dirty_hover_item(&mut self, h: Hover) {
+        let (key, item) = match h {
+            Hover::Row(key, item) | Hover::Cell(key, item) => (key, item),
+            _ => return,
+        };
+        if let Some(pane) = self.pane_of_tab(key) {
+            self.dirty_rows(pane, item);
+        }
+    }
+
     fn hover_change(&mut self, h: Hover) {
-        if self.hover != h {
+        if self.hover == h {
+            return;
+        }
+        let row_only = |v: Hover| matches!(v, Hover::None | Hover::Row(_, _) | Hover::Cell(_, _));
+        if self.overlay == Overlay::None
+            && self.edit.is_none()
+            && !Self::hover_uses_tooltip(self.hover)
+            && !Self::hover_uses_tooltip(h)
+            && row_only(self.hover)
+            && row_only(h)
+        {
+            let old = self.hover;
+            self.hover = h;
+            self.dirty_hover_item(old);
+            self.dirty_hover_item(h);
+        } else {
             self.hover = h;
             self.invalidate_all();
         }
@@ -6680,6 +6728,7 @@ impl App {
                 if !tab.selected.remove(&e) {
                     tab.selected.insert(e);
                 }
+                tab.invalidate_selected_bytes();
                 tab.sel = item;
                 tab.anchor = Some(e);
                 tab.last_sel = Instant::now();
@@ -10459,6 +10508,7 @@ impl App {
                         m.err = !ok;
                     }
                 }
+                tab.invalidate_selected_bytes();
                 if tab.sort_pending && tab.meta.iter().all(|m| m.loaded) {
                     tab.sort_pending = false;
                 }
@@ -10680,8 +10730,22 @@ impl App {
                 if is_preview {
                     self.pending_preview.remove(&key);
                 }
-                self.dirty_tab_entry(key, entry);
-                self.invalidate_all();
+                // A completed thumbnail dirties one visible cell (and the
+                // caption/footer that may mention it), not the whole window.
+                if is_preview
+                    || matches!(
+                        self.overlay,
+                        Overlay::Quick | Overlay::Props | Overlay::Diagnostics | Overlay::Settings
+                    )
+                {
+                    self.invalidate_all();
+                } else {
+                    self.dirty_tab_entry(key, entry);
+                    if let Some(p) = self.pane_of_tab(key) {
+                        self.dirty.push(self.pane_footer_rect(p));
+                    }
+                    self.dirty.push(self.chrome().status);
+                }
             }
             Outcome::Retry {
                 reason,
@@ -10710,20 +10774,41 @@ impl App {
                 }
                 self.pending_preview.remove(&key);
                 self.last_failure = Some((reason, Instant::now() + delay));
-                self.dirty_tab_entry(key, entry);
-                self.invalidate_all();
+                if is_preview
+                    || matches!(
+                        self.overlay,
+                        Overlay::Quick | Overlay::Props | Overlay::Diagnostics | Overlay::Settings
+                    )
+                {
+                    self.invalidate_all();
+                } else {
+                    self.dirty_tab_entry(key, entry);
+                    if let Some(p) = self.pane_of_tab(key) {
+                        self.dirty.push(self.pane_footer_rect(p));
+                    }
+                    self.dirty.push(self.chrome().status);
+                }
             }
         }
     }
 
+    /// Dirty the visible cell for one entry. Inspects only the viewport, so a
+    /// completed thumbnail in a million-entry listing stays O(visible).
     fn dirty_tab_entry(&mut self, key: TabId, entry: usize) {
-        let Some(tab) = self.tab_by_key(key) else {
+        let Some(pane_id) = self.pane_of_tab(key) else {
             return;
         };
-        if let Some(item) = tab.view.iter().position(|&e| e as usize == entry)
-            && let Some(p) = self.pane_of_tab(key)
-        {
-            self.dirty_rows(p, item);
+        if self.pane(pane_id).map(|p| p.tab().key) != Some(key) {
+            return;
+        }
+        let mut vis = Vec::new();
+        self.visible_items(pane_id, &mut vis);
+        let found = self.pane(pane_id).map(|p| p.tab()).and_then(|tab| {
+            vis.into_iter()
+                .find(|&item| tab.entry(item) as usize == entry)
+        });
+        if let Some(item) = found {
+            self.dirty_rows(pane_id, item);
         }
     }
 
@@ -10765,7 +10850,28 @@ impl App {
         if rects.is_empty() {
             return;
         }
-        for r in rects {
+        // Coalesce overlapping damage before painting. Partial repaints often
+        // accumulate the same row or footer more than once per frame.
+        let mut merged: Vec<Rect> = Vec::with_capacity(rects.len());
+        for mut r in rects {
+            let mut i = 0;
+            while i < merged.len() {
+                let m = merged[i];
+                if !r.intersect(m).is_empty() {
+                    let x0 = r.x.min(m.x);
+                    let y0 = r.y.min(m.y);
+                    let x1 = r.right().max(m.right());
+                    let y1 = r.bottom().max(m.bottom());
+                    r = Rect::new(x0, y0, x1 - x0, y1 - y0);
+                    merged.swap_remove(i);
+                    i = 0;
+                } else {
+                    i += 1;
+                }
+            }
+            merged.push(r);
+        }
+        for r in merged {
             let r = r.intersect(Rect::new(0, 0, self.x.w as i32, self.x.h as i32));
             if r.is_empty() {
                 continue;
@@ -11719,6 +11825,110 @@ mod tests {
             );
             assert!(n > 0, "width {lr_w}: the name column must survive");
         }
+    }
+
+    /// Install `names` into the active tab as files of increasing size.
+    fn install_test_entries(app: &mut App, names: &[&str]) {
+        use millscale_io::dirent::Ent;
+        let mut table = millscale_io::NameTable::with_capacity(names.len());
+        let mut off = 0u32;
+        for (i, name) in names.iter().enumerate() {
+            table.names.extend_from_slice(name.as_bytes());
+            table.names.push(0);
+            table.ents.push(Ent {
+                off,
+                len: name.len() as u32,
+                dtype: millscale_io::DT_REG,
+            });
+            off += name.len() as u32 + 1;
+            let _ = i;
+        }
+        let order: Vec<u32> = (0..names.len() as u32).collect();
+        let id = app.active;
+        let tab = app.pane_mut(id).unwrap().tab_mut();
+        tab.install(table, order);
+        for (i, m) in tab.meta.iter_mut().enumerate() {
+            m.loaded = true;
+            m.size = (i as u64 + 1) * 100;
+        }
+        tab.invalidate_selected_bytes();
+        tab.mode = Mode::Detailed;
+    }
+
+    #[test]
+    fn thumbnail_completion_dirties_cell_without_full_window_invalidation() {
+        let mut app = test_app(900, 700);
+        install_test_entries(&mut app, &["a.jpg", "b.jpg", "c.jpg"]);
+        let key = app.active_tab().unwrap().key;
+        let entry = 1usize;
+        app.dirty.clear();
+        app.dirty_all = false;
+        app.handle_content(millscale_content::Msg {
+            id: (key << 33) | entry as u64,
+            generation: app.content.generation(),
+            outcome: Outcome::Ready {
+                w: 1,
+                h: 1,
+                src_w: 1,
+                src_h: 1,
+                kind: 0,
+                duration_ms: 0,
+                codec: String::new(),
+                px: Arc::new(vec![0xff00_0000]),
+                path: millscale_content::DecodePath::Full,
+                from_cache: false,
+                probe_us: 0.0,
+                decode_ms: 0.1,
+                total_ms: 0.2,
+                src_bytes: 1,
+            },
+        });
+        assert!(
+            !app.dirty_all,
+            "a thumbnail must not repaint the whole window"
+        );
+        assert!(!app.dirty.is_empty(), "the completed cell must be dirtied");
+        assert_eq!(
+            app.active_tab().map(|t| t.thumbs[entry]),
+            Some(ThumbState::Ready)
+        );
+    }
+
+    #[test]
+    fn row_hover_motion_dirties_only_affected_rows() {
+        let mut app = test_app(900, 700);
+        install_test_entries(&mut app, &["a", "b", "c"]);
+        let key = app.active_tab().unwrap().key;
+        app.hover = Hover::Row(key, 0);
+        app.dirty.clear();
+        app.dirty_all = false;
+        app.hover_change(Hover::Row(key, 1));
+        assert!(!app.dirty_all, "row hover must not force a full repaint");
+        assert_eq!(app.dirty.len(), 2, "old and new rows are dirtied");
+    }
+
+    #[test]
+    fn selected_bytes_cache_stays_exact_across_selection_and_meta_updates() {
+        let mut app = test_app(900, 700);
+        install_test_entries(&mut app, &["a", "b", "c"]);
+        app.select_all();
+        let all = app.active_tab().map(|t| t.selected_bytes()).unwrap();
+        assert_eq!(all, 600, "100 + 200 + 300");
+        // A cached read must not re-scan; invalidate then re-read after a meta
+        // update and observe the new exact total.
+        {
+            let id = app.active;
+            let tab = app.pane_mut(id).unwrap().tab_mut();
+            tab.meta[0].size = 1_000;
+            tab.invalidate_selected_bytes();
+        }
+        assert_eq!(app.active_tab().map(|t| t.selected_bytes()), Some(1500));
+        app.invert_selection();
+        // Only the cursor item remains selected after inverting an empty
+        // complement; the total is exact for that selection.
+        assert_eq!(app.active_tab().map(|t| t.selected_bytes()), Some(1_000));
+        app.toggle_selection();
+        assert_eq!(app.active_tab().map(|t| t.selected_bytes()), Some(1_000));
     }
 
     #[test]

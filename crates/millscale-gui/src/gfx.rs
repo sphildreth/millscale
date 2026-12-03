@@ -314,6 +314,13 @@ impl Canvas {
         if r <= 0 {
             return;
         }
+        if cx + r < self.clip.0
+            || cy + r < self.clip.1
+            || cx - r >= self.clip.2
+            || cy - r >= self.clip.3
+        {
+            return;
+        }
         let rr = r as f32;
         let r2 = rr * rr;
         for yy in -r..=r {
@@ -339,6 +346,13 @@ impl Canvas {
     pub fn ring(&mut self, cx: i32, cy: i32, r: i32, t: i32, c: Px) {
         let c = self.palette.map(c);
         if r <= 0 {
+            return;
+        }
+        if cx + r + 1 < self.clip.0
+            || cy + r + 1 < self.clip.1
+            || cx - r > self.clip.2
+            || cy - r > self.clip.3
+        {
             return;
         }
         let t = t.max(1);
@@ -382,6 +396,9 @@ impl Canvas {
         if w <= 0 || h <= 0 {
             return;
         }
+        if x + w <= self.clip.0 || y + h <= self.clip.1 || x >= self.clip.2 || y >= self.clip.3 {
+            return;
+        }
         let r = r.min(w / 2).min(h / 2).max(0);
         if r == 0 {
             self.fill_rect_raw(x, y, w, h, c);
@@ -399,6 +416,13 @@ impl Canvas {
             (x + w - r, y + h - r, x + w - r, y + h - r),
         ];
         for (ox, oy, cx, cy) in corners {
+            if ox + r <= self.clip.0
+                || oy + r <= self.clip.1
+                || ox >= self.clip.2
+                || oy >= self.clip.3
+            {
+                continue;
+            }
             for py in 0..r {
                 for px in 0..r {
                     let mut cov = 0u32;
@@ -430,6 +454,9 @@ impl Canvas {
         if w <= 0 || h <= 0 {
             return;
         }
+        if x + w <= self.clip.0 || y + h <= self.clip.1 || x >= self.clip.2 || y >= self.clip.3 {
+            return;
+        }
         let t = t.max(1);
         let r = r.min(w / 2).min(h / 2).max(0);
         if r == 0 {
@@ -452,6 +479,13 @@ impl Canvas {
             (x + w - r, y + h - r, x + w - r, y + h - r),
         ];
         for (ox, oy, cx, cy) in corners {
+            if ox + r <= self.clip.0
+                || oy + r <= self.clip.1
+                || ox >= self.clip.2
+                || oy >= self.clip.3
+            {
+                continue;
+            }
             for py in 0..r {
                 for px in 0..r {
                     let mut cov = 0u32;

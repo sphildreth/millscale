@@ -192,6 +192,9 @@ pub struct Tab {
     /// Entry indices with a selection marker. The cursor is always included.
     pub selected: BTreeSet<u32>,
     pub anchor: Option<u32>,
+    /// Cached sum of selected sizes; cleared whenever selection or metadata
+    /// changes. `Cell` keeps `selected_bytes(&self)` O(1) after the first read.
+    selected_bytes_cached: std::cell::Cell<Option<u64>>,
 
     pub generation: u64,
     pub err: Option<String>,
@@ -248,6 +251,7 @@ impl Tab {
             sel: 0,
             selected: BTreeSet::new(),
             anchor: None,
+            selected_bytes_cached: std::cell::Cell::new(Some(0)),
             generation: 0,
             err: None,
             scanning: false,
@@ -421,6 +425,7 @@ impl Tab {
             self.selected.insert(self.entry(self.sel));
             self.anchor = Some(self.entry(self.sel));
         }
+        self.invalidate_selected_bytes();
     }
 
     /// Apply the tab sort immediately after a scan. The worker's index is
@@ -564,6 +569,7 @@ impl Tab {
                 self.anchor = Some(e);
             }
         }
+        self.invalidate_selected_bytes();
     }
 
     /// Synchronise a single-selection cursor (used by plain navigation).
@@ -577,13 +583,24 @@ impl Tab {
         if self.anchor.is_none() {
             self.anchor = Some(e);
         }
+        self.invalidate_selected_bytes();
+    }
+
+    pub fn invalidate_selected_bytes(&self) {
+        self.selected_bytes_cached.set(None);
     }
 
     pub fn selected_bytes(&self) -> u64 {
-        self.selected
+        if let Some(v) = self.selected_bytes_cached.get() {
+            return v;
+        }
+        let sum: u64 = self
+            .selected
             .iter()
             .map(|&e| self.meta.get(e as usize).map(|m| m.size).unwrap_or(0))
-            .sum()
+            .sum();
+        self.selected_bytes_cached.set(Some(sum));
+        sum
     }
 
     /// Set the exact logical image box. The nearest preset is only a label.
@@ -1234,6 +1251,37 @@ mod tests {
         t.desc = true;
         t.resort();
         assert_eq!(t.name(0), "file");
+    }
+
+    #[test]
+    fn selected_bytes_cache_stays_exact_across_selection_and_meta_updates() {
+        let mut t = Tab::new(1, PathBuf::from("/"), false, ThumbSize::Medium);
+        t.install(table_of(&["a", "b", "c"]), vec![0, 1, 2]);
+        for (i, m) in t.meta.iter_mut().enumerate() {
+            m.loaded = true;
+            m.size = (i as u64 + 1) * 10;
+        }
+        t.selected.clear();
+        t.selected.insert(0);
+        t.selected.insert(2);
+        t.invalidate_selected_bytes();
+        assert_eq!(t.selected_bytes(), 40);
+        // Repeated reads are cached: a silent meta change is invisible until
+        // something invalidates the cache.
+        t.meta[0].size = 1_000;
+        assert_eq!(t.selected_bytes(), 40);
+        t.invalidate_selected_bytes();
+        assert_eq!(t.selected_bytes(), 1_030);
+        // Selection rebuilds and cursor moves keep the total exact.
+        t.selected.clear();
+        t.selected.insert(1);
+        t.invalidate_selected_bytes();
+        assert_eq!(t.selected_bytes(), 20);
+        t.select_cursor();
+        assert_eq!(t.selected_bytes(), t.meta[t.entry(t.sel) as usize].size);
+        t.rebuild_view();
+        let expected: u64 = t.selected.iter().map(|&e| t.meta[e as usize].size).sum();
+        assert_eq!(t.selected_bytes(), expected);
     }
 
     #[test]
