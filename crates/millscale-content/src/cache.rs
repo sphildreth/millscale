@@ -20,8 +20,8 @@ use std::fs;
 use std::io::{Read, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
 
 const MAGIC: &[u8; 4] = b"MST1";
 /// Bumped whenever the header layout or CRC coverage changes. Older entries
@@ -186,6 +186,9 @@ pub struct DiskCache {
     /// Millscale. In that state reads and writes are disabled and nothing is
     /// ever deleted.
     trusted: bool,
+    /// `true` once the startup shard sweep has finished. `open_async` starts a
+    /// background sweep so the first window paint never waits for it.
+    sweep_done: (Mutex<bool>, Condvar),
 }
 
 type EntryId = (u64, u32, u32, u8);
@@ -208,11 +211,68 @@ impl DiskCache {
             c: Counters::new(),
             tick: AtomicU64::new(1),
             trusted,
+            sweep_done: (Mutex::new(false), Condvar::new()),
         };
         if trusted {
             cache.sweep();
+        } else {
+            cache.mark_sweep_done();
         }
         cache
+    }
+
+    /// Open with the shard sweep on a background thread. `get()` and `put()`
+    /// work immediately; eviction and temp cleanup finish behind the first
+    /// frame instead of blocking it on tens of thousands of syscalls.
+    pub fn open_async(dir: PathBuf, budget: usize) -> Arc<Self> {
+        let trusted = prepare_owned_dir(&dir);
+        let cache = Arc::new(Self {
+            dir,
+            budget,
+            idx: Mutex::new(Idx {
+                map: HashMap::new(),
+                bytes: 0,
+            }),
+            c: Counters::new(),
+            tick: AtomicU64::new(1),
+            trusted,
+            sweep_done: (Mutex::new(false), Condvar::new()),
+        });
+        if !trusted {
+            cache.mark_sweep_done();
+            return cache;
+        }
+        let worker = cache.clone();
+        match std::thread::Builder::new()
+            .name("ms-cache-sweep".into())
+            .spawn(move || worker.sweep_merging())
+        {
+            Ok(_) => {}
+            Err(_) => cache.mark_sweep_done(),
+        }
+        cache
+    }
+
+    /// Wait for the asynchronous sweep, for deterministic tests and orderly
+    /// shutdown. Returns immediately when the synchronous `open` was used.
+    pub fn wait_for_sweep(&self) {
+        let (lock, cv) = &self.sweep_done;
+        if let Ok(mut done) = lock.lock() {
+            while !*done {
+                done = match cv.wait(done) {
+                    Ok(g) => g,
+                    Err(_) => return,
+                };
+            }
+        }
+    }
+
+    fn mark_sweep_done(&self) {
+        let (lock, cv) = &self.sweep_done;
+        if let Ok(mut done) = lock.lock() {
+            *done = true;
+        }
+        cv.notify_all();
     }
 
     pub fn trusted(&self) -> bool {
@@ -234,14 +294,45 @@ impl DiskCache {
     /// symlinks are left alone.
     pub fn sweep(&self) {
         if !self.trusted {
+            self.mark_sweep_done();
             return;
         }
-        let now = now_secs();
-        let mut total = 0usize;
-        let mut map: HashMap<EntryId, Ent> = HashMap::new();
-        let Ok(shards) = fs::read_dir(&self.dir) else {
+        if let Some(map) = self.scan_shards()
+            && let Ok(mut idx) = self.idx.lock()
+        {
+            idx.map = map;
+            idx.bytes = idx.map.values().map(|e| e.bytes as usize).sum();
+        }
+        self.enforce();
+        self.mark_sweep_done();
+    }
+
+    /// Background variant of [`DiskCache::sweep`]. Scans without holding the
+    /// index lock, then merges scanned entries so a fresher entry written by a
+    /// concurrent `put()` during startup is never overwritten.
+    fn sweep_merging(&self) {
+        if !self.trusted {
+            self.mark_sweep_done();
             return;
-        };
+        }
+        if let Some(scanned) = self.scan_shards()
+            && let Ok(mut idx) = self.idx.lock()
+        {
+            for (id, ent) in scanned {
+                idx.map.entry(id).or_insert(ent);
+            }
+            idx.bytes = idx.map.values().map(|e| e.bytes as usize).sum();
+        }
+        self.enforce();
+        self.mark_sweep_done();
+    }
+
+    /// Scan owned shard directories and classify entries. Performs no index
+    /// locking; the caller decides whether to replace or merge the result.
+    fn scan_shards(&self) -> Option<HashMap<EntryId, Ent>> {
+        let now = now_secs();
+        let mut map: HashMap<EntryId, Ent> = HashMap::new();
+        let shards = fs::read_dir(&self.dir).ok()?;
         for shard in shards.flatten() {
             let sp = shard.path();
             let Some(name) = sp.file_name().and_then(|s| s.to_str()) else {
@@ -286,7 +377,6 @@ impl DiskCache {
                     continue;
                 };
                 let size = fm.len() as usize;
-                total += size;
                 map.insert(
                     id,
                     Ent {
@@ -297,11 +387,7 @@ impl DiskCache {
                 );
             }
         }
-        let mut idx = self.idx.lock().unwrap();
-        idx.map = map;
-        idx.bytes = total;
-        drop(idx);
-        self.enforce();
+        Some(map)
     }
 
     fn path_for(&self, key: &Key) -> PathBuf {
@@ -1055,6 +1141,48 @@ mod tests {
         let changed = key(Path::new("/tmp/identity.jpg")).with_identity(7, 100);
         assert!(c.get(&changed).is_none(), "inode change must miss");
         assert!(c.stats().stale >= 1);
+        let _ = fs::remove_dir_all(&r);
+    }
+    #[test]
+    fn open_async_serves_hits_immediately_and_enforces_budget_in_background() {
+        use std::time::{Duration, SystemTime};
+        let r = root("async");
+        let big = 4 << 20;
+        let c = DiskCache::open(r.clone(), big);
+        let keys: Vec<Key> = (0..4)
+            .map(|i| key(Path::new(&format!("/tmp/async-{i}.jpg"))))
+            .collect();
+        let px = vec![0xffab_cdefu32; 64 * 64];
+        for k in &keys {
+            c.put(k, 64, 64, &px, 0, 0, 64, 64, "");
+        }
+        let shard = c.path_for(&keys[0]).parent().unwrap().to_path_buf();
+        drop(c);
+        let stale = shard.join("stale.tmp");
+        fs::write(&stale, b"partial").unwrap();
+        let old = SystemTime::now() - Duration::from_secs(7200);
+        fs::File::options()
+            .write(true)
+            .open(&stale)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+
+        let small = 24 << 10; // fits one 64×64 entry, not four
+        let cache = DiskCache::open_async(r.clone(), small);
+        assert!(cache.trusted());
+        // The index is empty until the sweep finishes, but the file is served
+        // immediately because reads validate the on-disk entry directly.
+        assert!(
+            cache.get(&keys[0]).is_some(),
+            "a warm entry must be served before the sweep completes"
+        );
+        cache.wait_for_sweep();
+        assert!(
+            cache.stats().bytes <= small,
+            "the background sweep must enforce the byte budget"
+        );
+        assert!(!stale.exists(), "stale .tmp files are removed by the sweep");
         let _ = fs::remove_dir_all(&r);
     }
 }

@@ -1322,11 +1322,18 @@ impl App {
                 .cache_dir
                 .clone()
                 .unwrap_or_else(millscale_content::default_cache_dir);
-            let c = std::sync::Arc::new(DiskCache::open(dir, (cfg.cache_mb as usize) << 20));
+            let budget = (cfg.cache_mb as usize) << 20;
             if args.clear_cache {
+                // Explicit CLI maintenance still runs synchronously so the
+                // clear finishes before browsing starts.
+                let c = std::sync::Arc::new(DiskCache::open(dir, budget));
                 c.clear();
+                Some(c)
+            } else {
+                // Sweeping 10k–25k shard entries belongs on a background
+                // thread; startup paints before it completes.
+                Some(DiskCache::open_async(dir, budget))
             }
-            Some(c)
         };
         let (content, content_rx) = Engine::new(
             Limits {
