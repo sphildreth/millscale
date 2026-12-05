@@ -78,6 +78,13 @@ independently configurable under Settings → Thumbnails.
 - Trash requires a same-filesystem freedesktop Trash. On an unsupported mount,
   Millscale explains the limitation and will not permanently delete without
   explicit approval.
+- On a **read-only mount** (a server share or removable medium mounted `ro`),
+  Trash cannot change anything. The status names the mount and confirms that no
+  files were moved; nothing is partially trashed. Remount read-write or delete
+  on the server if the change is intended.
+- If the mount is writable but has no usable Trash root, the status names the
+  root and the OS error, and still moves nothing. `Shift+Delete` remains the
+  explicit permanent action when that is what you want.
 - Permanent deletion cannot be undone. Undo covers rename, move, Trash, new folder
   and copy results where still safe; redo is not implemented.
 

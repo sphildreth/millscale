@@ -191,6 +191,13 @@ pub enum Msg {
         error: String,
         undo: Vec<Undo>,
     },
+    /// The plan was refused before it changed anything (for example a
+    /// read-only source mount or an unusable Trash root). The UI must report
+    /// it without rescanning: the listing and selection are still valid.
+    Refused {
+        error: String,
+        undo: Vec<Undo>,
+    },
     Cancelled {
         undo: Vec<Undo>,
     },
@@ -261,6 +268,7 @@ fn run(
     match execute(&plan, &tx, &cancel, &mut undo) {
         Ok(summary) => done(Msg::Done { summary, undo }),
         Err(OpError::Cancelled) => done(Msg::Cancelled { undo }),
+        Err(OpError::Refused(error)) => done(Msg::Refused { error, undo }),
         Err(OpError::Failed(error)) => done(Msg::Failed { error, undo }),
     }
 }
@@ -269,6 +277,9 @@ fn run(
 enum OpError {
     Cancelled,
     Failed(String),
+    /// Refused before any source was changed. Kept distinct from `Failed` so
+    /// the UI does not rescan and discard a still-valid selection.
+    Refused(String),
 }
 
 impl From<std::io::Error> for OpError {
@@ -1096,29 +1107,103 @@ fn extract(
     })
 }
 
+/// The two pieces of host state a Trash move depends on. Tests supply explicit
+/// roots and a synthetic mount table, so a destructive check never consults the
+/// live host (ADR-0009 §8, incident 2026-11-29).
+struct TrashEnv {
+    home_root: PathBuf,
+    mounts: Option<String>,
+}
+
+impl TrashEnv {
+    fn from_process() -> Result<Self, OpError> {
+        let home_root = trash_root().map_err(|e| match e {
+            OpError::Failed(message) => OpError::Refused(message),
+            other => other,
+        })?;
+        Ok(Self {
+            home_root,
+            mounts: fs::read_to_string("/proc/self/mounts").ok(),
+        })
+    }
+}
+
 fn trash(
     plan: &Plan,
     tx: &Sender<Msg>,
     cancel: &AtomicBool,
     undo: &mut Vec<Undo>,
 ) -> Result<Summary, OpError> {
-    let total = plan.sources.len().max(1) as u32;
+    let env = TrashEnv::from_process()?;
+    trash_in(plan, tx, cancel, undo, &env)
+}
+
+fn trash_in(
+    plan: &Plan,
+    tx: &Sender<Msg>,
+    cancel: &AtomicBool,
+    undo: &mut Vec<Undo>,
+    env: &TrashEnv,
+) -> Result<Summary, OpError> {
+    // Phase 1: refuse a read-only mount before creating any Trash directory.
+    // A multi-selection that includes one read-only mount must not leave an
+    // empty Trash root (or an earlier item) behind.
+    for source in &plan.sources {
+        check_cancel(cancel)?;
+        refuse_read_only(source, env)?;
+    }
+    // Phase 2: resolve every destination before moving anything. A read-only
+    // or unusable filesystem is then reported before the first rename instead
+    // of leaving a multi-selection partly trashed.
+    let mut targets = Vec::with_capacity(plan.sources.len());
+    for source in &plan.sources {
+        check_cancel(cancel)?;
+        targets.push((source.clone(), trash_root_for(source, env)?));
+    }
+    let total = targets.len().max(1) as u32;
     let mut summary = Summary {
         completed: 0,
         skipped: 0,
         bytes: 0,
     };
-    for (i, source) in plan.sources.iter().enumerate() {
+    for (i, (source, root)) in targets.iter().enumerate() {
         check_cancel(cancel)?;
-        let root = trash_root_for(source)?;
         let _ = tx.send(Msg::Progress {
             done: i as u32,
             total,
             current: source.display().to_string(),
         });
-        summary.completed += usize::from(trash_one(source, &root, undo)?);
+        summary.completed += usize::from(trash_one(source, root, undo)?);
     }
     Ok(summary)
+}
+
+/// Refuse a source on a read-only mount with an actionable message. The raw
+/// `EROFS` from the first write used to be the only feedback, which made a
+/// refused F8 look like a screen flash on read-only server/removable mounts.
+fn refuse_read_only(source: &Path, env: &TrashEnv) -> Result<(), OpError> {
+    let Some(mount) = env
+        .mounts
+        .as_deref()
+        .and_then(|table| source_mount(table, source))
+    else {
+        return Ok(());
+    };
+    if !mount.read_only {
+        return Ok(());
+    }
+    Err(OpError::Refused(format!(
+        "read-only mount {}: cannot move {} to Trash. No files were moved.",
+        mount.path.display(),
+        source.display()
+    )))
+}
+
+/// Create the freedesktop `files/` and `info/` children of a Trash root.
+fn ensure_trash_layout(root: &Path) -> std::io::Result<()> {
+    fs::create_dir_all(root.join("files"))?;
+    fs::create_dir_all(root.join("info"))?;
+    Ok(())
 }
 
 /// Move one source into an explicit freedesktop Trash root and record the
@@ -1128,8 +1213,13 @@ fn trash(
 fn trash_one(source: &Path, root: &Path, undo: &mut Vec<Undo>) -> Result<bool, OpError> {
     let files = root.join("files");
     let info = root.join("info");
-    fs::create_dir_all(&files)?;
-    fs::create_dir_all(&info)?;
+    ensure_trash_layout(root).map_err(|e| {
+        OpError::Failed(format!(
+            "cannot move {} to Trash: cannot prepare {} ({e}). This item was not moved.",
+            source.display(),
+            root.display()
+        ))
+    })?;
     let name = unique_trash_name(&files, &info, source.file_name());
     let dest = files.join(&name);
     let info_path = info.join(format!("{name}.trashinfo"));
@@ -1139,7 +1229,14 @@ fn trash_one(source: &Path, root: &Path, undo: &mut Vec<Undo>) -> Result<bool, O
         utc_timestamp()
     );
     let temp_info = info.join(format!(".{name}.{}.tmp", std::process::id()));
-    fs::write(&temp_info, body)?;
+    fs::write(&temp_info, body).map_err(|e| {
+        let _ = fs::remove_file(&temp_info);
+        OpError::Failed(format!(
+            "cannot move {} to Trash: cannot write {} ({e}). This item was not moved.",
+            source.display(),
+            info_path.display()
+        ))
+    })?;
     fs::rename(source, &dest).map_err(|e| {
         let _ = fs::remove_file(&temp_info);
         OpError::Failed(format!(
@@ -1238,50 +1335,101 @@ fn current_uid() -> Option<String> {
     line.split_whitespace().nth(1).map(|s| s.to_string())
 }
 
-fn trash_root_for(source: &Path) -> Result<PathBuf, OpError> {
-    let home_root = trash_root()?;
-    let _ = fs::create_dir_all(home_root.join("files"));
-    let source_dev = fs::symlink_metadata(source)
-        .map(|m| m.dev())
-        .map_err(|e| OpError::Failed(e.to_string()))?;
-    let home_dev = fs::metadata(home_root.join("files"))
-        .or_else(|_| fs::metadata(home_root.parent().unwrap_or(Path::new("/"))))
-        .map(|m| m.dev())
-        .ok();
+fn trash_root_for(source: &Path, env: &TrashEnv) -> Result<PathBuf, OpError> {
+    let source_dev = fs::symlink_metadata(source).map(|m| m.dev()).map_err(|e| {
+        OpError::Refused(format!(
+            "cannot move {} to Trash: {e}. No files were moved.",
+            source.display()
+        ))
+    })?;
+    let mount = env
+        .mounts
+        .as_deref()
+        .and_then(|table| source_mount(table, source));
+    let home_root = &env.home_root;
+    let home_layout = ensure_trash_layout(home_root)
+        .and_then(|()| fs::metadata(home_root.join("files")))
+        .map(|m| m.dev());
+    let home_dev = match &home_layout {
+        Ok(dev) => Some(*dev),
+        Err(_) => fs::metadata(home_root.parent().unwrap_or(Path::new("/")))
+            .ok()
+            .map(|m| m.dev()),
+    };
     if home_dev == Some(source_dev) {
-        return Ok(home_root);
+        if let Err(e) = home_layout {
+            return Err(OpError::Refused(format!(
+                "no usable Trash at {}: cannot move {} ({e}). No files were moved.",
+                home_root.display(),
+                source.display()
+            )));
+        }
+        return Ok(home_root.clone());
     }
     // Non-home filesystem: use the spec's per-mount trash directory on the
     // source filesystem. Refuse rather than copying across filesystems.
-    let mounts = fs::read_to_string("/proc/self/mounts")
-        .map_err(|e| OpError::Failed(format!("cannot read mounts: {e}")))?;
-    let source_c = source.to_string_lossy();
-    let mut best: Option<(usize, PathBuf)> = None;
+    let Some(mount) = mount else {
+        return Err(OpError::Refused(format!(
+            "cannot move {} to Trash: cannot determine the source mount. No files were moved.",
+            source.display()
+        )));
+    };
+    let uid = current_uid().ok_or_else(|| {
+        OpError::Refused(format!(
+            "cannot move {} to Trash: cannot determine uid; refusing to use a mounted trash. No files were moved.",
+            source.display()
+        ))
+    })?;
+    let root = mount.path.join(format!(".Trash-{uid}"));
+    ensure_trash_layout(&root).map_err(|e| {
+        OpError::Refused(format!(
+            "no usable Trash at {}: cannot move {} ({e}). No files were moved; use Shift+Delete to delete permanently if the mount is writable.",
+            root.display(),
+            source.display()
+        ))
+    })?;
+    Ok(root)
+}
+
+/// One mount point that contains a source path.
+struct SourceMount {
+    path: PathBuf,
+    read_only: bool,
+}
+
+/// Find the mount containing `source`, preferring the longest matching mount
+/// point (so a bind mount below `/home` wins over `/home`). `/proc/self/mounts`
+/// escapes spaces and other bytes in mount points. Pure, so tests can pass a
+/// synthetic table instead of reading the host's mounts.
+fn source_mount(mounts: &str, source: &Path) -> Option<SourceMount> {
+    let source = source.to_string_lossy();
+    let mut best: Option<(usize, SourceMount)> = None;
     for line in mounts.lines() {
-        let mut it = line.split_whitespace();
-        let _dev = it.next();
-        let Some(mount) = it.next() else { continue };
-        let mount = PathBuf::from(unescape_mount(mount));
-        let ms = mount.to_string_lossy();
-        let prefix = if ms == "/" {
-            source_c.starts_with('/')
-        } else {
-            source_c == ms || source_c.starts_with(&format!("{ms}/"))
+        let mut fields = line.split_whitespace();
+        let _device = fields.next();
+        let Some(mount) = fields.next() else { continue };
+        let _fs_type = fields.next();
+        let Some(options) = fields.next() else {
+            continue;
         };
-        if prefix && best.as_ref().is_none_or(|(n, _)| ms.len() > *n) {
-            best = Some((ms.len(), mount));
+        let mount = PathBuf::from(unescape_mount(mount));
+        let mount_s = mount.to_string_lossy();
+        let matches = if mount_s == "/" {
+            source.starts_with('/')
+        } else {
+            source == mount_s || source.starts_with(&format!("{mount_s}/"))
+        };
+        if matches && best.as_ref().is_none_or(|(len, _)| mount_s.len() > *len) {
+            best = Some((
+                mount_s.len(),
+                SourceMount {
+                    path: mount,
+                    read_only: options.split(',').any(|option| option == "ro"),
+                },
+            ));
         }
     }
-    let top = best
-        .map(|(_, p)| p)
-        .ok_or_else(|| OpError::Failed("no mount point for source".into()))?;
-    let uid = current_uid().ok_or_else(|| {
-        OpError::Failed("cannot determine uid; refusing to use a mounted trash".into())
-    })?;
-    let root = top.join(format!(".Trash-{uid}"));
-    fs::create_dir_all(root.join("files"))?;
-    fs::create_dir_all(root.join("info"))?;
-    Ok(root)
+    best.map(|(_, mount)| mount)
 }
 
 fn unescape_mount(s: &str) -> String {
@@ -1558,7 +1706,7 @@ pub fn start_trash_restore(entries: Vec<TrashEntry>, tx: Sender<Msg>) -> Handle 
                 {
                     let _ = tx.send(Msg::Failed {
                         error: match e {
-                            OpError::Failed(s) => s,
+                            OpError::Failed(s) | OpError::Refused(s) => s,
                             OpError::Cancelled => "cancelled".into(),
                         },
                         undo: Vec::new(),
@@ -1616,7 +1764,7 @@ pub fn start_trash_delete(entries: Vec<TrashEntry>, tx: Sender<Msg>) -> Handle {
                 if let Err(e) = remove_path(&entry.path) {
                     let _ = tx.send(Msg::Failed {
                         error: match e {
-                            OpError::Failed(s) => s,
+                            OpError::Failed(s) | OpError::Refused(s) => s,
                             OpError::Cancelled => "cancelled".into(),
                         },
                         undo: Vec::new(),
@@ -1690,7 +1838,7 @@ pub fn start_trash_restore_to(
                             if let Err(e) = remove_path(&target) {
                                 let _ = tx.send(Msg::Failed {
                                     error: match e {
-                                        OpError::Failed(s) => s,
+                                        OpError::Failed(s) | OpError::Refused(s) => s,
                                         OpError::Cancelled => "cancelled".into(),
                                     },
                                     undo: Vec::new(),
@@ -1770,7 +1918,7 @@ fn empty_trash_contents(root: &Path, cancel: &AtomicBool) -> Result<usize, Strin
         }
         let p = entry.path();
         remove_path(&p).map_err(|e| match e {
-            OpError::Failed(s) => s,
+            OpError::Failed(s) | OpError::Refused(s) => s,
             OpError::Cancelled => "cancelled".into(),
         })?;
         // Remove the record only after the item is gone, paired by name, so an
@@ -1792,7 +1940,7 @@ fn empty_trash_contents(root: &Path, cancel: &AtomicBool) -> Result<usize, Strin
             continue;
         };
         remove_path(&entry.path()).map_err(|e| match e {
-            OpError::Failed(s) => s,
+            OpError::Failed(s) | OpError::Refused(s) => s,
             OpError::Cancelled => "cancelled".into(),
         })?;
     }
@@ -1812,7 +1960,7 @@ pub fn start_empty_trash(tx: Sender<Msg>) -> Handle {
                 // 2026-11-29: the pre-fix implementation swept every reachable
                 // mount and destroyed data on /mnt/incoming).
                 let root = trash_root().map_err(|e| match e {
-                    OpError::Failed(s) => s,
+                    OpError::Failed(s) | OpError::Refused(s) => s,
                     OpError::Cancelled => "cancelled".into(),
                 })?;
                 empty_trash_contents(&root, &c)
@@ -2037,7 +2185,7 @@ fn undo_one(action: &Undo) -> Result<(), String> {
                     // Cross-device undo: copy then remove only after success.
                     copy_path_fallback(from, to)?;
                     remove_path(Path::new(from)).map_err(|e| match e {
-                        OpError::Failed(s) => s,
+                        OpError::Failed(s) | OpError::Refused(s) => s,
                         OpError::Cancelled => "cancelled".into(),
                     })
                 }
@@ -2152,6 +2300,7 @@ mod tests {
                 Msg::NeedPolicy { responder, .. } => responder.send(policy).unwrap(),
                 Msg::Done { summary, undo } => return (summary, undo),
                 Msg::Failed { error, .. } => panic!("{error}"),
+                Msg::Refused { error, .. } => panic!("refused: {error}"),
                 Msg::Cancelled { .. } => panic!("cancelled"),
                 Msg::Progress { .. } => {}
                 Msg::TrashEntries { .. } => panic!("unexpected trash listing"),
@@ -2903,6 +3052,124 @@ mod tests {
         undo_one(&undo[0]).unwrap();
         assert_eq!(fs::read(src.join("clip.txt")).unwrap(), b"drag payload");
         assert_eq!(fs::read(src.join("nested/deep.txt")).unwrap(), b"deep");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    fn trash_env(home: PathBuf, root: &Path, options: &str) -> TrashEnv {
+        TrashEnv {
+            home_root: home,
+            mounts: Some(format!("tmpfs {} tmpfs {options} 0 0\n", root.display())),
+        }
+    }
+
+    fn trash_error(plan: Plan, env: &TrashEnv) -> (OpError, Vec<Undo>) {
+        let (tx, _rx) = mpsc::channel();
+        let cancel = AtomicBool::new(false);
+        let mut undo = Vec::new();
+        let err = trash_in(&plan, &tx, &cancel, &mut undo, env).unwrap_err();
+        (err, undo)
+    }
+
+    #[test]
+    fn multiple_sources_refuse_a_read_only_mount_before_moving_anything() {
+        let root = temp("trash-read-only");
+        let home = root.join("home");
+        fs::create_dir_all(&home).unwrap();
+        let writable = root.join("writable");
+        let read_only = root.join("read-only");
+        fs::create_dir_all(writable.join("one")).unwrap();
+        fs::create_dir_all(read_only.join("two")).unwrap();
+        fs::write(writable.join("one/a.txt"), b"a").unwrap();
+        fs::write(read_only.join("two/b.txt"), b"b").unwrap();
+        let env = TrashEnv {
+            home_root: home.join("Trash"),
+            mounts: Some(format!(
+                "tmpfs {} tmpfs rw 0 0\ntmpfs {} tmpfs ro 0 0\n",
+                writable.display(),
+                read_only.display()
+            )),
+        };
+        let plan = Plan::trash(vec![writable.join("one"), read_only.join("two")]);
+        let (err, undo) = trash_error(plan, &env);
+        let OpError::Refused(message) = err else {
+            panic!("expected a refusal")
+        };
+        assert!(message.contains("read-only mount"), "{message}");
+        assert!(message.contains("No files were moved"), "{message}");
+        // Preflight runs for every source, so a read-only item later in the
+        // selection must not leave the earlier item in Trash.
+        assert!(writable.join("one").exists(), "first source must not move");
+        assert!(
+            read_only.join("two").exists(),
+            "second source must not move"
+        );
+        assert!(undo.is_empty(), "no reversal can be recorded for a refusal");
+        assert!(
+            !home.join("Trash").exists(),
+            "a refusal must not create a Trash root"
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn read_only_mount_is_detected_from_the_injected_mount_table() {
+        // Longest mount point wins; a read-only bind below a writable parent
+        // must be the one that decides.
+        let mounts = "tmpfs /tmp tmpfs rw 0 0\ntmpfs /tmp/nested tmpfs ro 0 0\n";
+        let inside = source_mount(mounts, Path::new("/tmp/nested/dir/file")).unwrap();
+        assert_eq!(inside.path, PathBuf::from("/tmp/nested"));
+        assert!(inside.read_only);
+        let parent = source_mount(mounts, Path::new("/tmp/other/file")).unwrap();
+        assert_eq!(parent.path, PathBuf::from("/tmp"));
+        assert!(!parent.read_only);
+    }
+
+    #[test]
+    fn trash_reports_an_unusable_home_trash_without_moving_the_source() {
+        let root = temp("trash-unusable");
+        let home = root.join("home");
+        fs::create_dir_all(&home).unwrap();
+        // A file where the Trash root must be makes the layout unusable.
+        fs::write(home.join("Trash"), b"not a directory").unwrap();
+        let src = root.join("src");
+        fs::create_dir_all(&src).unwrap();
+        fs::write(src.join("a.txt"), b"a").unwrap();
+        let env = trash_env(home.join("Trash"), &root, "rw");
+        let (err, undo) = trash_error(Plan::trash(vec![src.clone()]), &env);
+        let OpError::Refused(message) = err else {
+            panic!("expected a refusal")
+        };
+        assert!(message.contains("no usable Trash"), "{message}");
+        assert!(message.contains("No files were moved"), "{message}");
+        assert!(src.exists());
+        assert!(undo.is_empty());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn trash_in_moves_sources_into_an_explicit_writable_home_root() {
+        let root = temp("trash-in");
+        let home = root.join("home");
+        fs::create_dir_all(&home).unwrap();
+        let src = root.join("src");
+        fs::create_dir_all(src.join("nested")).unwrap();
+        fs::write(src.join("nested/a.txt"), b"a").unwrap();
+        let env = trash_env(home.join("Trash"), &root, "rw");
+        let mut undo = Vec::new();
+        let (tx, _rx) = mpsc::channel();
+        let summary = trash_in(
+            &Plan::trash(vec![src.clone()]),
+            &tx,
+            &AtomicBool::new(false),
+            &mut undo,
+            &env,
+        )
+        .unwrap();
+        assert_eq!(summary.completed, 1);
+        assert!(!src.exists());
+        assert!(home.join("Trash/files/src/nested/a.txt").exists());
+        assert!(home.join("Trash/info/src.trashinfo").exists());
+        assert!(matches!(undo[0], Undo::Restore { .. }));
         let _ = fs::remove_dir_all(&root);
     }
 

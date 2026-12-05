@@ -33,6 +33,10 @@ The context menu and command palette expose the same commands. Settings → Gene
 controls whether the Delete key moves to Trash or deletes permanently, and whether
 Trash/Network appear in the sidebar; `Shift+Delete` is always permanent.
 
+A background refresh (a file appearing or changing in the directory) keeps the
+**whole multi-selection**. Batch commands such as `F8`/Delete, Copy, Move and
+archive creation act on every selected item, not only the cursor.
+
 ## Confirmations and conflicts
 
 Starting a command, or supplying the name in a rename/new-folder/archive prompt,
@@ -77,6 +81,11 @@ cancelled move does not delete a source that has not been committed.
   filesystem cannot provide a same-filesystem Trash, Millscale explains the
   limitation and requires an explicit permanent-delete confirmation. It never
   silently falls back to permanent deletion.
+- A read-only mount cannot provide a Trash and cannot be modified. F8/Delete
+  reports the mount and moves nothing; a multi-selection is refused before the
+  first rename instead of being partly trashed. A writable mount without a usable
+  Trash root is reported with that root and the OS error, again with no partial
+  move; `Shift+Delete` is the explicit permanent action when it is appropriate.
 - Trash records include the original path and deletion timestamp. Millscale
   refuses to treat a foreign directory as its Trash. **Empty Trash clears the
   home Trash only**; mounted Trash entries are browsable and must be deleted

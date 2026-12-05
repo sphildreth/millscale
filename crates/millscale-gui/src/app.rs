@@ -4644,6 +4644,17 @@ impl App {
                 self.refresh_all();
                 self.set_msg(&format!("File operation failed: {error}"), true);
             }
+            crate::ops::Msg::Refused { error, undo } => {
+                // Nothing changed, so keep the listing and multi-selection.
+                // Rescanning here made a refused F8 flash and clear the
+                // selection the user had just made.
+                self.undo_stack.extend(undo);
+                self.progress = None;
+                self.conflict = None;
+                self.overlay = Overlay::None;
+                self.set_msg(&format!("File operation refused: {error}"), true);
+                self.invalidate_all();
+            }
             crate::ops::Msg::Cancelled { undo } => {
                 self.undo_stack.extend(undo);
                 self.progress = None;
@@ -10677,9 +10688,11 @@ impl App {
                 tab.err = err;
                 tab.scanning = false;
                 tab.sel = tab.sel.min(tab.len().saturating_sub(1));
-                if tab.len() > 0 {
-                    tab.select_cursor();
-                }
+                // `install` has already restored the multi-selection by raw
+                // name and inserted the cursor when needed. Calling
+                // `select_cursor` here collapsed every rescan (including a
+                // watcher refresh between selecting and pressing F8) to a
+                // single item.
                 self.invalidate_all();
                 if let Some(p) = self.pane_of_tab(key)
                     && let Some(idx) = self.pane_idx(p)
@@ -12626,6 +12639,105 @@ mod tests {
             saved: text.to_string(),
             select_all: false,
         });
+    }
+
+    #[test]
+    fn refused_operation_keeps_the_selection_and_does_not_rescan() {
+        let mut app = test_app(1200, 800);
+        let tab = app.active_tab_mut().unwrap();
+        tab.selected.insert(0);
+        tab.selected.insert(1);
+        tab.generation = 7;
+        tab.scanning = false;
+        app.overlay = Overlay::Operation;
+        app.progress = Some(OpProgress {
+            done: 0,
+            total: 1,
+            current: "Trashing…".into(),
+            handle: crate::ops::Handle {
+                cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            },
+        });
+        app.dirty_all = false;
+        app.handle_op_msg(crate::ops::Msg::Refused {
+            error: "read-only mount /mnt/share: no files were moved".into(),
+            undo: Vec::new(),
+        });
+        assert!(app.progress.is_none());
+        assert_eq!(app.overlay, Overlay::None);
+        let tab = app.active_tab().unwrap();
+        assert_eq!(tab.generation, 7, "a refusal must not rescan");
+        assert!(!tab.scanning);
+        assert!(
+            tab.selected.contains(&0) && tab.selected.contains(&1),
+            "a refusal must keep the multi-selection: {:?}",
+            tab.selected
+        );
+        let (text, error) = app.status_text().expect("refusal is reported");
+        assert!(text.contains("refused"), "{text}");
+        assert!(text.contains("read-only mount"), "{text}");
+        assert!(error, "a refusal is an error status");
+        assert!(app.dirty_all, "the status/overlay change must repaint");
+    }
+
+    #[test]
+    fn watcher_rescan_keeps_a_multi_selection() {
+        use millscale_io::dirent::Ent;
+        let scan = |names: &[&str]| {
+            let mut table = millscale_io::NameTable::with_capacity(names.len());
+            let mut off = 0u32;
+            for name in names {
+                table.names.extend_from_slice(name.as_bytes());
+                table.names.push(0);
+                table.ents.push(Ent {
+                    off,
+                    len: name.len() as u32,
+                    dtype: millscale_io::DT_DIR,
+                });
+                off += name.len() as u32 + 1;
+            }
+            (table, (0..names.len() as u32).collect::<Vec<u32>>())
+        };
+        let mut app = test_app(1200, 800);
+        let key = app.active_tab().unwrap().key;
+        let (table, order) = scan(&["alpha", "beta", "gamma"]);
+        app.handle_msg(Msg::Scanned {
+            key,
+            generation: 0,
+            table,
+            order,
+            enum_ms: 0.0,
+            err: None,
+        });
+        {
+            let tab = app.active_tab_mut().unwrap();
+            tab.selected.clear();
+            tab.selected.insert(0); // alpha
+            tab.selected.insert(1); // beta
+            tab.sel = 1;
+            tab.anchor = Some(0);
+        }
+        // A rescan with a different physical entry order is what the watcher
+        // delivers after a change. `install` preserves selection by raw name;
+        // the handler must not collapse it back to the cursor.
+        let (table, order) = scan(&["gamma", "alpha", "beta"]);
+        app.handle_msg(Msg::Scanned {
+            key,
+            generation: 0,
+            table,
+            order,
+            enum_ms: 0.0,
+            err: None,
+        });
+        let tab = app.active_tab().unwrap();
+        let mut names: Vec<String> = tab
+            .selected
+            .iter()
+            .map(|&e| String::from_utf8_lossy(tab.name_of_entry(e)).to_string())
+            .collect();
+        names.sort();
+        assert_eq!(names, vec!["alpha".to_string(), "beta".to_string()]);
+        assert_eq!(tab.display_name(tab.sel), "beta");
     }
 
     #[test]

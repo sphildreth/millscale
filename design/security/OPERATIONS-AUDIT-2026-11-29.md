@@ -51,9 +51,11 @@ resolver so tests can use disposable directories without root, real mounts or
 personal files". The shipped engine resolved `/proc/self/mounts` directly,
 which made the destructive test untestable and enabled the incident. A pure
 `mount_trash_roots(mounts, uid)` function is now the sole mount-scanning logic
-(used by the Trash listing, which remains read-only over mounts) and is unit
-tested with synthetic mount tables. Destructive operations do not consume
-mount tables at all.
+for the read-only Trash listing. The destructive Trash move resolves only the
+source's own mount from an injected `/proc/self/mounts` snapshot (`TrashEnv`)
+and never enumerates or sweeps another root; `trash_in` preflights that snapshot
+for read-only and unusable roots before the first rename (2026-12-04). Both
+paths are unit tested with synthetic mount tables.
 
 ### F-A6 — MEDIUM — tar/zip extraction silently skipped non-regular entries — FIXED
 TAR extraction skipped symlink/hardlink/device/FIFO entries without reporting
