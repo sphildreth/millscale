@@ -89,6 +89,10 @@ pub struct Args {
     /// Render a synthetic discovery report instead of touching the network
     /// (documentation/test harness only).
     pub discovery_fixture: Option<PathBuf>,
+    /// Headless search benchmark: root directory, query and name/content mode.
+    pub search_bench: Option<PathBuf>,
+    pub search_query: Option<String>,
+    pub search_content: bool,
     /// Explicit logical scale override for scaling validation.
     pub ui_scale: Option<f32>,
     /// Window-system backend selection (`auto` prefers Wayland only on a
@@ -119,6 +123,10 @@ pub enum ScriptStep {
     AssertOverlay(String),
     AssertMessage(String),
     AssertOpenWithMin(usize),
+    /// At least this many live recursive-search results.
+    AssertSearchMin(usize),
+    /// Whether the simple "Search inside files" option is enabled.
+    AssertSearchContents(bool),
     AssertDefault(String),
     AssertExists(PathBuf),
     Note(String),
@@ -172,6 +180,9 @@ impl Default for Args {
             script_log: None,
             xdnd_drag: None,
             discovery_fixture: None,
+            search_bench: None,
+            search_query: None,
+            search_content: false,
             ui_scale: None,
             backend: BackendKind::Auto,
         }
@@ -290,6 +301,9 @@ pub fn parse_args() -> Args {
             }
             "--script-log" => a.script_log = val().map(PathBuf::from),
             "--discovery-fixture" => a.discovery_fixture = val().map(PathBuf::from),
+            "--search-bench" => a.search_bench = val().map(PathBuf::from),
+            "--search-query" => a.search_query = val(),
+            "--search-content" => a.search_content = true,
             "--ui-scale" => a.ui_scale = val().and_then(|v| v.parse().ok()),
             "--backend" => {
                 a.backend = match val().as_deref() {
@@ -366,7 +380,7 @@ fn script_key(name: &str) -> Option<ScriptStep> {
             '+' as u32
         }
         "minus" => '-' as u32,
-        f if f.starts_with('f') && f.len() <= 3 => {
+        f if f.starts_with('f') && f.len() >= 2 && f.len() <= 3 => {
             let n: u32 = f[1..].parse().ok()?;
             if !(1..=12).contains(&n) {
                 return None;
@@ -467,6 +481,15 @@ fn parse_script(text: &str) -> Result<Vec<ScriptStep>, String> {
                 rest.parse()
                     .map_err(|_| format!("line {at}: expected a count"))?,
             ),
+            "assert-search-min" => ScriptStep::AssertSearchMin(
+                rest.parse()
+                    .map_err(|_| format!("line {at}: expected a count"))?,
+            ),
+            "assert-search-contents" => ScriptStep::AssertSearchContents(match rest {
+                "on" | "true" | "yes" => true,
+                "off" | "false" | "no" => false,
+                _ => return Err(format!("line {at}: assert-search-contents on|off")),
+            }),
             "assert-default" => ScriptStep::AssertDefault(rest.to_string()),
             "assert-exists" => ScriptStep::AssertExists(PathBuf::from(rest)),
             "note" => ScriptStep::Note(rest.to_string()),
@@ -526,6 +549,47 @@ fn fixture_discovery(path: &Path) -> Vec<crate::discover::Share> {
     out
 }
 
+/// Headless search benchmark used for the MS-115 performance evidence. It reads
+/// only the explicit root and never writes anywhere.
+pub fn run_search_bench(args: &Args, root: PathBuf) {
+    let text = args.search_query.clone().unwrap_or_default();
+    let content = args.search_content;
+    let query = crate::search::Query {
+        root,
+        name: if content { String::new() } else { text.clone() },
+        content: if content { text.clone() } else { String::new() },
+        content_optional: false,
+        include_dirs: true,
+        include_hidden: false,
+        recursive: true,
+        same_filesystem: true,
+        ..crate::search::Query::default()
+    };
+    if let Err(e) = query.validate() {
+        eprintln!("millscale: search bench: {e}");
+        std::process::exit(2);
+    }
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    let (hits, summary) =
+        crate::search::run_to_completion(query.clone(), &cancel, crate::search::Limits::default());
+    let secs = (summary.elapsed_ms / 1000.0).max(0.000_001);
+    println!(
+        "search-bench root={} kind={} query={:?} hits={} visited={} unreadable={} binary={} too_large={} truncated={} limit={:?} elapsed_ms={:.3} hits_per_s={:.1}",
+        query.root.display(),
+        if content { "content" } else { "name" },
+        text,
+        summary.hits,
+        summary.progress.visited,
+        summary.progress.unreadable,
+        summary.progress.binary,
+        summary.progress.too_large,
+        summary.truncated,
+        summary.limit,
+        summary.elapsed_ms,
+        hits.len() as f64 / secs
+    );
+}
+
 fn overlay_name(o: Overlay) -> &'static str {
     match o {
         Overlay::None => "none",
@@ -545,6 +609,7 @@ fn overlay_name(o: Overlay) -> &'static str {
         Overlay::ActionPick => "action-pick",
         Overlay::OpenWith => "open-with",
         Overlay::Discovery => "discovery",
+        Overlay::Search => "search",
     }
 }
 
@@ -564,7 +629,7 @@ usage: millscale [options]
   --no-cache               run without the persistent thumbnail cache
   --clear-cache            clear a Millscale-owned cache directory at startup
   --exit-after SECS        exit automatically (scripted runs)
-  --overlay NAME           open palette|settings|quick|viewer|props|about|help|diagnostics|openwith
+  --overlay NAME           open palette|settings|quick|viewer|props|about|help|diagnostics|openwith|search
   --settings-cat N         open Settings on category N (capture harness)
   --copy-path              copy the selected path once after listing (test harness)
   --copy-kind KIND         full|filename|parent|directory (test harness)
@@ -622,6 +687,7 @@ pub enum Overlay {
     ActionPick,
     OpenWith,
     Discovery,
+    Search,
 }
 
 /// Visible rows in the Open With chooser before it scrolls.
@@ -655,6 +721,260 @@ pub fn sanitize_edit_input(raw: &str) -> String {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SearchMode {
+    Simple,
+    Advanced,
+}
+
+/// Text fields in the Search overlay. One `EditTarget` variant maps each field to
+/// the shared inline editor.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SearchField {
+    Simple,
+    Name,
+    Content,
+    Types,
+    Min,
+    Max,
+}
+
+/// Focusable controls. Text focus owns an `Edit`; checkbox/button focus does not,
+/// so Space and Enter can toggle or run without inserting characters.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SearchFocus {
+    SimpleQuery,
+    SimpleRecursive,
+    SimpleContents,
+    SimpleHidden,
+    AdvName,
+    AdvContent,
+    AdvTypes,
+    AdvMin,
+    AdvMax,
+    AdvCase,
+    AdvWord,
+    AdvPath,
+    AdvDirs,
+    AdvHidden,
+    AdvRecursive,
+    AdvSameFilesystem,
+    Run,
+    Results,
+}
+
+impl SearchFocus {
+    pub fn text_field(self) -> Option<SearchField> {
+        match self {
+            Self::SimpleQuery => Some(SearchField::Simple),
+            Self::AdvName => Some(SearchField::Name),
+            Self::AdvContent => Some(SearchField::Content),
+            Self::AdvTypes => Some(SearchField::Types),
+            Self::AdvMin => Some(SearchField::Min),
+            Self::AdvMax => Some(SearchField::Max),
+            _ => None,
+        }
+    }
+}
+
+/// Live search state. The worker owns the walk; this state owns the bounded
+/// batches that have arrived and the form values the user is editing.
+pub struct SearchState {
+    pub root: PathBuf,
+    pub mode: SearchMode,
+    pub focus: SearchFocus,
+    pub simple: String,
+    pub simple_contents: bool,
+    pub name: String,
+    pub content: String,
+    pub types: String,
+    pub min_kib: String,
+    pub max_kib: String,
+    pub case_sensitive: bool,
+    pub whole_word: bool,
+    pub match_path: bool,
+    pub include_dirs: bool,
+    pub include_hidden: bool,
+    pub recursive: bool,
+    pub same_filesystem: bool,
+    pub running: bool,
+    /// Form changed since the last run; the status line says so.
+    pub dirty: bool,
+    pub cancel: Arc<std::sync::atomic::AtomicBool>,
+    pub rx: Option<Receiver<crate::search::Event>>,
+    pub hits: Vec<crate::search::Hit>,
+    pub progress: crate::search::Progress,
+    pub summary: Option<crate::search::Summary>,
+    pub error: Option<String>,
+    pub sel: usize,
+    pub scroll: usize,
+    pub started: Instant,
+    pub elapsed_ms: f64,
+}
+
+impl SearchState {
+    pub fn new(root: PathBuf, include_hidden: bool) -> Self {
+        Self {
+            root,
+            mode: SearchMode::Simple,
+            focus: SearchFocus::SimpleQuery,
+            simple: String::new(),
+            simple_contents: false,
+            name: String::new(),
+            content: String::new(),
+            types: String::new(),
+            min_kib: String::new(),
+            max_kib: String::new(),
+            case_sensitive: false,
+            whole_word: false,
+            match_path: false,
+            include_dirs: true,
+            include_hidden,
+            recursive: true,
+            same_filesystem: true,
+            running: false,
+            dirty: false,
+            cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            rx: None,
+            hits: Vec::new(),
+            progress: crate::search::Progress::default(),
+            summary: None,
+            error: None,
+            sel: 0,
+            scroll: 0,
+            started: Instant::now(),
+            elapsed_ms: 0.0,
+        }
+    }
+
+    pub fn field_text(&self, field: SearchField) -> &str {
+        match field {
+            SearchField::Simple => &self.simple,
+            SearchField::Name => &self.name,
+            SearchField::Content => &self.content,
+            SearchField::Types => &self.types,
+            SearchField::Min => &self.min_kib,
+            SearchField::Max => &self.max_kib,
+        }
+    }
+
+    pub fn field_mut(&mut self, field: SearchField) -> &mut String {
+        match field {
+            SearchField::Simple => &mut self.simple,
+            SearchField::Name => &mut self.name,
+            SearchField::Content => &mut self.content,
+            SearchField::Types => &mut self.types,
+            SearchField::Min => &mut self.min_kib,
+            SearchField::Max => &mut self.max_kib,
+        }
+    }
+
+    pub fn is_checked(&self, focus: SearchFocus) -> Option<bool> {
+        match focus {
+            SearchFocus::SimpleRecursive | SearchFocus::AdvRecursive => Some(self.recursive),
+            SearchFocus::SimpleContents => Some(self.simple_contents),
+            SearchFocus::SimpleHidden | SearchFocus::AdvHidden => Some(self.include_hidden),
+            SearchFocus::AdvCase => Some(self.case_sensitive),
+            SearchFocus::AdvWord => Some(self.whole_word),
+            SearchFocus::AdvPath => Some(self.match_path),
+            SearchFocus::AdvDirs => Some(self.include_dirs),
+            SearchFocus::AdvSameFilesystem => Some(self.same_filesystem),
+            _ => None,
+        }
+    }
+
+    pub fn toggle(&mut self, focus: SearchFocus) {
+        match focus {
+            SearchFocus::SimpleRecursive | SearchFocus::AdvRecursive => {
+                self.recursive = !self.recursive;
+            }
+            SearchFocus::SimpleContents => self.simple_contents = !self.simple_contents,
+            SearchFocus::SimpleHidden | SearchFocus::AdvHidden => {
+                self.include_hidden = !self.include_hidden;
+            }
+            SearchFocus::AdvCase => self.case_sensitive = !self.case_sensitive,
+            SearchFocus::AdvWord => self.whole_word = !self.whole_word,
+            SearchFocus::AdvPath => self.match_path = !self.match_path,
+            SearchFocus::AdvDirs => self.include_dirs = !self.include_dirs,
+            SearchFocus::AdvSameFilesystem => self.same_filesystem = !self.same_filesystem,
+            _ => return,
+        }
+        self.dirty = true;
+        self.error = None;
+    }
+
+    pub fn focus_order(&self) -> Vec<SearchFocus> {
+        match self.mode {
+            SearchMode::Simple => vec![
+                SearchFocus::SimpleQuery,
+                SearchFocus::SimpleRecursive,
+                SearchFocus::SimpleContents,
+                SearchFocus::SimpleHidden,
+                SearchFocus::Run,
+                SearchFocus::Results,
+            ],
+            SearchMode::Advanced => vec![
+                SearchFocus::AdvName,
+                SearchFocus::AdvContent,
+                SearchFocus::AdvTypes,
+                SearchFocus::AdvMin,
+                SearchFocus::AdvMax,
+                SearchFocus::AdvCase,
+                SearchFocus::AdvWord,
+                SearchFocus::AdvPath,
+                SearchFocus::AdvDirs,
+                SearchFocus::AdvHidden,
+                SearchFocus::AdvRecursive,
+                SearchFocus::AdvSameFilesystem,
+                SearchFocus::Run,
+                SearchFocus::Results,
+            ],
+        }
+    }
+
+    pub fn query(&self) -> crate::search::Query {
+        let parse = |s: &str| s.trim().parse::<u64>().unwrap_or(0);
+        match self.mode {
+            SearchMode::Simple => crate::search::Query {
+                root: self.root.clone(),
+                name: self.simple.clone(),
+                content: if self.simple_contents {
+                    self.simple.clone()
+                } else {
+                    String::new()
+                },
+                content_optional: true,
+                types: String::new(),
+                min_kib: 0,
+                max_kib: 0,
+                case_sensitive: false,
+                whole_word: false,
+                match_path: false,
+                include_dirs: true,
+                include_hidden: self.include_hidden,
+                recursive: self.recursive,
+                same_filesystem: true,
+            },
+            SearchMode::Advanced => crate::search::Query {
+                root: self.root.clone(),
+                name: self.name.clone(),
+                content: self.content.clone(),
+                content_optional: false,
+                types: self.types.clone(),
+                min_kib: parse(&self.min_kib),
+                max_kib: parse(&self.max_kib),
+                case_sensitive: self.case_sensitive,
+                whole_word: self.whole_word,
+                match_path: self.match_path,
+                include_dirs: self.include_dirs,
+                include_hidden: self.include_hidden,
+                recursive: self.recursive,
+                same_filesystem: self.same_filesystem,
+            },
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum EditTarget {
     Path,
     Filter,
@@ -677,6 +997,7 @@ pub enum EditTarget {
     AddNetwork,
     WorkspaceDelete,
     OpenWithSearch,
+    Search(SearchField),
 }
 
 pub struct Edit {
@@ -702,6 +1023,7 @@ pub fn edit_target_is_inline(target: EditTarget) -> bool {
             | EditTarget::HelpSearch
             | EditTarget::KeyboardSearch
             | EditTarget::OpenWithSearch
+            | EditTarget::Search(_)
     )
 }
 
@@ -1025,6 +1347,7 @@ pub enum Tool {
     Up,
     Home,
     Filter,
+    Search,
     ViewList,
     ViewGrid,
     Layout,
@@ -1176,6 +1499,10 @@ pub struct App {
     pub action_pick: Option<ActionPickState>,
     pub open_with: Option<OpenWithState>,
     pub discovery: Option<DiscoveryState>,
+    pub search: Option<SearchState>,
+    /// A search result asked the active tab to select this raw file name after
+    /// the directory scan completes.
+    pending_reveal: Option<(TabId, PathBuf, Vec<u8>)>,
     foreign_paste_pending: bool,
     /// A `Ctrl+V` in a text field is waiting for the system clipboard owner to
     /// deliver plain text. The reply arrives as a SelectionNotify (X11) or
@@ -1429,6 +1756,8 @@ impl App {
             action_pick: None,
             open_with: None,
             discovery: None,
+            search: None,
+            pending_reveal: None,
             foreign_paste_pending: false,
             text_paste_pending: false,
             op_tx,
@@ -2137,6 +2466,7 @@ impl App {
             Cmd::OpenExternal => self.open_external(),
             Cmd::OpenWith => self.open_open_with(),
             Cmd::DiscoverShares => self.open_discovery(),
+            Cmd::FindFiles => self.open_search(),
             Cmd::Dismiss => self.dismiss(),
             Cmd::SortName => self.set_sort_field(SortKey::Name),
             Cmd::SortSize => self.set_sort_field(SortKey::Size),
@@ -3030,6 +3360,11 @@ impl App {
                 .map(|t| t.filter.clone())
                 .unwrap_or_default(),
             EditTarget::Palette | EditTarget::OpenWithSearch => String::new(),
+            EditTarget::Search(field) => self
+                .search
+                .as_ref()
+                .map(|s| s.field_text(field).to_string())
+                .unwrap_or_default(),
             EditTarget::HelpSearch => self.help_query.clone(),
             EditTarget::AddNetwork => String::new(),
             EditTarget::KeyboardSearch => self.settings_ui.kb_search.clone(),
@@ -3162,6 +3497,11 @@ impl App {
             }
             EditTarget::HelpSearch => self.help_query = edit.saved,
             EditTarget::KeyboardSearch => self.settings_ui.kb_search = edit.saved,
+            EditTarget::Search(field) => {
+                if let Some(st) = &mut self.search {
+                    *st.field_mut(field) = edit.saved;
+                }
+            }
             _ => {}
         }
         self.invalidate_all();
@@ -3216,6 +3556,10 @@ impl App {
             }
             EditTarget::Palette => {
                 self.run_palette_selection();
+            }
+            EditTarget::Search(_) => {
+                // The text is applied live; the caller decides whether Enter
+                // starts a run (the edit key path) or only commits the field.
             }
             EditTarget::OpenWithSearch => {
                 self.open_with_launch();
@@ -4824,6 +5168,651 @@ impl App {
         (0..max_rows)
             .map(|i| Rect::new(r.x + 12, top + i as i32 * row_h, r.w - 24, row_h - 2))
             .collect()
+    }
+
+    // ------------------------------------------------------------ search
+
+    /// Open the recursive find overlay rooted at the active directory. A pane
+    /// filter is carried over as the initial query: the most common reason to
+    /// search is "where is the file I was just filtering for?".
+    fn open_search(&mut self) {
+        let root = self
+            .active_tab()
+            .map(|t| t.cwd.clone())
+            .unwrap_or_else(|| PathBuf::from("/"));
+        let filter = self
+            .active_tab()
+            .map(|t| t.filter.clone())
+            .unwrap_or_default();
+        let hidden = self
+            .active_tab()
+            .map(|t| t.show_hidden)
+            .unwrap_or(self.cfg.show_hidden);
+        let mut st = SearchState::new(root, hidden);
+        st.simple = filter;
+        self.search = Some(st);
+        self.overlay = Overlay::Search;
+        self.edit = None;
+        self.focus_search(SearchFocus::SimpleQuery);
+        self.invalidate_all();
+    }
+
+    fn start_search_edit(&mut self, field: SearchField) {
+        let Some(st) = &self.search else { return };
+        let text = st.field_text(field).to_string();
+        self.edit = Some(Edit {
+            target: EditTarget::Search(field),
+            cursor: text.chars().count(),
+            saved: text.clone(),
+            text,
+            select_all: false,
+        });
+        self.invalidate_all();
+    }
+
+    fn focus_search(&mut self, focus: SearchFocus) {
+        if let Some(st) = &mut self.search {
+            st.focus = focus;
+        }
+        if let Some(field) = focus.text_field() {
+            self.start_search_edit(field);
+        } else {
+            self.edit = None;
+            self.invalidate_all();
+        }
+    }
+
+    fn search_cycle(&mut self, delta: isize) {
+        let Some(st) = &self.search else { return };
+        let order = st.focus_order();
+        let Some(pos) = order.iter().position(|f| *f == st.focus) else {
+            return;
+        };
+        let next = order[(pos as isize + delta).rem_euclid(order.len() as isize) as usize];
+        self.focus_search(next);
+    }
+
+    fn search_set_mode(&mut self, mode: SearchMode) {
+        let focus = match mode {
+            SearchMode::Simple => SearchFocus::SimpleQuery,
+            SearchMode::Advanced => SearchFocus::AdvName,
+        };
+        if let Some(st) = &mut self.search {
+            if st.mode != mode {
+                st.mode = mode;
+                st.dirty = true;
+            }
+            st.focus = focus;
+        }
+        self.focus_search(focus);
+    }
+
+    /// Start (or restart) a run. The old worker is cancelled and its receiver
+    /// dropped before the new one is created; results from either generation can
+    /// never be mixed into the new listing.
+    fn start_search(&mut self) {
+        self.edit = None;
+        let error = {
+            let Some(st) = &self.search else { return };
+            let mut error = None;
+            if st.mode == SearchMode::Advanced {
+                for (label, text) in [("Minimum", &st.min_kib), ("Maximum", &st.max_kib)] {
+                    if !text.trim().is_empty() && text.trim().parse::<u64>().is_err() {
+                        error = Some(format!("{label} size must be a whole number of KiB"));
+                    }
+                }
+            }
+            error.or_else(|| st.query().validate().err())
+        };
+        if let Some(error) = error {
+            if let Some(st) = &mut self.search {
+                st.error = Some(error);
+                st.dirty = false;
+            }
+            self.invalidate_all();
+            return;
+        }
+        let Some(st) = &mut self.search else { return };
+        if st.running {
+            st.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+            st.rx = None;
+        }
+        let query = st.query();
+        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (tx, rx) = mpsc::sync_channel(8);
+        st.cancel = cancel.clone();
+        st.rx = Some(rx);
+        st.hits.clear();
+        st.progress = crate::search::Progress::default();
+        st.summary = None;
+        st.error = None;
+        st.sel = 0;
+        st.scroll = 0;
+        st.elapsed_ms = 0.0;
+        st.started = Instant::now();
+        st.running = true;
+        st.dirty = false;
+        st.focus = SearchFocus::Results;
+        self.tel.search_content_mode = !query.content.trim().is_empty();
+        self.tel.search_recursive = query.recursive;
+        self.tel.search_running = true;
+        self.tel.search_hits = 0;
+        self.tel.search_visited = 0;
+        self.tel.search_binary = 0;
+        self.tel.search_too_large = 0;
+        self.tel.search_elapsed_ms = 0.0;
+        let waker = self.x.waker();
+        let spawned = std::thread::Builder::new()
+            .name("ms-search".into())
+            .spawn(move || {
+                crate::search::run(query, &cancel, move || waker.wake(), tx);
+            });
+        if let Err(e) = spawned
+            && let Some(st) = &mut self.search
+        {
+            st.running = false;
+            st.error = Some(format!("cannot start search: {e}"));
+        }
+        self.invalidate_all();
+    }
+
+    /// The Run control is a Start/Stop toggle: while a run is in flight it
+    /// cancels promptly, keeps the partial results and reports "cancelled".
+    fn search_run_or_stop(&mut self) {
+        let running = self.search.as_ref().is_some_and(|s| s.running);
+        if running {
+            self.stop_search();
+        } else {
+            self.start_search();
+        }
+    }
+
+    fn stop_search(&mut self) {
+        let Some(st) = &mut self.search else { return };
+        st.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        st.rx = None;
+        st.running = false;
+        self.tel.search_running = false;
+        st.summary = Some(crate::search::Summary {
+            hits: st.hits.len(),
+            progress: st.progress,
+            cancelled: true,
+            truncated: false,
+            limit: None,
+            elapsed_ms: st.started.elapsed().as_secs_f64() * 1000.0,
+            error: None,
+        });
+        self.invalidate_all();
+    }
+
+    fn close_search(&mut self) {
+        if let Some(st) = &self.search {
+            st.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        self.search = None;
+        self.tel.search_running = false;
+        if self.overlay == Overlay::Search {
+            self.overlay = Overlay::None;
+        }
+        if self
+            .edit
+            .as_ref()
+            .is_some_and(|e| matches!(e.target, EditTarget::Search(_)))
+        {
+            self.edit = None;
+        }
+        self.invalidate_all();
+    }
+
+    /// Drain a bounded number of worker events per tick. The worker wakes the
+    /// loop after every send, so this is event-driven while results stream and
+    /// never blocks.
+    fn poll_search(&mut self) {
+        use std::sync::mpsc::TryRecvError;
+        let mut events = Vec::new();
+        let mut disconnected = false;
+        if let Some(st) = &mut self.search {
+            if let Some(rx) = &st.rx {
+                for _ in 0..16 {
+                    match rx.try_recv() {
+                        Ok(event) => events.push(event),
+                        Err(TryRecvError::Empty) => break,
+                        Err(TryRecvError::Disconnected) => {
+                            disconnected = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            st.elapsed_ms = st.started.elapsed().as_secs_f64() * 1000.0;
+        }
+        if events.is_empty() && !disconnected {
+            return;
+        }
+        let mut appended = false;
+        if let Some(st) = &mut self.search {
+            for event in events {
+                match event {
+                    crate::search::Event::Batch { hits, progress } => {
+                        st.progress = progress;
+                        let room = crate::search::MAX_HITS.saturating_sub(st.hits.len());
+                        if room > 0 {
+                            appended |= !hits.is_empty();
+                            st.hits.extend(hits.into_iter().take(room));
+                        }
+                    }
+                    crate::search::Event::Progress(progress) => st.progress = progress,
+                    crate::search::Event::Done(summary) => {
+                        st.running = false;
+                        st.elapsed_ms = summary.elapsed_ms;
+                        st.progress = summary.progress;
+                        st.summary = Some(summary);
+                        st.rx = None;
+                    }
+                    crate::search::Event::Failed(error) => {
+                        st.running = false;
+                        st.error = Some(error);
+                        st.rx = None;
+                    }
+                }
+            }
+            if disconnected && st.running {
+                st.running = false;
+                st.rx = None;
+                if st.summary.is_none() && st.error.is_none() {
+                    st.error = Some("The search worker stopped unexpectedly".into());
+                }
+            }
+            st.sel = st.sel.min(st.hits.len().saturating_sub(1));
+            let _ = appended;
+        }
+        if let Some(st) = &self.search {
+            self.tel.search_hits = st.hits.len();
+            self.tel.search_visited = st.progress.visited;
+            self.tel.search_binary = st.progress.binary;
+            self.tel.search_too_large = st.progress.too_large;
+            self.tel.search_elapsed_ms = st.elapsed_ms;
+            self.tel.search_running = st.running;
+        }
+        self.invalidate_all();
+    }
+
+    fn search_move(&mut self, delta: isize) {
+        let visible = self.search_layout().result_rows.len().max(1);
+        let Some(st) = &mut self.search else { return };
+        let n = st.hits.len();
+        if n == 0 {
+            return;
+        }
+        st.sel = (st.sel as isize + delta).clamp(0, n as isize - 1) as usize;
+        if st.sel < st.scroll {
+            st.scroll = st.sel;
+        } else if st.sel >= st.scroll + visible {
+            st.scroll = st.sel + 1 - visible;
+        }
+        self.invalidate_all();
+    }
+
+    fn search_activate_focus(&mut self) {
+        let Some(focus) = self.search.as_ref().map(|s| s.focus) else {
+            return;
+        };
+        match focus {
+            SearchFocus::Run => self.search_run_or_stop(),
+            SearchFocus::Results => self.search_choose(),
+            _ => {
+                if let Some(st) = &mut self.search {
+                    st.toggle(focus);
+                }
+                self.invalidate_all();
+            }
+        }
+    }
+
+    fn search_choose(&mut self) {
+        let Some(hit) = self
+            .search
+            .as_ref()
+            .and_then(|s| s.hits.get(s.sel))
+            .cloned()
+        else {
+            return;
+        };
+        self.reveal_hit(hit);
+    }
+
+    /// Reveal a result in the active tab. Directories are opened; a file's
+    /// parent is opened and the file is selected by raw bytes after the scan.
+    fn reveal_hit(&mut self, hit: crate::search::Hit) {
+        let directory = hit.is_dir;
+        let name = hit.file_name();
+        let path = hit.path;
+        let parent = path
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| path.clone());
+        let Some(key) = self.active_tab_key() else {
+            return;
+        };
+        self.close_search();
+        if directory {
+            self.navigate(path);
+            self.set_msg(&format!("Opened {name}"), false);
+            return;
+        }
+        let raw = path
+            .file_name()
+            .map(|n| n.as_bytes().to_vec())
+            .unwrap_or_default();
+        if self.active_tab().is_some_and(|t| t.cwd == parent) {
+            self.select_raw_name(key, &raw);
+        } else {
+            self.pending_reveal = Some((key, parent.clone(), raw));
+            self.load_tab(key, parent, true);
+        }
+        self.set_msg(&format!("Selected {name}"), false);
+    }
+
+    fn select_raw_name(&mut self, key: TabId, name: &[u8]) {
+        let mut found = false;
+        if let Some(tab) = self.tab_by_key_mut(key)
+            && let Some(pos) = (0..tab.len()).find(|&i| tab.raw_name(i) == name)
+        {
+            tab.fresh_load = false;
+            tab.selected.clear();
+            tab.sel = pos;
+            tab.anchor = None;
+            tab.select_cursor();
+            found = true;
+        }
+        if found {
+            self.ensure_visible(self.active);
+            self.invalidate_all();
+        } else {
+            self.set_msg("The found item is no longer in this folder", true);
+        }
+    }
+
+    fn search_click(&mut self, x: i32, y: i32) {
+        let layout = self.search_layout();
+        if self.point_in_close(x, y) || !layout.dialog.contains(x, y) {
+            self.close_search();
+            return;
+        }
+        if layout.simple_tab.contains(x, y) {
+            self.search_set_mode(SearchMode::Simple);
+            return;
+        }
+        if layout.advanced_tab.contains(x, y) {
+            self.search_set_mode(SearchMode::Advanced);
+            return;
+        }
+        if layout.run.contains(x, y) {
+            self.edit = None;
+            self.search_run_or_stop();
+            return;
+        }
+        if layout.close.contains(x, y) {
+            self.close_search();
+            return;
+        }
+        for (focus, rect) in &layout.options {
+            if rect.contains(x, y) {
+                if let Some(st) = &mut self.search {
+                    st.focus = *focus;
+                    st.toggle(*focus);
+                }
+                self.edit = None;
+                self.invalidate_all();
+                return;
+            }
+        }
+        for (i, rect) in layout.result_rows.iter().enumerate() {
+            if rect.contains(x, y) {
+                let scroll = self.search.as_ref().map(|s| s.scroll).unwrap_or(0);
+                if let Some(st) = &mut self.search {
+                    let idx = scroll + i;
+                    if idx < st.hits.len() {
+                        st.sel = idx;
+                    }
+                    st.focus = SearchFocus::Results;
+                }
+                self.edit = None;
+                self.search_choose();
+                return;
+            }
+        }
+        let fields = [
+            (
+                SearchField::Simple,
+                layout.simple_query,
+                SearchFocus::SimpleQuery,
+            ),
+            (SearchField::Name, layout.name, SearchFocus::AdvName),
+            (
+                SearchField::Content,
+                layout.content,
+                SearchFocus::AdvContent,
+            ),
+            (SearchField::Types, layout.types, SearchFocus::AdvTypes),
+            (SearchField::Min, layout.min, SearchFocus::AdvMin),
+            (SearchField::Max, layout.max, SearchFocus::AdvMax),
+        ];
+        for (field, rect, focus) in fields {
+            if rect.is_some_and(|r| r.contains(x, y)) {
+                if let Some(st) = &mut self.search {
+                    st.focus = focus;
+                }
+                self.start_search_edit(field);
+                return;
+            }
+        }
+        self.invalidate_all();
+    }
+
+    pub fn search_rect(&self) -> Rect {
+        let avail_w = (self.x.w as i32 - 40).max(320);
+        let avail_h = (self.x.h as i32 - 40).max(280);
+        let want_w = ((self.x.w as f32 * 0.78) as i32).clamp(560.min(avail_w), avail_w);
+        let want_h = ((self.x.h as f32 * 0.86) as i32).clamp(430.min(avail_h), avail_h);
+        Rect::new(
+            (self.x.w as i32 - want_w) / 2,
+            (self.x.h as i32 - want_h) / 2,
+            want_w,
+            want_h,
+        )
+    }
+
+    /// One geometry definition for painting and hit testing. Text-field rects are
+    /// `Some` only in the mode that owns them.
+    pub fn search_layout(&self) -> SearchLayout {
+        let r = self.search_rect();
+        let pad = 16;
+        let inner_x = r.x + pad;
+        let inner_w = (r.w - pad * 2).max(1);
+        let tabs_y = r.y + 58;
+        let tab_w = 104;
+        let tab_h = 30;
+        let simple_tab = Rect::new(inner_x, tabs_y, tab_w, tab_h);
+        let advanced_tab = Rect::new(inner_x + tab_w + 8, tabs_y, tab_w, tab_h);
+        let mut y = tabs_y + tab_h + 12;
+        let mut options: Vec<(SearchFocus, Rect)> = Vec::new();
+        let mut simple_query = None;
+        let (mut name, mut content, mut types, mut min, mut max) = (None, None, None, None, None);
+        match self.search.as_ref().map(|s| s.mode) {
+            Some(SearchMode::Advanced) => {
+                let half = (inner_w - 12) / 2;
+                name = Some(Rect::new(inner_x, y, half, 36));
+                content = Some(Rect::new(inner_x + half + 12, y, inner_w - half - 12, 36));
+                y += 44;
+                let types_w = inner_w * 45 / 100;
+                let rest = inner_w - types_w - 16;
+                let size_w = rest / 2;
+                types = Some(Rect::new(inner_x, y, types_w, 36));
+                min = Some(Rect::new(inner_x + types_w + 8, y, size_w, 36));
+                max = Some(Rect::new(
+                    inner_x + types_w + 8 + size_w + 8,
+                    y,
+                    inner_w - types_w - 16 - size_w - 8,
+                    36,
+                ));
+                y += 44;
+                let col_w = (inner_w - 12) / 2;
+                let items = [
+                    (SearchFocus::AdvCase, "Case sensitive"),
+                    (SearchFocus::AdvWord, "Whole word"),
+                    (SearchFocus::AdvPath, "Match full path"),
+                    (SearchFocus::AdvDirs, "Include folders"),
+                    (SearchFocus::AdvHidden, "Include hidden"),
+                    (SearchFocus::AdvRecursive, "Subfolders"),
+                    (SearchFocus::AdvSameFilesystem, "Stay on filesystem"),
+                ];
+                for (i, (focus, _)) in items.iter().enumerate() {
+                    let col = i % 2;
+                    let row = i / 2;
+                    options.push((
+                        *focus,
+                        Rect::new(
+                            inner_x + col as i32 * (col_w + 12),
+                            y + row as i32 * 27,
+                            col_w,
+                            26,
+                        ),
+                    ));
+                }
+                y += 4 * 27 + 2;
+            }
+            _ => {
+                simple_query = Some(Rect::new(inner_x, y, inner_w, 40));
+                y += 48;
+                let cw = inner_w / 3;
+                options.push((
+                    SearchFocus::SimpleRecursive,
+                    Rect::new(inner_x, y, cw - 6, 28),
+                ));
+                options.push((
+                    SearchFocus::SimpleContents,
+                    Rect::new(inner_x + cw, y, cw - 6, 28),
+                ));
+                options.push((
+                    SearchFocus::SimpleHidden,
+                    Rect::new(inner_x + cw * 2, y, cw - 6, 28),
+                ));
+                y += 34;
+            }
+        }
+        let footer_h = 46;
+        let results_top = y + 2;
+        let results_h = (r.bottom() - footer_h - results_top).max(44);
+        let results = Rect::new(inner_x, results_top, inner_w, results_h);
+        let row_h = 44;
+        let visible = (results_h / row_h).max(1) as usize;
+        let result_rows = (0..visible)
+            .map(|i| {
+                Rect::new(
+                    results.x,
+                    results.y + i as i32 * row_h,
+                    results.w,
+                    row_h - 2,
+                )
+            })
+            .collect();
+        let close = Rect::new(inner_x, r.bottom() - 38, 96, 30);
+        let run = Rect::new(r.right() - pad - 120, r.bottom() - 38, 120, 30);
+        let status = Rect::new(
+            close.right() + 8,
+            r.bottom() - 35,
+            (run.x - close.right() - 16).max(1),
+            24,
+        );
+        SearchLayout {
+            dialog: r,
+            simple_tab,
+            advanced_tab,
+            simple_query,
+            name,
+            content,
+            types,
+            min,
+            max,
+            options,
+            results,
+            result_rows,
+            run,
+            close,
+            status,
+        }
+    }
+
+    /// Short human-readable run state for the overlay footer.
+    pub fn search_status(&self) -> String {
+        let Some(st) = &self.search else {
+            return String::new();
+        };
+        if let Some(error) = st
+            .error
+            .as_ref()
+            .or_else(|| st.summary.as_ref().and_then(|s| s.error.as_ref()))
+        {
+            return format!("Search failed: {error}");
+        }
+        let progress = &st.progress;
+        let visited = format!("{} visited", progress.visited);
+        let extras = {
+            let mut parts = Vec::new();
+            if progress.binary > 0 {
+                parts.push(format!("{} binary", progress.binary));
+            }
+            if progress.too_large > 0 {
+                parts.push(format!("{} too large", progress.too_large));
+            }
+            if progress.unreadable > 0 {
+                parts.push(format!("{} unreadable", progress.unreadable));
+            }
+            if progress.depth_limited > 0 {
+                parts.push(format!("{} too deep", progress.depth_limited));
+            }
+            if parts.is_empty() {
+                String::new()
+            } else {
+                format!(" · {}", parts.join(", "))
+            }
+        };
+        if st.running {
+            return format!(
+                "Searching… {} result(s) · {visited}{extras} · {:.1} s{}",
+                st.hits.len(),
+                st.elapsed_ms / 1000.0,
+                if st.dirty {
+                    " · changed, Tab to Search to restart"
+                } else {
+                    ""
+                }
+            );
+        }
+        if st.dirty {
+            return format!(
+                "Form changed · press Enter to search · {} result(s) from the previous run",
+                st.hits.len()
+            );
+        }
+        if let Some(summary) = &st.summary {
+            if summary.cancelled {
+                return format!("Cancelled · {} result(s) · {visited}{extras}", summary.hits);
+            }
+            if summary.truncated {
+                return format!(
+                    "Stopped at {} · {} result(s) · {visited}{extras}",
+                    summary.limit.unwrap_or("a limit"),
+                    summary.hits
+                );
+            }
+            return format!(
+                "{} result(s) in {:.0} ms · {visited}{extras}",
+                summary.hits, summary.elapsed_ms
+            );
+        }
+        format!("Ready to search {} · {visited}", st.root.display())
     }
 
     /// Files-only selection for Open With, classified without an extra stat.
@@ -6462,6 +7451,7 @@ impl App {
                 Overlay::Discovery => {
                     self.discovery_move(dir as isize * 2);
                 }
+                Overlay::Search => self.search_move(dir as isize * 3),
                 Overlay::ActionPick => {
                     let n = self.action_pick_list().len();
                     if n > 0
@@ -6999,6 +7989,18 @@ impl App {
                         .map(|s| s.matches.len())
                         .unwrap_or(0);
                     self.script_assert(actual >= n, &label, &format!("matches={actual}"));
+                }
+                ScriptStep::AssertSearchMin(n) => {
+                    let actual = self.search.as_ref().map(|s| s.hits.len()).unwrap_or(0);
+                    self.script_assert(actual >= n, &label, &format!("results={actual}"));
+                }
+                ScriptStep::AssertSearchContents(want) => {
+                    let actual = self
+                        .search
+                        .as_ref()
+                        .map(|s| s.simple_contents)
+                        .unwrap_or(false);
+                    self.script_assert(actual == want, &label, &format!("contents={actual}"));
                 }
                 ScriptStep::AssertDefault(id) => {
                     let actual = self
@@ -7814,7 +8816,6 @@ impl App {
     }
 
     fn edit_key(&mut self, sym: u32, shift: bool, ctrl: bool) {
-        let _ = shift;
         if sym == 0xffbe && self.overlay == Overlay::Help {
             self.overlay = Overlay::None;
             self.edit = None;
@@ -7870,6 +8871,50 @@ impl App {
                         self.x.request_clipboard_text();
                         self.set_msg("Reading the system clipboard…", false);
                     }
+                    return;
+                }
+                _ => {}
+            }
+        }
+        // The Search overlay owns Tab, arrows and Enter while a field is
+        // focused. Everything else falls through to the shared text editor.
+        if self.overlay == Overlay::Search {
+            match sym {
+                KEY_ESCAPE => {
+                    self.edit = Some(edit);
+                    self.close_search();
+                    return;
+                }
+                KEY_RETURN => {
+                    self.edit = None;
+                    self.start_search();
+                    return;
+                }
+                KEY_TAB => {
+                    self.edit = Some(edit);
+                    self.search_cycle(if shift { -1 } else { 1 });
+                    return;
+                }
+                KEY_UP => {
+                    self.edit = Some(edit);
+                    self.search_move(-1);
+                    return;
+                }
+                KEY_DOWN => {
+                    self.edit = Some(edit);
+                    self.search_move(1);
+                    return;
+                }
+                KEY_PRIOR => {
+                    let page = self.search_layout().result_rows.len().max(1) as isize;
+                    self.edit = Some(edit);
+                    self.search_move(-page);
+                    return;
+                }
+                KEY_NEXT => {
+                    let page = self.search_layout().result_rows.len().max(1) as isize;
+                    self.edit = Some(edit);
+                    self.search_move(page);
                     return;
                 }
                 _ => {}
@@ -8047,6 +9092,13 @@ impl App {
                 }
             }
             EditTarget::Palette => self.refresh_palette(),
+            EditTarget::Search(field) => {
+                if let Some(st) = &mut self.search {
+                    *st.field_mut(field) = text;
+                    st.dirty = true;
+                    st.error = None;
+                }
+            }
             EditTarget::OpenWithSearch => {
                 if let Some(st) = &mut self.open_with {
                     st.sel = 0;
@@ -8348,6 +9400,35 @@ impl App {
                 KEY_UP => self.discovery_move(-1),
                 KEY_DOWN => self.discovery_move(1),
                 KEY_RETURN => self.discovery_choose(),
+                _ => {}
+            },
+            Overlay::Search => match sym {
+                KEY_ESCAPE => self.close_search(),
+                KEY_TAB => self.search_cycle(if shift { -1 } else { 1 }),
+                KEY_UP => self.search_move(-1),
+                KEY_DOWN => self.search_move(1),
+                KEY_PRIOR => {
+                    let page = self.search_layout().result_rows.len().max(1) as isize;
+                    self.search_move(-page);
+                }
+                KEY_NEXT => {
+                    let page = self.search_layout().result_rows.len().max(1) as isize;
+                    self.search_move(page);
+                }
+                KEY_RETURN | KEY_SPACE => self.search_activate_focus(),
+                // Typing while a checkbox, button or the result list has focus
+                // must not be swallowed: return to the primary query field and
+                // feed the same key through the shared editor.
+                sym if !ctrl && ((0x20..0x7f).contains(&sym) || sym == KEY_BACKSPACE) => {
+                    let field = if self.search.as_ref().map(|s| s.mode) == Some(SearchMode::Simple)
+                    {
+                        SearchFocus::SimpleQuery
+                    } else {
+                        SearchFocus::AdvName
+                    };
+                    self.focus_search(field);
+                    self.key(sym, shift, ctrl, false, false, false);
+                }
                 _ => {}
             },
             Overlay::OpenWith => match sym {
@@ -9199,6 +10280,7 @@ impl App {
                     self.invalidate_all();
                 }
             }
+            Overlay::Search => self.search_click(x, y),
             Overlay::Discovery => {
                 if self.point_in_close(x, y) {
                     self.close_discovery();
@@ -9278,6 +10360,7 @@ impl App {
             Overlay::ActionPick => self.action_pick_rect(),
             Overlay::OpenWith => self.open_with_rect(),
             Overlay::Discovery => self.discovery_rect(),
+            Overlay::Search => self.search_rect(),
             Overlay::Menu => return false,
             Overlay::None => return false,
         };
@@ -9452,6 +10535,7 @@ impl App {
             (Tool::Up, r.up),
             (Tool::Home, r.home),
             (Tool::Filter, r.filter),
+            (Tool::Search, r.search),
             (Tool::ViewList, r.view_list),
             (Tool::ViewGrid, r.view_grid),
             (Tool::Layout, r.layout),
@@ -9481,6 +10565,7 @@ impl App {
                 self.navigate(home);
             }
             Tool::Filter => self.start_edit(EditTarget::Filter),
+            Tool::Search => self.run_command(Cmd::FindFiles),
             Tool::ViewList => self.set_mode(Mode::Detailed),
             Tool::ViewGrid => self.set_mode(Mode::Thumbs),
             Tool::Layout => {
@@ -9551,6 +10636,10 @@ impl App {
             // Compact icon-sized filter button; its edit opens the modal
             // prompt instead of an invisible inline field.
             r.filter = Some(Rect::new(rx - bs, y, bs, h));
+            rx -= bs + 4;
+        }
+        if w >= 900 {
+            r.search = Some(Rect::new(rx - bs, y, bs, h));
             rx -= bs + 4;
         }
         r.crumb = Rect::new(x, y, (rx - x).max(96), h);
@@ -9828,6 +10917,7 @@ impl App {
                 (Cmd::CopyFiles, "Copy".into()),
                 (Cmd::CutFiles, "Cut".into()),
                 (Cmd::PasteFiles, "Paste".into()),
+                (Cmd::FindFiles, "Find files…".into()),
                 (Cmd::CopyPath, "Copy full path".into()),
                 (Cmd::CopyFilename, "Copy filename".into()),
                 (Cmd::CopyParent, "Copy parent path".into()),
@@ -10213,6 +11303,7 @@ impl App {
             || self.trash_loading
             || self.open_with.is_some()
             || self.discovery.is_some()
+            || self.search.as_ref().is_some_and(|s| s.running)
         {
             consider(now + Duration::from_millis(30));
         }
@@ -10676,6 +11767,7 @@ impl App {
                 // Geometry for translating the saved/restored pixel scroll
                 // into the first visible row. Read it before borrowing the tab
                 // mutably; the layout does not change during this message.
+                let reveal = self.pending_reveal.clone();
                 let grid = self
                     .pane_of_tab(key)
                     .and_then(|pane| {
@@ -10724,7 +11816,51 @@ impl App {
                     // to collapse it to the cursor.
                     tab.sel = tab.sel.min(tab.len().saturating_sub(1));
                 }
+                // A search result asked to reveal a file. Its parent was
+                // loaded first, so select the raw name after sorting/filtering.
+                let mut revealed = None;
+                if let Some((rk, dir, name)) = &reveal
+                    && *rk == key
+                    && tab.cwd == *dir
+                {
+                    let find =
+                        |tab: &Tab| (0..tab.len()).find(|&i| tab.raw_name(i) == name.as_slice());
+                    let mut pos = find(tab);
+                    if pos.is_none() && !tab.filter.is_empty() {
+                        // A live pane filter must not hide a file the user
+                        // explicitly asked to reveal.
+                        tab.filter.clear();
+                        tab.rebuild_view();
+                        pos = find(tab);
+                    }
+                    if let Some(pos) = pos {
+                        tab.fresh_load = false;
+                        tab.selected.clear();
+                        tab.sel = pos;
+                        tab.anchor = None;
+                        tab.select_cursor();
+                        let row = pos / grid.0.max(1);
+                        tab.scroll = row as i64 * grid.1 as i64;
+                        revealed = Some(true);
+                    } else {
+                        revealed = Some(false);
+                    }
+                }
+                if revealed.is_some() {
+                    self.pending_reveal = None;
+                }
                 self.invalidate_all();
+                if let Some(found) = revealed {
+                    let name = reveal
+                        .as_ref()
+                        .map(|(_, _, n)| crate::search::escape_bytes(n))
+                        .unwrap_or_default();
+                    if found {
+                        self.set_msg(&format!("Selected {name}"), false);
+                    } else {
+                        self.set_msg(&format!("{name} is no longer in this folder"), true);
+                    }
+                }
                 if let Some(p) = self.pane_of_tab(key)
                     && let Some(idx) = self.pane_idx(p)
                 {
@@ -11345,6 +12481,9 @@ impl App {
         if self.discovery.is_some() {
             self.poll_discovery();
         }
+        if self.search.is_some() {
+            self.poll_search();
+        }
         if self.window_dirty && self.window_last_save.elapsed() >= Duration::from_secs(1) {
             self.save_window_record();
         }
@@ -11359,6 +12498,7 @@ impl App {
                 "about" => self.open_about(),
                 "openwith" => self.open_open_with(),
                 "discovery" => self.open_discovery(),
+                "search" => self.open_search(),
                 _ => {}
             }
             self.pending_overlay = None;
@@ -11982,6 +13122,223 @@ mod tests {
     use std::os::unix::ffi::OsStringExt;
 
     #[test]
+    fn find_files_shortcut_resolves_and_single_letter_f_scripts_are_text() {
+        let km = Config::default().keymap();
+        let chord = crate::keymap::parse_chord("Ctrl+Shift+F").expect("chord");
+        assert_eq!(km.resolve(chord), Some(Cmd::FindFiles));
+        // The script parser used to treat a lone `f` as an F-key and reject it,
+        // which made `key ctrl+shift+f` untestable.
+        let steps = parse_script("key f\nkey f5\n").expect("script");
+        assert!(matches!(
+            steps[0],
+            ScriptStep::Key {
+                sym: 0x66,
+                ctrl: false,
+                ..
+            }
+        ));
+        assert!(matches!(
+            steps[1],
+            ScriptStep::Key {
+                sym: 0xffc2,
+                ctrl: false,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn search_click_toggles_the_content_option_and_starts_with_it() {
+        let mut app = test_app(1600, 1000);
+        app.run_command(Cmd::FindFiles);
+        app.search.as_mut().unwrap().simple = "needle".into();
+        let layout = app.search_layout();
+        let (focus, rect) = layout
+            .options
+            .iter()
+            .find(|(f, _)| *f == SearchFocus::SimpleContents)
+            .copied()
+            .expect("content option");
+        app.search_click(rect.x + 5, rect.y + 5);
+        let st = app.search.as_ref().unwrap();
+        assert_eq!(st.focus, focus);
+        assert!(st.simple_contents, "click must toggle the content option");
+        assert_eq!(st.simple, "needle");
+        app.search_click(layout.run.x + 5, layout.run.y + 5);
+        assert!(app.search.as_ref().unwrap().running);
+        assert_eq!(app.search.as_ref().unwrap().query().content, "needle");
+        app.close_search();
+    }
+
+    #[test]
+    fn find_files_command_opens_search_over_the_active_directory() {
+        let mut app = test_app(1600, 1000);
+        let cwd = app.active_tab().unwrap().cwd.clone();
+        app.run_command(Cmd::FindFiles);
+        assert_eq!(app.overlay, Overlay::Search);
+        let st = app.search.as_ref().expect("search state");
+        assert_eq!(st.root, cwd);
+        assert!(matches!(
+            app.edit.as_ref().map(|e| e.target),
+            Some(EditTarget::Search(SearchField::Simple))
+        ));
+    }
+
+    #[test]
+    fn search_typing_tab_toggle_and_escape_route_through_the_shared_editor() {
+        let mut app = test_app(1600, 1000);
+        app.run_command(Cmd::FindFiles);
+        for ch in "needle".chars() {
+            app.key(ch as u32, false, false, false, false, false);
+        }
+        assert_eq!(app.search.as_ref().unwrap().simple, "needle");
+        app.key(KEY_TAB, false, false, false, false, false);
+        assert!(app.edit.is_none(), "a checkbox must not own a text edit");
+        assert_eq!(
+            app.search.as_ref().unwrap().focus,
+            SearchFocus::SimpleRecursive
+        );
+        assert!(app.search.as_ref().unwrap().recursive);
+        app.key(KEY_SPACE, false, false, false, false, false);
+        assert!(!app.search.as_ref().unwrap().recursive);
+        assert!(app.search.as_ref().unwrap().dirty);
+        // Tab from Subfolders reaches "Search inside files"; Space toggles it.
+        app.key(KEY_TAB, false, false, false, false, false);
+        assert_eq!(
+            app.search.as_ref().unwrap().focus,
+            SearchFocus::SimpleContents
+        );
+        app.key(KEY_SPACE, false, false, false, false, false);
+        assert!(
+            app.search.as_ref().unwrap().simple_contents,
+            "Space on the content checkbox must enable content search"
+        );
+        app.key(KEY_ESCAPE, false, false, false, false, false);
+        assert_eq!(app.overlay, Overlay::None);
+        assert!(app.search.is_none());
+    }
+
+    #[test]
+    fn search_batches_and_done_update_the_result_list_and_telemetry() {
+        let mut app = test_app(1600, 1000);
+        app.run_command(Cmd::FindFiles);
+        let dir = app.active_tab().unwrap().cwd.clone();
+        let (tx, rx) = mpsc::sync_channel(4);
+        {
+            let st = app.search.as_mut().unwrap();
+            st.rx = Some(rx);
+            st.running = true;
+        }
+        let progress = crate::search::Progress {
+            visited: 7,
+            ..Default::default()
+        };
+        let hit = crate::search::Hit {
+            path: dir.join("found.txt"),
+            is_dir: false,
+            size: 3,
+            mtime: 0,
+            name_match: true,
+            path_match: false,
+            content: None,
+        };
+        tx.send(crate::search::Event::Batch {
+            hits: vec![hit],
+            progress,
+        })
+        .unwrap();
+        tx.send(crate::search::Event::Done(crate::search::Summary {
+            hits: 1,
+            progress,
+            cancelled: false,
+            truncated: false,
+            limit: None,
+            elapsed_ms: 4.0,
+            error: None,
+        }))
+        .unwrap();
+        app.poll_search();
+        let st = app.search.as_ref().unwrap();
+        assert_eq!(st.hits.len(), 1);
+        assert!(!st.running);
+        assert_eq!(st.progress.visited, 7);
+        assert_eq!(st.summary.as_ref().unwrap().hits, 1);
+        assert_eq!(app.tel.search_hits, 1);
+        assert_eq!(app.tel.search_visited, 7);
+        assert!(!app.tel.search_running);
+    }
+
+    #[test]
+    fn search_reveal_selects_the_raw_name_in_the_active_tab() {
+        let mut app = test_app(1200, 800);
+        install_test_entries(&mut app, &["a.txt", "b.txt"]);
+        let dir = app.active_tab().unwrap().cwd.clone();
+        app.run_command(Cmd::FindFiles);
+        {
+            let st = app.search.as_mut().unwrap();
+            st.hits.push(crate::search::Hit {
+                path: dir.join("b.txt"),
+                is_dir: false,
+                size: 1,
+                mtime: 0,
+                name_match: true,
+                path_match: false,
+                content: None,
+            });
+            st.sel = 0;
+        }
+        app.search_choose();
+        assert_eq!(app.overlay, Overlay::None);
+        let tab = app.active_tab().unwrap();
+        assert_eq!(tab.display_name(tab.sel), "b.txt");
+        assert_eq!(tab.selected.len(), 1);
+    }
+
+    #[test]
+    fn search_close_sets_the_worker_cancel_flag() {
+        let mut app = test_app(1200, 800);
+        app.run_command(Cmd::FindFiles);
+        let cancel = {
+            let st = app.search.as_mut().unwrap();
+            st.running = true;
+            st.cancel.clone()
+        };
+        app.close_search();
+        assert!(cancel.load(std::sync::atomic::Ordering::Relaxed));
+        assert!(app.search.is_none());
+        assert_eq!(app.overlay, Overlay::None);
+    }
+
+    #[test]
+    fn search_layout_fits_advanced_form_and_results_at_the_minimum_window() {
+        let mut app = test_app(900, 600);
+        app.run_command(Cmd::FindFiles);
+        app.search_set_mode(SearchMode::Advanced);
+        let layout = app.search_layout();
+        for rect in [
+            layout.dialog,
+            layout.simple_tab,
+            layout.advanced_tab,
+            layout.name.unwrap(),
+            layout.content.unwrap(),
+            layout.types.unwrap(),
+            layout.min.unwrap(),
+            layout.max.unwrap(),
+            layout.results,
+            layout.run,
+            layout.close,
+        ] {
+            assert!(
+                rect.x >= layout.dialog.x && rect.right() <= layout.dialog.right(),
+                "control escapes the dialog: {rect:?}"
+            );
+        }
+        assert!(!layout.options.is_empty());
+        assert!(layout.results.h >= 44);
+        assert!(!layout.result_rows.is_empty());
+    }
+
+    #[test]
     fn content_worker_count_uses_setting_unless_cli_overrides() {
         let cfg = Config {
             workers: 7,
@@ -12591,6 +13948,8 @@ mod tests {
             action_pick: None,
             open_with: None,
             discovery: None,
+            search: None,
+            pending_reveal: None,
             foreign_paste_pending: false,
             text_paste_pending: false,
             op_tx,
@@ -13086,6 +14445,7 @@ pub fn menu_items() -> &'static [(Cmd, &'static str)] {
         (Cmd::Refresh, "Refresh"),
         (Cmd::PathEdit, "Go to path"),
         (Cmd::Filter, "Filter"),
+        (Cmd::FindFiles, "Find files…"),
         (Cmd::ToggleHidden, "Toggle hidden files"),
         (Cmd::CopyFiles, "Copy"),
         (Cmd::CutFiles, "Cut"),
@@ -13109,12 +14469,31 @@ pub fn menu_items() -> &'static [(Cmd, &'static str)] {
     ]
 }
 
+pub struct SearchLayout {
+    pub dialog: Rect,
+    pub simple_tab: Rect,
+    pub advanced_tab: Rect,
+    pub simple_query: Option<Rect>,
+    pub name: Option<Rect>,
+    pub content: Option<Rect>,
+    pub types: Option<Rect>,
+    pub min: Option<Rect>,
+    pub max: Option<Rect>,
+    pub options: Vec<(SearchFocus, Rect)>,
+    pub results: Rect,
+    pub result_rows: Vec<Rect>,
+    pub run: Rect,
+    pub close: Rect,
+    pub status: Rect,
+}
+
 pub struct ToolbarRects {
     pub back: Option<Rect>,
     pub fwd: Option<Rect>,
     pub up: Option<Rect>,
     pub home: Option<Rect>,
     pub filter: Option<Rect>,
+    pub search: Option<Rect>,
     pub view_list: Option<Rect>,
     pub view_grid: Option<Rect>,
     pub layout: Option<Rect>,
@@ -13132,6 +14511,7 @@ impl Default for ToolbarRects {
             up: None,
             home: None,
             filter: None,
+            search: None,
             view_list: None,
             view_grid: None,
             layout: None,

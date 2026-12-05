@@ -125,6 +125,16 @@ pub struct Telemetry {
     pub cache_stale: u64,
     pub cache_writes: u64,
     pub cache_budget: usize,
+
+    // ---- recursive search (MS-115); only the live run is reported
+    pub search_running: bool,
+    pub search_hits: usize,
+    pub search_visited: u64,
+    pub search_binary: u64,
+    pub search_too_large: u64,
+    pub search_elapsed_ms: f64,
+    pub search_content_mode: bool,
+    pub search_recursive: bool,
 }
 
 fn proc_stat_cpu() -> (u64, u64) {
@@ -210,6 +220,14 @@ impl Telemetry {
             cache_stale: 0,
             cache_writes: 0,
             cache_budget: 0,
+            search_running: false,
+            search_hits: 0,
+            search_visited: 0,
+            search_binary: 0,
+            search_too_large: 0,
+            search_elapsed_ms: 0.0,
+            search_content_mode: false,
+            search_recursive: false,
         }
     }
 
@@ -351,6 +369,17 @@ impl Telemetry {
             self.c_submitted, self.c_decoded, self.c_exif, self.c_scaled, self.c_full,
             self.c_cache_hits, self.c_failed, self.c_stale, self.c_unwanted, self.c_refused,
             self.c_bytes_read, self.c_decode_us
+        ));
+        s.push_str(&format!(
+            "  \"search\": {{\"running\": {}, \"hits\": {}, \"visited\": {}, \"binary\": {}, \"too_large\": {}, \"elapsed_ms\": {:.3}, \"content_mode\": {}, \"recursive\": {}}},\n",
+            self.search_running,
+            self.search_hits,
+            self.search_visited,
+            self.search_binary,
+            self.search_too_large,
+            self.search_elapsed_ms,
+            self.search_content_mode,
+            self.search_recursive
         ));
         s.push_str(&format!(
             "  \"thumb_cache\": {{\"entries\": {}, \"bytes\": {}, \"budget\": {}, \"hits\": {}, \"misses\": {}, \"corrupt\": {}, \"stale\": {}, \"writes\": {}}}\n",

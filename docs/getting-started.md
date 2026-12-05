@@ -17,6 +17,16 @@ selection to the `TARGET →` pane.
 | Status bar | Focused item or message, target pane, diagnostics toggle |
 | F-key strip | Ten clickable profile slots (`F1`–`F10`), compacting automatically on narrow windows; disabled commands report a reason on click |
 
+## Finding files
+
+`Ctrl+Shift+F` opens **Find files**. Simple mode searches the active folder (and
+its subfolders by default) for names; enable **Search inside files** to match
+contents as well. Advanced mode adds glob patterns, content, file types, a size
+range, case sensitivity, whole-word matching and a cross-filesystem option.
+Results stream in while the search runs and the interface stays interactive.
+`Enter` on a result opens a folder or reveals a file in its parent. Escape closes
+the overlay and cancels the work. See [Search](search.md) for the limits.
+
 ## Navigate
 
 - Arrow keys move the cursor; `Home`/`End` and `PgUp`/`PgDn` jump.

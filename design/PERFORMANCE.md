@@ -394,3 +394,47 @@ time, idle wakeups/second, 1M-entry RSS after the sparse-media change, live
 Wayland scrolling/fractional-scale captures, and before/after deltas. Persistent
 cache and cold source cache were separate runs; the OS page cache was not
 dropped (`/proc/sys/vm/drop_caches` was not written).
+
+## MS-115 recursive search (2026-12-04)
+
+Scope: the on-demand search worker ([ADR 0016](adr/0016-bounded-recursive-search.md)),
+not the UI renderer. Commands, fixtures and interpretation are recorded in
+[`development/SESSION-12.md`](development/SESSION-12.md). The benchmark mode is
+headless (`millscale --search-bench DIR --search-query TEXT [--search-content]`)
+and does not open a window, read configuration or write a cache.
+
+Host and build: Fedora 45, kernel 7.3.6-300, rustc 1.100.1, release profile
+(`lto=fat`, `codegen-units=1`). Fixtures were generated under the ignored
+`.cache/perf/` tree immediately before the runs, so the source page cache was
+**warm**; this is not a cold-cache measurement. No personal files were used.
+
+| Workload | Entries | Result | Run 1 | Run 2 |
+|---|---|---|---|---|
+| 100k files in 1,000 dirs, name substring `f042` | 101,000 visited | 1,000 hits | 51.0 ms (19,619/s) | 49.9 ms (20,044/s) |
+| 100k files in 1,000 dirs, no match `zzz-no-such-name` | 101,000 visited | 0 hits | 45.5 ms | 45.5 ms |
+| 20k files (≈79 MiB), content `needle` | 20,100 visited | 2,000 hits | 152.5 ms (13,115/s) | 154.0 ms (12,989/s) |
+| 100k entries (5× hardlinked 79 MiB), content `needle` | 50,296 visited | 5,000 hits, capped | 384.0 ms (13,022/s) | 382.3 ms (13,079/s) |
+
+The 100,000-entry content run stops at the 5,000-result cap after visiting about
+half the entries; it is a cap measurement, not a full-scan measurement. The
+20,000-file run is the full-scan content number. The 100,000-entry name run counts
+the 1,000 directories as visited entries.
+
+Observed in the scripted UI (headless Weston, 1600×1000, 100,000-entry content
+fixture, 5,000-result capped content search with 20 scripted wheel steps):
+
+| Metric | Result |
+|---|---|
+| Search | 5,000 hits, 50,296 visited, 454.9 ms, content mode |
+| Paints / frames | 64 |
+| Frame application p50 / p95 / p99 / max | 7.38 / 8.72 / 10.60 / 14.14 ms |
+| App RSS during the run | 242,392 KiB (100k-entry listing + 5k results) |
+| CPU average over the run | 25.1% |
+
+This is a warm-cache, single-host measurement of the worker plus the overlay's
+incremental painting; it does not measure compositor presentation latency and it
+is not compared with another search tool.
+
+These are single-run medians of a warm local filesystem on one machine. Network
+mounts, cold metadata and cold page cache are not measured here and no comparison
+with `find`, `rg` or another file manager is claimed.

@@ -1,0 +1,13 @@
+{"t_ms":9,"step":"Wait(700)","ok":true,"detail":"waiting"}
+{"t_ms":709,"step":"Key { sym: 102, shift: true, ctrl: true, alt: false }","ok":true,"detail":""}
+{"t_ms":709,"step":"AssertOverlay(\"search\")","ok":true,"detail":"overlay=search expected=search"}
+{"t_ms":709,"step":"Type(\"needle\")","ok":true,"detail":"typed"}
+{"t_ms":709,"step":"Key { sym: 65293, shift: false, ctrl: false, alt: false }","ok":true,"detail":""}
+{"t_ms":709,"step":"Wait(700)","ok":true,"detail":"waiting"}
+{"t_ms":1410,"step":"AssertOverlay(\"search\")","ok":true,"detail":"overlay=search expected=search"}
+{"t_ms":1410,"step":"AssertSearchMin(2)","ok":true,"detail":"results=2"}
+{"t_ms":1410,"step":"Key { sym: 65293, shift: false, ctrl: false, alt: false }","ok":true,"detail":""}
+{"t_ms":1410,"step":"Wait(400)","ok":true,"detail":"waiting"}
+{"t_ms":1813,"step":"AssertOverlay(\"none\")","ok":true,"detail":"overlay=none expected=none"}
+{"t_ms":1813,"step":"AssertMessage(\"Selected\")","ok":true,"detail":"message=\"Selected needle.txt\" needle=\"Selected\""}
+{"t_ms":1813,"step":"Quit","ok":true,"detail":"quit"}

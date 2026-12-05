@@ -20,6 +20,7 @@ mod openwith;
 mod ops;
 mod platform;
 mod render;
+mod search;
 mod telemetry;
 mod terminal;
 mod textview;
@@ -45,6 +46,10 @@ fn main() {
         }
     }));
     let args = app::parse_args();
+    if let Some(root) = args.search_bench.clone() {
+        app::run_search_bench(&args, root);
+        return;
+    }
     match app::App::new(args) {
         Ok(app) => app.run(),
         Err(e) => {

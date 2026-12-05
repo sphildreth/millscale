@@ -1,0 +1,13 @@
+{"t_ms":8,"step":"Wait(700)","ok":true,"detail":"waiting"}
+{"t_ms":708,"step":"Key { sym: 102, shift: true, ctrl: true, alt: false }","ok":true,"detail":""}
+{"t_ms":708,"step":"AssertOverlay(\"search\")","ok":true,"detail":"overlay=search expected=search"}
+{"t_ms":709,"step":"Type(\"needle\")","ok":true,"detail":"typed"}
+{"t_ms":709,"step":"Click(700, 230)","ok":true,"detail":""}
+{"t_ms":709,"step":"AssertSearchContents(true)","ok":true,"detail":"contents=true"}
+{"t_ms":709,"step":"Click(1348, 907)","ok":true,"detail":""}
+{"t_ms":709,"step":"Wait(900)","ok":true,"detail":"waiting"}
+{"t_ms":1609,"step":"AssertOverlay(\"search\")","ok":true,"detail":"overlay=search expected=search"}
+{"t_ms":1609,"step":"AssertSearchMin(2000)","ok":true,"detail":"results=2000"}
+{"t_ms":1609,"step":"Key { sym: 65307, shift: false, ctrl: false, alt: false }","ok":true,"detail":""}
+{"t_ms":1609,"step":"AssertOverlay(\"none\")","ok":true,"detail":"overlay=none expected=none"}
+{"t_ms":1609,"step":"Quit","ok":true,"detail":"quit"}

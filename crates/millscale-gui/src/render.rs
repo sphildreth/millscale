@@ -11,6 +11,7 @@ use crate::gfx::{Canvas, Fonts, Px, fmt_duration, fmt_size, fmt_time, type_label
 use crate::icons::{self as ic, Icon};
 use crate::model::*;
 use crate::theme as th;
+use std::os::unix::ffi::OsStrExt;
 
 pub struct Pen<'a> {
     pub cv: &'a mut Canvas,
@@ -379,6 +380,7 @@ pub fn scene(app: &App, p: &mut Pen) {
         Overlay::ActionPick => draw_action_pick(app, p),
         Overlay::OpenWith => draw_open_with(app, p),
         Overlay::Discovery => draw_discovery(app, p),
+        Overlay::Search => draw_search(app, p),
     }
     if let Some(action) = app.settings_ui.mouse_capture {
         draw_mouse_capture(app, p, action);
@@ -544,6 +546,7 @@ fn tool_label(tool: Tool) -> &'static str {
         Tool::Up => "Parent folder",
         Tool::Home => "Home folder",
         Tool::Filter => "Filter this pane",
+        Tool::Search => "Find files and folders",
         Tool::ViewList => "Detailed list",
         Tool::ViewGrid => "Thumbnail gallery",
         Tool::Layout => "Layout and panes",
@@ -562,6 +565,7 @@ fn tool_command(tool: Tool) -> Option<commands::Cmd> {
         Tool::Up => Some(Cmd::Parent),
         Tool::Home => Some(Cmd::Home),
         Tool::Filter => Some(Cmd::Filter),
+        Tool::Search => Some(Cmd::FindFiles),
         Tool::ViewList => Some(Cmd::ViewList),
         Tool::ViewGrid => Some(Cmd::ViewGrid),
         Tool::Palette => Some(Cmd::Palette),
@@ -998,6 +1002,18 @@ fn draw_toolbar(app: &App, p: &mut Pen) {
         }
     }
 
+    if let Some(r) = tr.search {
+        let hot = app.hover == Hover::Tool(Tool::Search);
+        p.round(r, th::RADIUS, if hot { th::HOVER } else { th::PANE });
+        p.stroke_round(r, th::RADIUS, th::BORDER, 1);
+        p.icon(
+            Icon::Search,
+            r.x + (r.w - 17) / 2,
+            r.y + (r.h - 17) / 2,
+            17,
+            if hot { th::ORANGE_TEXT } else { th::TEXT_DIM },
+        );
+    }
     let mode = tab.map(|t| t.mode).unwrap_or(Mode::Detailed);
     if let (Some(list), Some(grid)) = (tr.view_list, tr.view_grid) {
         let group = Rect::new(list.x - 4, list.y, grid.right() - list.x + 8, list.h);
@@ -2299,6 +2315,7 @@ fn command_icon(cmd: commands::Cmd) -> Icon {
         Palette => Icon::Palette,
         PathEdit => Icon::Folder,
         Filter => Icon::Filter,
+        FindFiles => Icon::Search,
         Settings => Icon::Settings,
         NewTab => Icon::Plus,
         CloseTab | Dismiss => Icon::Close,
@@ -5939,6 +5956,391 @@ fn draw_open_with(app: &App, p: &mut Pen) {
         &hint,
         r.w - 32,
         th::TEXT_FAINT,
+    );
+}
+
+fn draw_search(app: &App, p: &mut Pen) {
+    scrim(p, app.x.w as i32, app.x.h as i32);
+    let layout = app.search_layout();
+    let r = layout.dialog;
+    dialog_head(app, p, r, Icon::Search, "Find files");
+    let Some(st) = &app.search else {
+        return;
+    };
+    p.text_right(
+        p.m.type_.tiny,
+        false,
+        r.right() - 52,
+        r.y + 31,
+        "On demand · no index · symlinks not followed",
+        th::TEXT_FAINT,
+    );
+    for (rect, mode, label) in [
+        (layout.simple_tab, SearchMode::Simple, "Simple"),
+        (layout.advanced_tab, SearchMode::Advanced, "Advanced"),
+    ] {
+        let active = st.mode == mode;
+        p.round(
+            rect,
+            th::RADIUS_SMALL,
+            if active { th::ORANGE_SOFT } else { th::PANE },
+        );
+        p.stroke_round(
+            rect,
+            th::RADIUS_SMALL,
+            if active { th::ORANGE } else { th::BORDER },
+            1,
+        );
+        p.text_center(
+            p.m.type_.small,
+            active,
+            rect.x + rect.w / 2,
+            p.base(rect, p.m.type_.small),
+            label,
+            if active {
+                th::ORANGE_TEXT
+            } else {
+                th::TEXT_DIM
+            },
+        );
+    }
+
+    if let Some(rect) = layout.simple_query {
+        search_field(
+            app,
+            p,
+            rect,
+            SearchField::Simple,
+            "Find",
+            "Name or path contains… (Enter searches subfolders)",
+            "Enter",
+        );
+    }
+    if let Some(rect) = layout.name {
+        search_field(
+            app,
+            p,
+            rect,
+            SearchField::Name,
+            "Name",
+            "*.rs, report, notes*",
+            "",
+        );
+    }
+    if let Some(rect) = layout.content {
+        search_field(
+            app,
+            p,
+            rect,
+            SearchField::Content,
+            "Inside",
+            "text to find inside files",
+            "",
+        );
+    }
+    if let Some(rect) = layout.types {
+        search_field(app, p, rect, SearchField::Types, "Types", "rs, md, txt", "");
+    }
+    if let Some(rect) = layout.min {
+        search_field(app, p, rect, SearchField::Min, "Min", "KiB", "");
+    }
+    if let Some(rect) = layout.max {
+        search_field(app, p, rect, SearchField::Max, "Max", "KiB", "");
+    }
+    for (focus, rect) in &layout.options {
+        search_check(app, p, *rect, *focus);
+    }
+
+    let rows = &layout.result_rows;
+    p.clip(layout.results);
+    let start = st.scroll;
+    for (vis, rr) in rows.iter().enumerate() {
+        let idx = start + vis;
+        let Some(hit) = st.hits.get(idx) else {
+            break;
+        };
+        let selected = idx == st.sel;
+        if selected {
+            p.round(*rr, th::RADIUS, th::ORANGE_SOFT);
+            p.rect(Rect::new(rr.x, rr.y + 5, 3, rr.h - 10), th::ORANGE);
+        }
+        let icon = if hit.is_dir { Icon::Folder } else { Icon::File };
+        p.icon(
+            icon,
+            rr.x + 12,
+            rr.y + 12,
+            17,
+            if selected {
+                th::ORANGE_TEXT
+            } else {
+                th::TEXT_DIM
+            },
+        );
+        let name = hit.file_name();
+        let badge = if hit.is_dir {
+            "folder"
+        } else if hit.content.is_some() {
+            "content"
+        } else if hit.path_match {
+            "path"
+        } else {
+            "name"
+        };
+        let meta = if hit.is_dir {
+            badge.to_string()
+        } else {
+            format!("{badge} · {}", fmt_size(hit.size))
+        };
+        let meta_w = p.width(p.m.type_.tiny, false, &meta) + 12;
+        p.text_fit(
+            p.m.type_.body,
+            true,
+            rr.x + 38,
+            rr.y + 20,
+            &name,
+            rr.w - 48 - meta_w,
+            if selected { th::TEXT } else { th::TEXT_DIM },
+        );
+        p.text_right(
+            p.m.type_.tiny,
+            false,
+            rr.right() - 10,
+            rr.y + 18,
+            &meta,
+            th::TEXT_FAINT,
+        );
+        let relative = hit
+            .path
+            .strip_prefix(&st.root)
+            .map(|p| crate::search::escape_bytes(p.as_os_str().as_bytes()))
+            .unwrap_or_else(|_| hit.display_path());
+        let sub = match &hit.content {
+            Some(m) => format!("{relative} · L{} · {}", m.line, m.snippet),
+            None => relative,
+        };
+        p.text_fit(
+            p.m.type_.tiny,
+            false,
+            rr.x + 38,
+            rr.y + 37,
+            &sub,
+            rr.w - 48,
+            th::TEXT_DIM,
+        );
+    }
+    p.unclip();
+    if st.hits.is_empty() {
+        let message = if let Some(error) = &st.error {
+            format!("Search failed: {error}")
+        } else if st.running {
+            "Searching…".into()
+        } else if st.dirty {
+            "Query changed — press Enter to search".into()
+        } else if st.summary.is_some() {
+            "No matches".into()
+        } else {
+            "Enter a name or content term, then press Enter".into()
+        };
+        p.text_center(
+            p.m.type_.body,
+            false,
+            layout.results.x + layout.results.w / 2,
+            layout.results.y + 40,
+            &message,
+            th::TEXT_DIM,
+        );
+    }
+    if st.hits.len() > rows.len().max(1) {
+        let track = Rect::new(
+            layout.results.right() - 6,
+            layout.results.y + 4,
+            3,
+            layout.results.h - 8,
+        );
+        p.round(track, 2, th::PANE);
+        let visible = rows.len().max(1) as i32;
+        let size = ((track.h * visible) / st.hits.len() as i32).max(18);
+        let max_scroll = st.hits.len().saturating_sub(rows.len().max(1)).max(1) as i32;
+        let pos = (track.h - size) * st.scroll.min(max_scroll as usize) as i32 / max_scroll;
+        p.round(
+            Rect::new(track.x, track.y + pos, track.w, size),
+            2,
+            th::ORANGE,
+        );
+    }
+
+    // Footer: live status, Close and Start/Stop.
+    p.text_fit(
+        p.m.type_.tiny,
+        false,
+        layout.status.x,
+        layout.status.y + 16,
+        &app.search_status(),
+        layout.status.w,
+        if st.error.is_some() {
+            th::ORANGE_TEXT
+        } else {
+            th::TEXT_DIM
+        },
+    );
+    p.round(layout.close, th::RADIUS_SMALL, th::PANE);
+    p.stroke_round(layout.close, th::RADIUS_SMALL, th::BORDER, 1);
+    p.text_center(
+        p.m.type_.small,
+        false,
+        layout.close.x + layout.close.w / 2,
+        p.base(layout.close, p.m.type_.small),
+        "Close",
+        th::TEXT_DIM,
+    );
+    p.round(layout.run, th::RADIUS_SMALL, th::ORANGE);
+    p.text_center(
+        p.m.type_.small,
+        true,
+        layout.run.x + layout.run.w / 2,
+        p.base(layout.run, p.m.type_.small),
+        if st.running { "Stop" } else { "Search" },
+        th::WINDOW,
+    );
+}
+
+fn search_field(
+    app: &App,
+    p: &mut Pen,
+    rect: Rect,
+    field: SearchField,
+    label: &str,
+    placeholder: &str,
+    hint: &str,
+) {
+    let Some(st) = &app.search else { return };
+    let focused = st.focus.text_field() == Some(field);
+    p.round(rect, th::RADIUS_SMALL, th::WINDOW);
+    p.stroke_round(
+        rect,
+        th::RADIUS_SMALL,
+        if focused { th::ORANGE } else { th::BORDER },
+        1,
+    );
+    p.text(
+        p.m.type_.tiny,
+        true,
+        rect.x + 8,
+        p.base(rect, p.m.type_.tiny),
+        label,
+        if focused {
+            th::ORANGE_TEXT
+        } else {
+            th::TEXT_FAINT
+        },
+    );
+    let tx = rect.x + 62;
+    let maxw = (rect.right() - tx - 8).max(1);
+    let value = st.field_text(field);
+    if let Some(edit) = app
+        .edit
+        .as_ref()
+        .filter(|e| e.target == EditTarget::Search(field))
+    {
+        let (shown, before) = ellipsize_around(p, p.m.type_.small, &edit.text, edit.cursor, maxw);
+        if shown.is_empty() {
+            p.text_fit(
+                p.m.type_.small,
+                false,
+                tx,
+                p.base(rect, p.m.type_.small),
+                placeholder,
+                maxw,
+                th::TEXT_FAINT,
+            );
+        } else {
+            p.text(
+                p.m.type_.small,
+                false,
+                tx,
+                p.base(rect, p.m.type_.small),
+                &shown,
+                th::TEXT,
+            );
+        }
+        let caret = tx + p.width(p.m.type_.small, false, &before) + 1;
+        p.fill(caret, rect.y + 8, 1, rect.h - 16, th::FOCUS);
+    } else if value.is_empty() {
+        p.text_fit(
+            p.m.type_.small,
+            false,
+            tx,
+            p.base(rect, p.m.type_.small),
+            placeholder,
+            maxw,
+            th::TEXT_FAINT,
+        );
+    } else {
+        p.text_fit(
+            p.m.type_.small,
+            false,
+            tx,
+            p.base(rect, p.m.type_.small),
+            value,
+            maxw,
+            th::TEXT,
+        );
+    }
+    if !hint.is_empty() && value.is_empty() {
+        p.text_right(
+            p.m.type_.tiny,
+            false,
+            rect.right() - 8,
+            p.base(rect, p.m.type_.tiny),
+            hint,
+            th::TEXT_FAINT,
+        );
+    }
+}
+
+fn search_check(app: &App, p: &mut Pen, rect: Rect, focus: SearchFocus) {
+    let Some(st) = &app.search else { return };
+    let Some(on) = st.is_checked(focus) else {
+        return;
+    };
+    let focused = st.focus == focus;
+    if focused {
+        p.round(rect, th::RADIUS_SMALL, th::ORANGE_SOFT);
+    }
+    let bx = Rect::new(rect.x + 4, rect.y + (rect.h - 16) / 2, 16, 16);
+    p.round(bx, 4, if on { th::ORANGE } else { th::PANE });
+    p.stroke_round(
+        bx,
+        4,
+        if focused {
+            th::ORANGE
+        } else {
+            th::BORDER_STRONG
+        },
+        1,
+    );
+    if on {
+        p.icon(Icon::Check, bx.x + 2, bx.y + 2, 12, th::WINDOW);
+    }
+    let label = match focus {
+        SearchFocus::SimpleRecursive | SearchFocus::AdvRecursive => "Subfolders",
+        SearchFocus::SimpleContents => "Search inside files",
+        SearchFocus::SimpleHidden | SearchFocus::AdvHidden => "Include hidden",
+        SearchFocus::AdvCase => "Case sensitive",
+        SearchFocus::AdvWord => "Whole word",
+        SearchFocus::AdvPath => "Match full path",
+        SearchFocus::AdvDirs => "Include folders",
+        SearchFocus::AdvSameFilesystem => "Stay on this filesystem",
+        _ => "",
+    };
+    p.text_fit(
+        p.m.type_.small,
+        focused,
+        rect.x + 28,
+        p.base(rect, p.m.type_.small),
+        label,
+        rect.w - 32,
+        if focused { th::TEXT } else { th::TEXT_DIM },
     );
 }
 

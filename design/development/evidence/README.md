@@ -10,6 +10,7 @@ included.
 | `xdnd-source-client.log` | The independent client's protocol trace: `XdndEnter` observed, `offers_uri_list=true`, and clean completion. |
 | `xdnd-target-script.jsonl` | Scripted UI run where an independent XDND source dropped two files into Millscale: `assert-overlay confirm` passed, `Enter` confirmed, both destination files exist afterwards. |
 | `xdnd-prefetch-target.txt` | Chromium-style target fetched `text/uri-list` during `XdndPosition`, then received `XdndDrop`: the source keeps its drag state after serving data. Before the fix the target timed out with `fetched=true dropped=false`. |
+| `ms-115/` | Recursive-search benchmark log and scripted name/content UI runs, with telemetry dumps. See its README for fixtures and limits. |
 
 ## Reproducing the XDND checks
 

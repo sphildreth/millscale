@@ -74,6 +74,11 @@ qualification evidence and remaining gaps are tracked in
   video stills, duration badges, bounded prefetch, five editable presets from
   Small to XXL, continuous per-pane zoom (slider, `Ctrl+wheel`, keyboard),
   scale-aware decode requests and a self-healing persistent cache.
+- **On-demand search.** `Ctrl+Shift+F` opens simple and advanced find: match files
+  and folders by name, glob or path, or search inside file contents, with type,
+  size, hidden-file and cross-filesystem options. A cancellable bounded worker
+  streams results while the interface stays responsive; no index, daemon or
+  external `find`/`rg` process is involved.
 - **Preview without launching.** Quick Look (`Space`) and native viewer (`F3`)
   render Markdown (including offline Mermaid diagrams), JSON tree/pretty/raw,
   JSONL, highlighted source and bounded plain text, with exact-source copy.
@@ -171,6 +176,11 @@ are no published packages or releases yet; build from source.
   MOV, WebM and MPEG-TS are not supported. See
   [supported formats](docs/supported-formats.md) for codec, colour and decoder
   containment details.
+- Search is on demand: no persistent index, regular expressions, archive/Trash
+  contents or symlink traversal. It is capped at 5,000 results, 2,000,000 visited
+  entries, 60 seconds and 64 directory levels, and stays on the starting
+  filesystem unless **Stay on this filesystem** is turned off. ASCII case folding
+  only; non-ASCII matches are case-sensitive. See [Search](docs/search.md).
 - There is no video playback, audio decode, timeline scrubber or transcoding.
 - Archive browsing without extraction is not yet provided. Archives are created
   and extracted natively through the fuzzed `millscale-archive` crate.
@@ -202,6 +212,7 @@ are no published packages or releases yet; build from source.
 | [Installation](docs/installation.md) | Build, run and desktop setup |
 | [Getting started](docs/getting-started.md) | First session, panes, navigation |
 | [File operations](docs/file-operations.md) | Copy/move/rename, conflicts, Trash, archives, network mounts |
+| [Search](docs/search.md) | Simple and advanced find, content search, limits |
 | [Configuration](docs/configuration.md) | XDG files, settings, cache |
 | [Keyboard shortcuts](docs/keyboard-shortcuts.md) | Profiles, defaults, customization, panes |
 | [Workspaces](docs/workspaces.md) | Session restore and layout presets |

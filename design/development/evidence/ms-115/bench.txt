@@ -1,0 +1,8 @@
+search-bench root=.cache/perf/tree100k kind=name query="f042" hits=1000 visited=101000 unreadable=0 binary=0 too_large=0 truncated=false limit=None elapsed_ms=50.971 hits_per_s=19619.1
+search-bench root=.cache/perf/tree100k kind=name query="f042" hits=1000 visited=101000 unreadable=0 binary=0 too_large=0 truncated=false limit=None elapsed_ms=49.889 hits_per_s=20044.4
+search-bench root=.cache/perf/tree100k kind=name query="zzz-no-such-name" hits=0 visited=101000 unreadable=0 binary=0 too_large=0 truncated=false limit=None elapsed_ms=45.460 hits_per_s=0.0
+search-bench root=.cache/perf/tree100k kind=name query="zzz-no-such-name" hits=0 visited=101000 unreadable=0 binary=0 too_large=0 truncated=false limit=None elapsed_ms=45.486 hits_per_s=0.0
+search-bench root=.cache/perf/content20k kind=content query="needle" hits=2000 visited=20100 unreadable=0 binary=0 too_large=0 truncated=false limit=None elapsed_ms=152.503 hits_per_s=13114.5
+search-bench root=.cache/perf/content20k kind=content query="needle" hits=2000 visited=20100 unreadable=0 binary=0 too_large=0 truncated=false limit=None elapsed_ms=153.978 hits_per_s=12988.9
+search-bench root=.cache/perf/content100k kind=content query="needle" hits=5000 visited=50296 unreadable=0 binary=0 too_large=0 truncated=true limit=Some("result limit") elapsed_ms=383.965 hits_per_s=13022.0
+search-bench root=.cache/perf/content100k kind=content query="needle" hits=5000 visited=50296 unreadable=0 binary=0 too_large=0 truncated=true limit=Some("result limit") elapsed_ms=382.305 hits_per_s=13078.6

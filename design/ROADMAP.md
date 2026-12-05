@@ -35,6 +35,7 @@ Those two namespaces do not join on their own, so the join is recorded here. The
 | MS-112 Clipboard paths | R21 | done (Session 08 record) | commands `clipboard.copy_path/filename/parent/directory`; `--copy-path --copy-kind` harness |
 | MS-113 Window placement | R20 | done (Session 08 record) | ADR 0008; matrix `MS-202b`; `window::tests` (8) |
 | MS-114 Mouse back/forward | — (added after §4) | done (Session 06 record) | `config::tests::mouse_button_mapping_round_trips_and_rejects_duplicates`; `x11::tests` (3) |
+| MS-115 Recursive search | — (maintainer request 2026-12-04) | done (Session 12 record) | ADR 0016; `search::tests` (18) + app tests (8); matrix row `MS-115`; `SESSION-12.md` measurements |
 | MS-201 File operations | R22 (engine) | done, hardened | `ops::tests` (24); Session 07/08 records + 2026-11-29 operation audit F-A1..F-A9 |
 | MS-202 Desktop integration | — | partial | matrix `MS-202a` (XDND) and `MS-202b` (placement) done; `openwith::tests` (12), `x11::tests` (3), `watch::tests` (3) |
 | MS-203 Window backend | — | X11 done; Wayland matrix-verified, capture pending | matrix `MS-203a`–`MS-203f`; `design/WAYLAND.md` |
@@ -149,6 +150,7 @@ P0 means milestone blocker, not permission to implement out of order. No new iss
 | MS-208 | P1 M3 | Network locations and browsing | Configurable Network section for mounted SMB/CIFS/NFS/GVFS and manual mount paths; no credential storage; slow-mount isolation evidence |
 | MS-209 | P2 M4 | Bounded network discovery | User-initiated, time-bounded, cancellable discovery; no periodic scans; ephemeral results; manual entry retained |
 | MS-210 | P2 M4 | Explicit custom actions | Argv templates with path placeholders, validation, no shell and no plugin runtime; extends MS-401 |
+| MS-115 | P1 M4 | Recursive find and content search | Simple and advanced overlay; files, directories and file contents; bounded cancellable worker; measured search times; no UI-thread filesystem I/O |
 | MS-301 | P0 M4 | Release packaging and readiness | RPM, reproducible builds, documented dependencies, license notices, daily-driver and endurance signoff |
 | MS-401 | P2 Later | Optional external actions | Explicit argv-based user action only; no plugins on browsing hot path |
 
@@ -407,3 +409,39 @@ ticking one requires executing its evidence, not citing a session summary.
       empty selection and a malicious template that would inject shell syntax.
 - [ ] `docs/configuration.md` documents the format; `design/` records the argv
       contract and the explicit refusal of a plugin runtime.
+
+### MS-115 — Recursive find and content search (P1 M4; maintainer request 2026-12-04)
+
+- [ ] A registry command (`search.find`, `Ctrl+Shift+F` in the built-in profiles),
+      application menu entry, command-palette entry and a toolbar button where the
+      toolbar has room open one Search overlay. Simple mode has one query field,
+      subfolder/contact options and a **Search inside files** toggle; Advanced mode
+      adds name, content, extension, size and option criteria. Both are reachable
+      from the same overlay and share one result list.
+- [ ] The overlay finds files **and** directories by name or path and searches
+      inside regular files. Results stream while the walk runs; the status line
+      distinguishes searching, complete, cancelled, failed and capped, and reports
+      visited/skipped/error counts.
+- [ ] Everything runs on the `ms-search` worker. The UI thread performs no
+      `read_dir`, `stat`, `open` or file read for the search; the event loop is
+      woken by the worker and drains bounded batches. Closing the overlay cancels
+      and exits the worker.
+- [ ] Hard bounds are enforced and tested: 5,000 retained hits, 2,000,000 visited
+      entries, 60 s wall clock, depth 64, 8 MiB content cap (64 MiB advanced
+      maximum), 64 KiB chunks, 4 KiB snippet, 20 reported lines per file. Unreadable
+      entries are counted and skipped. Symlinks are never followed. The walk stays
+      on the starting filesystem unless explicitly told otherwise.
+- [ ] Activating a directory result navigates to it; activating a file result
+      navigates to its parent and selects the file by raw name bytes. Search never
+      copies, moves, renames or deletes anything and writes no configuration,
+      cache or log entry.
+- [ ] Unit tests cover case-insensitive/glob/whole-word matching, binary and
+      oversized file skipping, hidden/dir/extension/size filters, non-UTF-8 names,
+      symlink cycles, cancellation, result caps, unreadable directories and batch
+      streaming. App tests cover command entry, overlay key routing, batch
+      application and reveal-in-pane. A scripted UI run asserts the overlay,
+      result count and reveal; measured timings for name and content searches are
+      recorded in `development/SESSION-12.md`.
+- [ ] `docs/search.md` documents simple and advanced use, activation, privacy and
+      every bound/limit; `docs/keyboard-shortcuts.md`, `docs/getting-started.md`
+      and the README no longer claim that no recursive search exists.

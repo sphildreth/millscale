@@ -63,13 +63,15 @@ clickable.
 | `Ctrl+D` | Add the current folder to bookmarks |
 | `Ctrl+Shift+D` | Add selected folders to bookmarks |
 | `Ctrl+F` | Filter the current folder by name |
+| `Ctrl+Shift+F` | Find files and folders, or search inside files |
 | `↑` `↓` `←` `→` | Move the file cursor |
 | `Home` / `End` | First / last item |
 | `PgUp` / `PgDn` | Page within the listing |
 | `Escape` | Dismiss the most immediate interaction |
 
-Filtering (`Ctrl+F`) applies to the current directory only. Millscale does not
-currently ship a recursive search; the filter does not pretend to be one.
+Filtering (`Ctrl+F`) applies to the current directory only. Recursive search is a
+separate command (`Ctrl+Shift+F`): it finds files and folders below the current
+directory and can search inside file contents. See [Search](search.md).
 
 ### File operations
 
