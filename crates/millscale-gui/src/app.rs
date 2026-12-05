@@ -1643,6 +1643,7 @@ impl App {
                     self.cfg.show_hidden,
                     self.cfg.thumb_size,
                 );
+                tab.fresh_load = true;
                 tab.sort = SortKey::from_u8(st.sort);
                 tab.desc = st.desc;
                 tab.mode = Mode::from_u8(st.mode);
@@ -1712,6 +1713,7 @@ impl App {
         t.folders_first = self.cfg.folders_first;
         t.mode = self.args.mode;
         t.sort = self.args.sort;
+        t.fresh_load = true;
         t
     }
 
@@ -3563,6 +3565,7 @@ impl App {
         tab.table = Default::default();
         tab.order.clear();
         tab.view.clear();
+        tab.fresh_load = true;
         tab.meta.clear();
         tab.thumbs.clear();
         tab.media.clear();
@@ -10670,6 +10673,18 @@ impl App {
                 }
                 self.tel.enum_ms.push(enum_ms);
                 self.tel.enum_last_ms = enum_ms;
+                // Geometry for translating the saved/restored pixel scroll
+                // into the first visible row. Read it before borrowing the tab
+                // mutably; the layout does not change during this message.
+                let grid = self
+                    .pane_of_tab(key)
+                    .and_then(|pane| {
+                        let tab = self.pane(pane)?.tab();
+                        let lr = self.list_rect(pane);
+                        let (cols, _, row_h) = self.cell_metrics(tab, lr);
+                        Some((cols.max(1), row_h.max(1)))
+                    })
+                    .unwrap_or((1, 1));
                 let Some(tab) = self.tab_by_key_mut(key) else {
                     return;
                 };
@@ -10687,12 +10702,28 @@ impl App {
                     && !tab.meta.iter().all(|m| m.loaded);
                 tab.err = err;
                 tab.scanning = false;
-                tab.sel = tab.sel.min(tab.len().saturating_sub(1));
-                // `install` has already restored the multi-selection by raw
-                // name and inserted the cursor when needed. Calling
-                // `select_cursor` here collapsed every rescan (including a
-                // watcher refresh between selecting and pressing F8) to a
-                // single item.
+                if tab.fresh_load {
+                    // First result for a newly loaded directory: select the
+                    // first row of the sorted/filtered view, not whatever the
+                    // worker's name-only order happened to put first before
+                    // folders-first was applied. A restored session keeps its
+                    // saved pixel scroll, so use the first *visible* row rather
+                    // than an off-screen row 0.
+                    tab.fresh_load = false;
+                    let first = ((tab.scroll.max(0) as usize / grid.1.max(1) as usize) * grid.0)
+                        .min(tab.len().saturating_sub(1));
+                    tab.selected.clear();
+                    tab.sel = first;
+                    tab.anchor = None;
+                    if tab.len() > 0 {
+                        tab.select_cursor();
+                    }
+                } else {
+                    // A watcher rescan keeps the multi-selection `install`
+                    // restored by raw name. Calling `select_cursor` here used
+                    // to collapse it to the cursor.
+                    tab.sel = tab.sel.min(tab.len().saturating_sub(1));
+                }
                 self.invalidate_all();
                 if let Some(p) = self.pane_of_tab(key)
                     && let Some(idx) = self.pane_idx(p)
@@ -12678,6 +12709,81 @@ mod tests {
         assert!(text.contains("read-only mount"), "{text}");
         assert!(error, "a refusal is an error status");
         assert!(app.dirty_all, "the status/overlay change must repaint");
+    }
+
+    #[test]
+    fn fresh_load_selects_the_first_sorted_entry() {
+        use millscale_io::dirent::Ent;
+        let mut table = millscale_io::NameTable::with_capacity(2);
+        let mut off = 0u32;
+        for (name, dtype) in [("a.txt", millscale_io::DT_REG), ("B", millscale_io::DT_DIR)] {
+            table.names.extend_from_slice(name.as_bytes());
+            table.names.push(0);
+            table.ents.push(Ent {
+                off,
+                len: name.len() as u32,
+                dtype,
+            });
+            off += name.len() as u32 + 1;
+        }
+        let mut app = test_app(1200, 800);
+        let key = app.active_tab().unwrap().key;
+        app.active_tab_mut().unwrap().fresh_load = true;
+        app.handle_msg(Msg::Scanned {
+            key,
+            generation: 0,
+            table,
+            order: vec![0, 1],
+            enum_ms: 0.0,
+            err: None,
+        });
+        let tab = app.active_tab().unwrap();
+        assert_eq!(tab.display_name(0), "B", "folders-first first row");
+        assert_eq!(tab.display_name(tab.sel), "B");
+        let names: Vec<String> = tab
+            .selected
+            .iter()
+            .map(|&e| String::from_utf8_lossy(tab.name_of_entry(e)).to_string())
+            .collect();
+        assert_eq!(names, vec!["B".to_string()]);
+    }
+
+    #[test]
+    fn fresh_load_with_a_restored_scroll_selects_the_first_visible_row() {
+        use millscale_io::dirent::Ent;
+        let names = ["d1", "d2", "d3", "d4", "d5"];
+        let mut table = millscale_io::NameTable::with_capacity(names.len());
+        let mut off = 0u32;
+        for name in names {
+            table.names.extend_from_slice(name.as_bytes());
+            table.names.push(0);
+            table.ents.push(Ent {
+                off,
+                len: name.len() as u32,
+                dtype: millscale_io::DT_DIR,
+            });
+            off += name.len() as u32 + 1;
+        }
+        let mut app = test_app(1200, 800);
+        let row_h = app.metrics.row_h;
+        let key = app.active_tab().unwrap().key;
+        {
+            let tab = app.active_tab_mut().unwrap();
+            tab.fresh_load = true;
+            tab.scroll = (row_h * 2) as i64;
+        }
+        app.handle_msg(Msg::Scanned {
+            key,
+            generation: 0,
+            table,
+            order: (0..names.len() as u32).collect(),
+            enum_ms: 0.0,
+            err: None,
+        });
+        let tab = app.active_tab().unwrap();
+        assert_eq!(tab.sel, 2, "the first visible row must be selected");
+        assert_eq!(tab.display_name(tab.sel), "d3");
+        assert_eq!(tab.selected.len(), 1);
     }
 
     #[test]

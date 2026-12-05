@@ -1,4 +1,4 @@
-# Session 11 — F8 lost a multi-selection across a background rescan
+# Session 11 — F8 lost a multi-selection; fresh loads selected the wrong row
 
 Date: 2026-12-04. Reference host: Fedora 45, X11, base commit `f243af5`.
 Trigger: "I select many directories and press F8 and the screen flashes and the
@@ -22,8 +22,10 @@ buggy handler.
 
 Fix: remove the `select_cursor()` call from `Msg::Scanned`; `install` already
 re-inserts the cursor when the previous selection is empty. `set_sort_field` and
-`sort_header` keep their deliberate cursor reset. Regression test:
-`app::tests::watcher_rescan_keeps_a_multi_selection`.
+`sort_header` keep their deliberate cursor reset. Regression tests:
+`app::tests::watcher_rescan_keeps_a_multi_selection` and
+`app::tests::fresh_load_selects_the_first_sorted_entry` and
+`app::tests::fresh_load_with_a_restored_scroll_selects_the_first_visible_row`.
 
 Before/after, same synthetic fixture, same script, watcher triggered by creating
 `newfile.txt` after the selection:
@@ -63,6 +65,34 @@ Fix:
   fresh listing or drop the multi-selection. `Msg::Failed` still rescans because
   files may have changed.
 
+## Root cause 3 (follow-up report): a fresh directory load selected the wrong row
+
+After the watcher fix, the reporter still saw the item display "not accurately
+updating" when changing directories. The first scan of a newly entered directory
+did select something, but not the first displayed row:
+
+1. the scan worker returns a name-ordered table;
+2. `install` selected the worker's first name (often a file) before folder-first
+   ordering was applied;
+3. `apply_scan_sort` moved that selected entry to its new position, so the
+   highlighted row and the status line named a file below the folders while the
+   first row (a folder) was unselected.
+
+A `Tab::fresh_load` flag now distinguishes the first scan of a newly loaded
+directory from a later watcher rescan. On the first scan the cursor is moved to
+the first visible row after sorting: row 0 for a normal navigation (load_tab
+resets scroll), or the saved row for a restored session, whose pixel scroll is
+kept. The selection is only that row; watcher rescans still preserve the cursor
+and multi-selection by raw name. New and restored tabs set the flag, so startup,
+Enter, history, path-bar navigation, sync-dir and manual refresh all get a
+visible selected row.
+
+Visual evidence (1600x1000, synthetic fixture with folder `B` and files
+`a1..a3`): before the fix the initial listing showed `B` first but highlighted
+`a1.txt` and the status path named `a1.txt`; after the fix `B` is highlighted.
+Entering `B` highlights `b1.txt` first. The three captures and the reproduction
+notes are in `design/ui/implementation/session-11/`.
+
 ## Verification observed
 
 ```text
@@ -70,7 +100,7 @@ bash scripts/check.sh
   == format == clean
   == clippy (warnings denied) == clean
   == locked tests == all suites pass
-      root bin: 206 passed; 0 failed
+      root bin: 208 passed; 0 failed
   == locked release build == ok
   check.sh: all gates passed
 ```
@@ -100,8 +130,17 @@ watcher before/after above used 10 synthetic directories plus `keep.txt`.
   through the contextualized error paths.
 - The operation overlay still opens and closes briefly for a fast/refused plan;
   the listing is not rescanned and the selection survives.
+- Navigation was exercised on synthetic local directories: Enter, history,
+  path-bar navigation, rapid 5k/7k-entry switches, manual `Ctrl+R`, and watcher
+  add/remove all updated the list contents. A stale **list** on a network mount
+  was not reproduced because no personal NFS directory was used. Changes made
+  by other hosts do not generate inotify events, and NFS attribute caching can
+  delay them; `Ctrl+R` re-reads the directory. `docs/file-operations.md` now
+  states both limits.
 
 Changed files: `crates/millscale-gui/src/app.rs`,
-`crates/millscale-gui/src/ops.rs`, `docs/file-operations.md`,
-`docs/troubleshooting.md`, `design/development/ACCEPTANCE-MATRIX.md`,
-`design/security/OPERATIONS-AUDIT-2026-11-29.md`.
+`crates/millscale-gui/src/model.rs`, `crates/millscale-gui/src/ops.rs`,
+`docs/file-operations.md`, `docs/troubleshooting.md`,
+`design/development/ACCEPTANCE-MATRIX.md`,
+`design/security/OPERATIONS-AUDIT-2026-11-29.md`,
+`design/ui/implementation/session-11/`.

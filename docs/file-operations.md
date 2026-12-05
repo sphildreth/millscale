@@ -33,9 +33,11 @@ The context menu and command palette expose the same commands. Settings → Gene
 controls whether the Delete key moves to Trash or deletes permanently, and whether
 Trash/Network appear in the sidebar; `Shift+Delete` is always permanent.
 
-A background refresh (a file appearing or changing in the directory) keeps the
-**whole multi-selection**. Batch commands such as `F8`/Delete, Copy, Move and
-archive creation act on every selected item, not only the cursor.
+Opening a directory (or pressing refresh) selects the first row of the sorted
+view, including when folders are listed first. A later background refresh (a
+file appearing or changing in the directory) keeps the **whole multi-selection**.
+Batch commands such as `F8`/Delete, Copy, Move and archive creation act on every
+selected item, not only the cursor.
 
 ## Confirmations and conflicts
 
@@ -136,6 +138,9 @@ are showing (bounded to 32 watches; never a recursive subtree). Creation,
 deletion, rename and completed-write events are coalesced per directory over a
 350 ms window and refresh affected tabs automatically. Directories that cannot
 be watched are skipped quietly — a manual refresh (`Ctrl+R`) always works.
+Network filesystems do not report changes made by other hosts through inotify,
+and NFS attribute caching can delay them further; press `Ctrl+R` to re-read the
+directory.
 
 ## Network storage
 

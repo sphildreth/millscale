@@ -234,6 +234,10 @@ pub struct Tab {
     /// Thumbnail pixel width of the current gallery layout. A change requeues
     /// thumbnails at the new size (the old image stays visible meanwhile).
     pub last_thumb_w: i32,
+    /// True while the next scan result is the first one for a newly loaded
+    /// directory. That scan selects the first sorted row; later watcher rescans
+    /// preserve the user's cursor and multi-selection.
+    pub fresh_load: bool,
 }
 
 impl Tab {
@@ -280,6 +284,7 @@ impl Tab {
             last_preview: 0,
             last_meta_tick: Instant::now() - std::time::Duration::from_secs(1),
             last_thumb_w: 0,
+            fresh_load: false,
         }
     }
 
