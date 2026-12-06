@@ -173,6 +173,36 @@ pub enum Undo {
     MoveBack { from: PathBuf, to: PathBuf },
 }
 
+/// The exact inverse of an undo action, where one can be expressed safely.
+///
+/// Copy, archive-create and archive-extract are undoable (their output is
+/// removed) but deliberately not redoable in this version: replaying those
+/// plans would have to re-read sources that may have changed. The command
+/// reason says so instead of pretending.
+#[derive(Clone, Debug)]
+pub enum Redo {
+    Rename { from: PathBuf, to: PathBuf },
+    Move { from: PathBuf, to: PathBuf },
+    NewFolder { path: PathBuf },
+    Trash { path: PathBuf },
+}
+
+/// One user-visible operation's reversal record. `undo` is in forward
+/// operation order; the undo worker walks it in reverse. `redo` is in forward
+/// order and is empty when the operation cannot be replayed safely.
+#[derive(Clone, Debug, Default)]
+pub struct Journal {
+    pub label: String,
+    pub undo: Vec<Undo>,
+    pub redo: Vec<Redo>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Direction {
+    Undo,
+    Redo,
+}
+
 pub enum Msg {
     Progress {
         done: u32,
@@ -185,21 +215,30 @@ pub enum Msg {
     },
     Done {
         summary: Summary,
-        undo: Vec<Undo>,
+        journal: Journal,
     },
     Failed {
         error: String,
-        undo: Vec<Undo>,
+        journal: Journal,
     },
     /// The plan was refused before it changed anything (for example a
     /// read-only source mount or an unusable Trash root). The UI must report
     /// it without rescanning: the listing and selection are still valid.
     Refused {
         error: String,
-        undo: Vec<Undo>,
+        journal: Journal,
     },
     Cancelled {
-        undo: Vec<Undo>,
+        journal: Journal,
+    },
+    /// Result of an undo or redo worker. `completed` counts actions that
+    /// succeeded before an error, if any; the app must not claim the whole
+    /// group was reversed when `error` is set.
+    JournalDone {
+        direction: Direction,
+        entry: Journal,
+        completed: usize,
+        error: Option<String>,
     },
     TrashEntries {
         entries: Vec<TrashEntry>,
@@ -258,18 +297,41 @@ fn run(
     cancel: Arc<AtomicBool>,
     notify: Option<crate::platform::Notify>,
 ) {
-    let mut undo = Vec::new();
+    let mut journal = Journal {
+        label: plan_label(&plan),
+        ..Journal::default()
+    };
     let done = |m: Msg| {
         let _ = tx.send(m);
         if let Some(n) = &notify {
             n();
         }
     };
-    match execute(&plan, &tx, &cancel, &mut undo) {
-        Ok(summary) => done(Msg::Done { summary, undo }),
-        Err(OpError::Cancelled) => done(Msg::Cancelled { undo }),
-        Err(OpError::Refused(error)) => done(Msg::Refused { error, undo }),
-        Err(OpError::Failed(error)) => done(Msg::Failed { error, undo }),
+    match execute(&plan, &tx, &cancel, &mut journal) {
+        Ok(summary) => done(Msg::Done { summary, journal }),
+        Err(OpError::Cancelled) => done(Msg::Cancelled { journal }),
+        Err(OpError::Refused(error)) => done(Msg::Refused { error, journal }),
+        Err(OpError::Failed(error)) => done(Msg::Failed { error, journal }),
+    }
+}
+
+/// A stable, user-facing label for one operation group.
+fn plan_label(plan: &Plan) -> String {
+    let n = plan.sources.len().max(1);
+    let what = match plan.kind {
+        Kind::Copy => "Copy",
+        Kind::Move => "Move",
+        Kind::Rename => "Rename",
+        Kind::NewFolder => "New folder",
+        Kind::Trash => "Trash",
+        Kind::Delete => "Delete",
+        Kind::CompressZip | Kind::CompressTarGz | Kind::CompressTarZst => "Compress",
+        Kind::Extract => "Extract",
+    };
+    if n == 1 {
+        format!("{what} 1 item")
+    } else {
+        format!("{what} {n} items")
     }
 }
 
@@ -292,19 +354,19 @@ fn execute(
     plan: &Plan,
     tx: &Sender<Msg>,
     cancel: &AtomicBool,
-    undo: &mut Vec<Undo>,
+    journal: &mut Journal,
 ) -> Result<Summary, OpError> {
     check_cancel(cancel)?;
     match plan.kind {
-        Kind::NewFolder => new_folder(plan, tx, cancel, undo),
-        Kind::Rename => rename(plan, tx, cancel, undo),
-        Kind::Copy | Kind::Move => transfer(plan, tx, cancel, undo),
-        Kind::Trash => trash(plan, tx, cancel, undo),
-        Kind::Delete => delete(plan, tx, cancel, undo),
-        Kind::CompressZip => compress(plan, tx, cancel, undo, true),
-        Kind::CompressTarGz => compress(plan, tx, cancel, undo, false),
-        Kind::CompressTarZst => compress(plan, tx, cancel, undo, false),
-        Kind::Extract => extract(plan, tx, cancel, undo),
+        Kind::NewFolder => new_folder(plan, tx, cancel, journal),
+        Kind::Rename => rename(plan, tx, cancel, journal),
+        Kind::Copy | Kind::Move => transfer(plan, tx, cancel, journal),
+        Kind::Trash => trash(plan, tx, cancel, journal),
+        Kind::Delete => delete(plan, tx, cancel, journal),
+        Kind::CompressZip => compress(plan, tx, cancel, journal, true),
+        Kind::CompressTarGz => compress(plan, tx, cancel, journal, false),
+        Kind::CompressTarZst => compress(plan, tx, cancel, journal, false),
+        Kind::Extract => extract(plan, tx, cancel, journal),
     }
 }
 
@@ -320,7 +382,7 @@ fn new_folder(
     plan: &Plan,
     _tx: &Sender<Msg>,
     cancel: &AtomicBool,
-    undo: &mut Vec<Undo>,
+    journal: &mut Journal,
 ) -> Result<Summary, OpError> {
     check_cancel(cancel)?;
     let dir = plan
@@ -346,10 +408,11 @@ fn new_folder(
         remove_path(&target)?;
     }
     fs::create_dir(&target)?;
-    undo.push(Undo::Remove {
-        path: target,
+    journal.undo.push(Undo::Remove {
+        path: target.clone(),
         is_dir: true,
     });
+    journal.redo.push(Redo::NewFolder { path: target });
     Ok(Summary {
         completed: 1,
         skipped: 0,
@@ -361,7 +424,7 @@ fn rename(
     plan: &Plan,
     tx: &Sender<Msg>,
     cancel: &AtomicBool,
-    undo: &mut Vec<Undo>,
+    journal: &mut Journal,
 ) -> Result<Summary, OpError> {
     check_cancel(cancel)?;
     let source = plan
@@ -401,9 +464,13 @@ fn rename(
         remove_path(&target)?;
     }
     fs::rename(source, &target)?;
-    undo.push(Undo::Rename {
+    journal.undo.push(Undo::Rename {
         from: target.clone(),
         to: source.clone(),
+    });
+    journal.redo.push(Redo::Rename {
+        from: source.clone(),
+        to: target,
     });
     Ok(Summary {
         completed: 1,
@@ -416,7 +483,7 @@ fn transfer(
     plan: &Plan,
     tx: &Sender<Msg>,
     cancel: &AtomicBool,
-    undo: &mut Vec<Undo>,
+    journal: &mut Journal,
 ) -> Result<Summary, OpError> {
     let dest_dir = plan
         .dest_dir
@@ -442,7 +509,7 @@ fn transfer(
         plan,
         tx,
         cancel,
-        undo,
+        journal,
         links: &mut links,
         policy: &policy,
     };
@@ -495,7 +562,7 @@ struct TransferCtx<'a> {
     plan: &'a Plan,
     tx: &'a Sender<Msg>,
     cancel: &'a AtomicBool,
-    undo: &'a mut Vec<Undo>,
+    journal: &'a mut Journal,
     links: &'a mut HashMap<LinkKey, PathBuf>,
     policy: &'a CopyPolicy,
 }
@@ -522,7 +589,7 @@ fn transfer_one(source: &Path, target: &Path, ctx: &mut TransferCtx) -> Result<O
             }
             // Source is removed only after all children were committed.
             fs::remove_dir(source)?;
-            ctx.undo.push(Undo::Remove {
+            ctx.journal.undo.push(Undo::Remove {
                 path: source.to_path_buf(),
                 is_dir: true,
             });
@@ -536,9 +603,13 @@ fn transfer_one(source: &Path, target: &Path, ctx: &mut TransferCtx) -> Result<O
 
     if !is_copy && same_device(source, &target) {
         fs::rename(source, &target)?;
-        ctx.undo.push(Undo::MoveBack {
-            from: target,
+        ctx.journal.undo.push(Undo::MoveBack {
+            from: target.clone(),
             to: source.to_path_buf(),
+        });
+        ctx.journal.redo.push(Redo::Move {
+            from: source.to_path_buf(),
+            to: target,
         });
         return Ok(OneResult::Done(source_meta.len()));
     }
@@ -546,12 +617,16 @@ fn transfer_one(source: &Path, target: &Path, ctx: &mut TransferCtx) -> Result<O
     let bytes = copy_entry(source, &target, ctx.policy, ctx.links, ctx.cancel)?;
     if !is_copy {
         remove_path(source)?;
-        ctx.undo.push(Undo::MoveBack {
-            from: target,
+        ctx.journal.undo.push(Undo::MoveBack {
+            from: target.clone(),
             to: source.to_path_buf(),
         });
+        ctx.journal.redo.push(Redo::Move {
+            from: source.to_path_buf(),
+            to: target,
+        });
     } else {
-        ctx.undo.push(Undo::Remove {
+        ctx.journal.undo.push(Undo::Remove {
             path: target.clone(),
             is_dir: source_meta.is_dir(),
         });
@@ -813,7 +888,7 @@ fn delete(
     plan: &Plan,
     tx: &Sender<Msg>,
     cancel: &AtomicBool,
-    _undo: &mut Vec<Undo>,
+    _journal: &mut Journal,
 ) -> Result<Summary, OpError> {
     let total = plan.sources.len().max(1) as u32;
     let mut summary = Summary {
@@ -838,7 +913,7 @@ fn compress(
     plan: &Plan,
     tx: &Sender<Msg>,
     cancel: &AtomicBool,
-    undo: &mut Vec<Undo>,
+    journal: &mut Journal,
     zip: bool,
 ) -> Result<Summary, OpError> {
     let dir = plan
@@ -921,7 +996,7 @@ fn compress(
         let _ = fs::remove_file(&raw);
     }
     commit_temp(&temp, &target)?;
-    undo.push(Undo::Remove {
+    journal.undo.push(Undo::Remove {
         path: target,
         is_dir: false,
     });
@@ -1048,7 +1123,7 @@ fn extract(
     plan: &Plan,
     tx: &Sender<Msg>,
     cancel: &AtomicBool,
-    undo: &mut Vec<Undo>,
+    journal: &mut Journal,
 ) -> Result<Summary, OpError> {
     let archive = plan
         .sources
@@ -1096,7 +1171,7 @@ fn extract(
         }
     };
     commit_temp(&temp, &target)?;
-    undo.push(Undo::Remove {
+    journal.undo.push(Undo::Remove {
         path: target,
         is_dir: true,
     });
@@ -1132,17 +1207,17 @@ fn trash(
     plan: &Plan,
     tx: &Sender<Msg>,
     cancel: &AtomicBool,
-    undo: &mut Vec<Undo>,
+    journal: &mut Journal,
 ) -> Result<Summary, OpError> {
     let env = TrashEnv::from_process()?;
-    trash_in(plan, tx, cancel, undo, &env)
+    trash_in(plan, tx, cancel, journal, &env)
 }
 
 fn trash_in(
     plan: &Plan,
     tx: &Sender<Msg>,
     cancel: &AtomicBool,
-    undo: &mut Vec<Undo>,
+    journal: &mut Journal,
     env: &TrashEnv,
 ) -> Result<Summary, OpError> {
     // Phase 1: refuse a read-only mount before creating any Trash directory.
@@ -1173,7 +1248,7 @@ fn trash_in(
             total,
             current: source.display().to_string(),
         });
-        summary.completed += usize::from(trash_one(source, root, undo)?);
+        summary.completed += usize::from(trash_one(source, root, journal)?);
     }
     Ok(summary)
 }
@@ -1210,7 +1285,7 @@ fn ensure_trash_layout(root: &Path) -> std::io::Result<()> {
 /// reversal. Takes the root as an argument (like `empty_trash_contents`) so the
 /// recoverability contract is testable without ever touching the operator's
 /// real Trash.
-fn trash_one(source: &Path, root: &Path, undo: &mut Vec<Undo>) -> Result<bool, OpError> {
+fn trash_one(source: &Path, root: &Path, journal: &mut Journal) -> Result<bool, OpError> {
     let files = root.join("files");
     let info = root.join("info");
     ensure_trash_layout(root).map_err(|e| {
@@ -1252,9 +1327,12 @@ fn trash_one(source: &Path, root: &Path, undo: &mut Vec<Undo>) -> Result<bool, O
             source.display()
         )));
     }
-    undo.push(Undo::Restore {
+    journal.undo.push(Undo::Restore {
         info: info_path,
         path: dest,
+    });
+    journal.redo.push(Redo::Trash {
+        path: source.to_path_buf(),
     });
     Ok(true)
 }
@@ -1652,7 +1730,9 @@ pub fn start_trash_restore(entries: Vec<TrashEntry>, tx: Sender<Msg>) -> Handle 
             let mut done = 0usize;
             for (i, entry) in entries.into_iter().enumerate() {
                 if c.load(Ordering::Relaxed) {
-                    let _ = tx.send(Msg::Cancelled { undo: Vec::new() });
+                    let _ = tx.send(Msg::Cancelled {
+                        journal: Journal::default(),
+                    });
                     return;
                 }
                 let _ = tx.send(Msg::Progress {
@@ -1665,7 +1745,7 @@ pub fn start_trash_restore(entries: Vec<TrashEntry>, tx: Sender<Msg>) -> Handle 
                 {
                     let _ = tx.send(Msg::Failed {
                         error: format!("refusing to restore {}: {reason}", entry.name),
-                        undo: Vec::new(),
+                        journal: Journal::default(),
                     });
                     return;
                 }
@@ -1681,12 +1761,16 @@ pub fn start_trash_restore(entries: Vec<TrashEntry>, tx: Sender<Msg>) -> Handle 
                         })
                         .is_err()
                     {
-                        let _ = tx.send(Msg::Cancelled { undo: Vec::new() });
+                        let _ = tx.send(Msg::Cancelled {
+                            journal: Journal::default(),
+                        });
                         return;
                     }
                     match prx.recv() {
                         Ok(Policy::Cancel) | Err(_) => {
-                            let _ = tx.send(Msg::Cancelled { undo: Vec::new() });
+                            let _ = tx.send(Msg::Cancelled {
+                                journal: Journal::default(),
+                            });
                             return;
                         }
                         Ok(Policy::Skip) => continue,
@@ -1697,7 +1781,7 @@ pub fn start_trash_restore(entries: Vec<TrashEntry>, tx: Sender<Msg>) -> Handle 
                 if let Err(e) = fs::create_dir_all(parent) {
                     let _ = tx.send(Msg::Failed {
                         error: e.to_string(),
-                        undo: Vec::new(),
+                        journal: Journal::default(),
                     });
                     return;
                 }
@@ -1709,7 +1793,7 @@ pub fn start_trash_restore(entries: Vec<TrashEntry>, tx: Sender<Msg>) -> Handle 
                             OpError::Failed(s) | OpError::Refused(s) => s,
                             OpError::Cancelled => "cancelled".into(),
                         },
-                        undo: Vec::new(),
+                        journal: Journal::default(),
                     });
                     return;
                 }
@@ -1724,7 +1808,7 @@ pub fn start_trash_restore(entries: Vec<TrashEntry>, tx: Sender<Msg>) -> Handle 
                         // not look like a successful restore.
                         let _ = tx.send(Msg::Failed {
                             error: format!("cannot restore {}: {e}", entry.original.display()),
-                            undo: Vec::new(),
+                            journal: Journal::default(),
                         });
                         return;
                     }
@@ -1736,7 +1820,7 @@ pub fn start_trash_restore(entries: Vec<TrashEntry>, tx: Sender<Msg>) -> Handle 
                     skipped: 0,
                     bytes: 0,
                 },
-                undo: Vec::new(),
+                journal: Journal::default(),
             });
         })
         .expect("spawn trash-restore worker");
@@ -1753,7 +1837,9 @@ pub fn start_trash_delete(entries: Vec<TrashEntry>, tx: Sender<Msg>) -> Handle {
             let mut done = 0usize;
             for (i, entry) in entries.into_iter().enumerate() {
                 if c.load(Ordering::Relaxed) {
-                    let _ = tx.send(Msg::Cancelled { undo: Vec::new() });
+                    let _ = tx.send(Msg::Cancelled {
+                        journal: Journal::default(),
+                    });
                     return;
                 }
                 let _ = tx.send(Msg::Progress {
@@ -1767,7 +1853,7 @@ pub fn start_trash_delete(entries: Vec<TrashEntry>, tx: Sender<Msg>) -> Handle {
                             OpError::Failed(s) | OpError::Refused(s) => s,
                             OpError::Cancelled => "cancelled".into(),
                         },
-                        undo: Vec::new(),
+                        journal: Journal::default(),
                     });
                     return;
                 }
@@ -1780,7 +1866,7 @@ pub fn start_trash_delete(entries: Vec<TrashEntry>, tx: Sender<Msg>) -> Handle {
                     skipped: 0,
                     bytes: 0,
                 },
-                undo: Vec::new(),
+                journal: Journal::default(),
             });
         })
         .expect("spawn trash-delete worker");
@@ -1801,7 +1887,9 @@ pub fn start_trash_restore_to(
             let mut done = 0usize;
             for (i, entry) in entries.into_iter().enumerate() {
                 if c.load(Ordering::Relaxed) {
-                    let _ = tx.send(Msg::Cancelled { undo: Vec::new() });
+                    let _ = tx.send(Msg::Cancelled {
+                        journal: Journal::default(),
+                    });
                     return;
                 }
                 let _ = tx.send(Msg::Progress {
@@ -1824,12 +1912,16 @@ pub fn start_trash_restore_to(
                         })
                         .is_err()
                     {
-                        let _ = tx.send(Msg::Cancelled { undo: Vec::new() });
+                        let _ = tx.send(Msg::Cancelled {
+                            journal: Journal::default(),
+                        });
                         return;
                     }
                     match prx.recv() {
                         Ok(Policy::Cancel) | Err(_) => {
-                            let _ = tx.send(Msg::Cancelled { undo: Vec::new() });
+                            let _ = tx.send(Msg::Cancelled {
+                                journal: Journal::default(),
+                            });
                             return;
                         }
                         Ok(Policy::Skip) => continue,
@@ -1841,7 +1933,7 @@ pub fn start_trash_restore_to(
                                         OpError::Failed(s) | OpError::Refused(s) => s,
                                         OpError::Cancelled => "cancelled".into(),
                                     },
-                                    undo: Vec::new(),
+                                    journal: Journal::default(),
                                 });
                                 return;
                             }
@@ -1851,7 +1943,7 @@ pub fn start_trash_restore_to(
                 if let Err(e) = fs::create_dir_all(&dest_dir) {
                     let _ = tx.send(Msg::Failed {
                         error: e.to_string(),
-                        undo: Vec::new(),
+                        journal: Journal::default(),
                     });
                     return;
                 }
@@ -1863,7 +1955,7 @@ pub fn start_trash_restore_to(
                     Err(e) => {
                         let _ = tx.send(Msg::Failed {
                             error: format!("cannot restore {}: {e}", entry.name),
-                            undo: Vec::new(),
+                            journal: Journal::default(),
                         });
                         return;
                     }
@@ -1875,7 +1967,7 @@ pub fn start_trash_restore_to(
                     skipped: 0,
                     bytes: 0,
                 },
-                undo: Vec::new(),
+                journal: Journal::default(),
             });
         })
         .expect("spawn trash-restore-to worker");
@@ -1973,16 +2065,18 @@ pub fn start_empty_trash(tx: Sender<Msg>) -> Handle {
                             skipped: 0,
                             bytes: 0,
                         },
-                        undo: Vec::new(),
+                        journal: Journal::default(),
                     });
                 }
                 Err(e) if e == "cancelled" => {
-                    let _ = tx.send(Msg::Cancelled { undo: Vec::new() });
+                    let _ = tx.send(Msg::Cancelled {
+                        journal: Journal::default(),
+                    });
                 }
                 Err(e) => {
                     let _ = tx.send(Msg::Failed {
                         error: e,
-                        undo: Vec::new(),
+                        journal: Journal::default(),
                     });
                 }
             }
@@ -2115,46 +2209,82 @@ fn format_date_ymd(y: u64, m: u64, d: u64) -> String {
     format!("{y:04}-{m:02}-{d:02}")
 }
 
-/// Start an undo worker. Actions are executed in reverse order.
-pub fn start_undo(actions: Vec<Undo>, tx: Sender<Msg>) -> Handle {
+/// Start an undo or redo worker for one journal group.
+///
+/// Undo walks `entry.undo` in reverse; redo walks `entry.redo` forward. The
+/// worker stops at the first failure and reports how many actions completed,
+/// so the app never claims a whole group was reversed when it was not.
+pub fn start_journal(
+    direction: Direction,
+    entry: Journal,
+    tx: Sender<Msg>,
+    notify: Option<crate::platform::Notify>,
+) -> Handle {
     let cancel = Arc::new(AtomicBool::new(false));
     let c = cancel.clone();
     std::thread::Builder::new()
-        .name("ms-file-undo".into())
+        .name("ms-file-journal".into())
         .spawn(move || {
-            let mut done = 0usize;
-            let bytes = 0u64;
-            for (i, action) in actions.into_iter().rev().enumerate() {
-                if c.load(Ordering::Relaxed) {
-                    let _ = tx.send(Msg::Cancelled { undo: Vec::new() });
-                    return;
-                }
-                let _ = tx.send(Msg::Progress {
-                    done: i as u32,
-                    total: 1,
-                    current: "Undoing…".into(),
-                });
-                if let Err(e) = undo_one(&action) {
-                    let _ = tx.send(Msg::Failed {
-                        error: e,
-                        undo: Vec::new(),
+            let total = match direction {
+                Direction::Undo => entry.undo.len(),
+                Direction::Redo => entry.redo.len(),
+            };
+            let verb = if direction == Direction::Undo {
+                "Undoing"
+            } else {
+                "Redoing"
+            };
+            let mut completed = 0usize;
+            let mut error = None;
+            let mut entry = entry;
+            if direction == Direction::Undo {
+                for i in 0..entry.undo.len() {
+                    if c.load(Ordering::Relaxed) {
+                        error = Some("cancelled".into());
+                        break;
+                    }
+                    let _ = tx.send(Msg::Progress {
+                        done: completed as u32,
+                        total: total as u32,
+                        current: format!("{verb} {}…", entry.label),
                     });
-                    return;
+                    let action = &entry.undo[entry.undo.len() - 1 - i];
+                    if let Err(e) = undo_one(action) {
+                        error = Some(e);
+                        break;
+                    }
+                    completed += 1;
                 }
-                done += 1;
-                let _ = action;
+            } else {
+                for i in 0..entry.redo.len() {
+                    if c.load(Ordering::Relaxed) {
+                        error = Some("cancelled".into());
+                        break;
+                    }
+                    let _ = tx.send(Msg::Progress {
+                        done: completed as u32,
+                        total: total as u32,
+                        current: format!("{verb} {}…", entry.label),
+                    });
+                    let action = entry.redo[i].clone();
+                    if let Err(e) = redo_one(&action, &mut entry, i) {
+                        error = Some(e);
+                        break;
+                    }
+                    completed += 1;
+                }
             }
-            let _ = bytes;
-            let _ = tx.send(Msg::Done {
-                summary: Summary {
-                    completed: done,
-                    skipped: 0,
-                    bytes,
-                },
-                undo: Vec::new(),
+            let _ = tx.send(Msg::JournalDone {
+                direction,
+                entry,
+                completed,
+                error,
             });
+            if let Some(n) = &notify {
+                n();
+            }
         })
-        .expect("spawn undo worker");
+        .expect("spawn journal worker");
     Handle { cancel }
 }
 
@@ -2213,6 +2343,72 @@ fn undo_one(action: &Undo) -> Result<(), String> {
             }
             fs::rename(path, &original).map_err(|e| e.to_string())?;
             let _ = fs::remove_file(info);
+            Ok(())
+        }
+    }
+}
+
+/// Reapply one recorded action. `index` aligns the redo vector with the undo
+/// vector; a Trash redo creates a fresh `.trashinfo` record, so the group's
+/// undo entry is replaced with the new one before the group returns to the
+/// undo stack.
+fn redo_one(action: &Redo, entry: &mut Journal, index: usize) -> Result<(), String> {
+    match action {
+        Redo::Rename { from, to } => {
+            if fs::symlink_metadata(from).is_err() {
+                return Err(format!("{} is no longer present", from.display()));
+            }
+            if fs::symlink_metadata(to).is_ok() {
+                return Err(format!("{} already exists", to.display()));
+            }
+            fs::rename(from, to).map_err(|e| e.to_string())
+        }
+        Redo::Move { from, to } => {
+            if fs::symlink_metadata(from).is_err() {
+                return Err(format!("{} is no longer present", from.display()));
+            }
+            if fs::symlink_metadata(to).is_ok() {
+                return Err(format!("{} already exists", to.display()));
+            }
+            if let Some(parent) = to.parent() {
+                fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            }
+            match fs::rename(from, to) {
+                Ok(()) => Ok(()),
+                Err(_) => {
+                    copy_path_fallback(from, to)?;
+                    remove_path(Path::new(from)).map_err(|e| match e {
+                        OpError::Failed(s) | OpError::Refused(s) => s,
+                        OpError::Cancelled => "cancelled".into(),
+                    })
+                }
+            }
+        }
+        Redo::NewFolder { path } => {
+            if fs::symlink_metadata(path).is_ok() {
+                return Err(format!("{} already exists", path.display()));
+            }
+            fs::create_dir_all(path).map_err(|e| e.to_string())
+        }
+        Redo::Trash { path } => {
+            let env = TrashEnv::from_process().map_err(|e| match e {
+                OpError::Failed(s) | OpError::Refused(s) => s,
+                OpError::Cancelled => "cancelled".into(),
+            })?;
+            let root = trash_root_for(path, &env).map_err(|e| match e {
+                OpError::Failed(s) | OpError::Refused(s) => s,
+                OpError::Cancelled => "cancelled".into(),
+            })?;
+            let mut tmp = Journal::default();
+            trash_one(path, &root, &mut tmp).map_err(|e| match e {
+                OpError::Failed(s) | OpError::Refused(s) => s,
+                OpError::Cancelled => "cancelled".into(),
+            })?;
+            if let Some(new_undo) = tmp.undo.into_iter().next()
+                && let Some(slot) = entry.undo.get_mut(index)
+            {
+                *slot = new_undo;
+            }
             Ok(())
         }
     }
@@ -2292,19 +2488,20 @@ mod tests {
         p
     }
 
-    fn run_plan(plan: Plan, policy: Policy) -> (Summary, Vec<Undo>) {
+    fn run_plan(plan: Plan, policy: Policy) -> (Summary, Journal) {
         let (tx, rx) = mpsc::channel();
         let _h = start(plan, tx);
         loop {
             match rx.recv_timeout(Duration::from_secs(5)).unwrap() {
                 Msg::NeedPolicy { responder, .. } => responder.send(policy).unwrap(),
-                Msg::Done { summary, undo } => return (summary, undo),
+                Msg::Done { summary, journal } => return (summary, journal),
                 Msg::Failed { error, .. } => panic!("{error}"),
                 Msg::Refused { error, .. } => panic!("refused: {error}"),
                 Msg::Cancelled { .. } => panic!("cancelled"),
                 Msg::Progress { .. } => {}
                 Msg::TrashEntries { .. } => panic!("unexpected trash listing"),
                 Msg::ArchiveListing { .. } => panic!("unexpected archive listing"),
+                Msg::JournalDone { .. } => panic!("unexpected journal result"),
             }
         }
     }
@@ -3028,8 +3225,8 @@ mod tests {
         fs::write(src.join("nested/deep.txt"), b"deep").unwrap();
         let trash = root.join("trash");
 
-        let mut undo = Vec::new();
-        assert!(trash_one(&src, &trash, &mut undo).unwrap());
+        let mut journal = Journal::default();
+        assert!(trash_one(&src, &trash, &mut journal).unwrap());
         assert!(!src.exists(), "source must no longer be in place");
 
         let infos: Vec<PathBuf> = fs::read_dir(trash.join("info"))
@@ -3046,10 +3243,10 @@ mod tests {
         assert_eq!(fs::read_dir(trash.join("files")).unwrap().count(), 1);
 
         assert!(
-            matches!(undo[0], Undo::Restore { .. }),
+            matches!(journal.undo[0], Undo::Restore { .. }),
             "trashing must record a reversal"
         );
-        undo_one(&undo[0]).unwrap();
+        undo_one(&journal.undo[0]).unwrap();
         assert_eq!(fs::read(src.join("clip.txt")).unwrap(), b"drag payload");
         assert_eq!(fs::read(src.join("nested/deep.txt")).unwrap(), b"deep");
         let _ = fs::remove_dir_all(&root);
@@ -3062,12 +3259,12 @@ mod tests {
         }
     }
 
-    fn trash_error(plan: Plan, env: &TrashEnv) -> (OpError, Vec<Undo>) {
+    fn trash_error(plan: Plan, env: &TrashEnv) -> (OpError, Journal) {
         let (tx, _rx) = mpsc::channel();
         let cancel = AtomicBool::new(false);
-        let mut undo = Vec::new();
-        let err = trash_in(&plan, &tx, &cancel, &mut undo, env).unwrap_err();
-        (err, undo)
+        let mut journal = Journal::default();
+        let err = trash_in(&plan, &tx, &cancel, &mut journal, env).unwrap_err();
+        (err, journal)
     }
 
     #[test]
@@ -3103,7 +3300,10 @@ mod tests {
             read_only.join("two").exists(),
             "second source must not move"
         );
-        assert!(undo.is_empty(), "no reversal can be recorded for a refusal");
+        assert!(
+            undo.undo.is_empty(),
+            "no reversal can be recorded for a refusal"
+        );
         assert!(
             !home.join("Trash").exists(),
             "a refusal must not create a Trash root"
@@ -3142,7 +3342,7 @@ mod tests {
         assert!(message.contains("no usable Trash"), "{message}");
         assert!(message.contains("No files were moved"), "{message}");
         assert!(src.exists());
-        assert!(undo.is_empty());
+        assert!(undo.undo.is_empty());
         let _ = fs::remove_dir_all(&root);
     }
 
@@ -3155,13 +3355,13 @@ mod tests {
         fs::create_dir_all(src.join("nested")).unwrap();
         fs::write(src.join("nested/a.txt"), b"a").unwrap();
         let env = trash_env(home.join("Trash"), &root, "rw");
-        let mut undo = Vec::new();
+        let mut journal = Journal::default();
         let (tx, _rx) = mpsc::channel();
         let summary = trash_in(
             &Plan::trash(vec![src.clone()]),
             &tx,
             &AtomicBool::new(false),
-            &mut undo,
+            &mut journal,
             &env,
         )
         .unwrap();
@@ -3169,7 +3369,98 @@ mod tests {
         assert!(!src.exists());
         assert!(home.join("Trash/files/src/nested/a.txt").exists());
         assert!(home.join("Trash/info/src.trashinfo").exists());
-        assert!(matches!(undo[0], Undo::Restore { .. }));
+        assert!(matches!(journal.undo[0], Undo::Restore { .. }));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    fn run_journal(direction: Direction, entry: Journal) -> (Journal, usize, Option<String>) {
+        let (tx, rx) = mpsc::channel();
+        let _h = start_journal(direction, entry, tx, None);
+        loop {
+            match rx.recv_timeout(Duration::from_secs(5)).unwrap() {
+                Msg::JournalDone {
+                    entry,
+                    completed,
+                    error,
+                    ..
+                } => return (entry, completed, error),
+                Msg::Progress { .. } => {}
+                _ => panic!("unexpected message from journal worker"),
+            }
+        }
+    }
+
+    #[test]
+    fn journal_undo_and_redo_round_trip_a_rename_group() {
+        let root = temp("journal-rename");
+        let src = root.join("a.txt");
+        fs::write(&src, b"payload").unwrap();
+        let (summary, journal) = run_plan(
+            Plan::rename(src.clone(), "b.txt".into()).unwrap(),
+            Policy::Replace,
+        );
+        assert_eq!(summary.completed, 1);
+        assert_eq!(journal.undo.len(), 1);
+        assert_eq!(journal.redo.len(), 1);
+        assert!(root.join("b.txt").exists());
+
+        let (entry, completed, error) = run_journal(Direction::Undo, journal);
+        assert!(error.is_none(), "{error:?}");
+        assert_eq!(completed, 1);
+        assert!(src.exists(), "undo restores the original name");
+        assert!(!root.join("b.txt").exists());
+
+        let (_entry, completed, error) = run_journal(Direction::Redo, entry);
+        assert!(error.is_none(), "{error:?}");
+        assert_eq!(completed, 1);
+        assert!(root.join("b.txt").exists(), "redo reapplies the rename");
+        assert!(!src.exists());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn copy_journal_is_undoable_but_deliberately_not_redoable() {
+        let root = temp("journal-copy");
+        let dest = root.join("dest");
+        fs::create_dir_all(&dest).unwrap();
+        let src = root.join("a.txt");
+        fs::write(&src, b"payload").unwrap();
+        let (summary, journal) =
+            run_plan(Plan::copy(vec![src.clone()], dest.clone()), Policy::Replace);
+        assert_eq!(summary.completed, 1);
+        assert_eq!(journal.undo.len(), 1);
+        assert!(journal.redo.is_empty(), "copy replay is not offered");
+        let (entry, completed, error) = run_journal(Direction::Undo, journal);
+        assert!(error.is_none(), "{error:?}");
+        assert_eq!(completed, 1);
+        assert!(!dest.join("a.txt").exists());
+        assert!(src.exists());
+        assert!(entry.redo.is_empty());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn journal_undo_stops_and_reports_the_action_that_changed() {
+        let root = temp("journal-stale");
+        let a = root.join("a.txt");
+        let b = root.join("b.txt");
+        fs::write(&a, b"a").unwrap();
+        fs::write(&b, b"b").unwrap();
+        let journal = Journal {
+            label: "Rename 1 item".into(),
+            undo: vec![Undo::Rename {
+                from: a.clone(),
+                to: b.clone(),
+            }],
+            redo: vec![Redo::Rename {
+                from: b.clone(),
+                to: a.clone(),
+            }],
+        };
+        let (_entry, completed, error) = run_journal(Direction::Undo, journal);
+        assert_eq!(completed, 0);
+        assert!(error.is_some(), "an existing target must be reported");
+        assert!(a.exists() && b.exists());
         let _ = fs::remove_dir_all(&root);
     }
 
@@ -3193,7 +3484,7 @@ mod tests {
         assert!(!root.join("a.txt").exists());
         assert!(!root.join("tree").exists());
         assert!(
-            undo.is_empty(),
+            undo.undo.is_empty(),
             "permanent disposal must not advertise a reversal it cannot perform"
         );
         let _ = fs::remove_dir_all(&root);

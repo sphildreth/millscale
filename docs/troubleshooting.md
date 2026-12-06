@@ -86,7 +86,8 @@ independently configurable under Settings → Thumbnails.
   root and the OS error, and still moves nothing. `Shift+Delete` remains the
   explicit permanent action when that is what you want.
 - Permanent deletion cannot be undone. Undo covers rename, move, Trash, new folder
-  and copy results where still safe; redo is not implemented.
+  and copy results where still safe. Redo covers rename, move, Trash and new
+  folder; copy/archive results must be re-run manually.
 
 ## Archive extraction refused an entry
 

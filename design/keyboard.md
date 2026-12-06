@@ -160,9 +160,9 @@ file payload so the clipboard is not ambiguously both a file list and a path lis
 
 Paste, copy-to-pane, move-to-pane, rename, new folder, trash and permanent delete
 are implemented as commands with availability reasons and execute through the
-operation worker. Undo exists for rename/move/Trash/new-folder/copy/extract where
-recorded; redo is not implemented, so undo availability is reported honestly
-rather than faked.
+operation worker. Undo and redo operate on bounded operation groups (ADR 0017):
+rename, move, Trash and new folder are redoable; copy and archive operations are
+undo-only because they are not replayed. Availability is reported honestly.
 
 ## 9. Testing
 

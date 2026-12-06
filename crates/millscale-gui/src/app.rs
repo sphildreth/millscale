@@ -1510,7 +1510,10 @@ pub struct App {
     text_paste_pending: bool,
     pub op_tx: std::sync::mpsc::Sender<crate::ops::Msg>,
     pub op_rx: std::sync::mpsc::Receiver<crate::ops::Msg>,
-    pub undo_stack: Vec<crate::ops::Undo>,
+    pub undo_stack: Vec<crate::ops::Journal>,
+    pub redo_stack: Vec<crate::ops::Journal>,
+    /// Direction of the journal worker currently running, if any.
+    pub journal_pending: Option<crate::ops::Direction>,
     pub hover: Hover,
     pub clipboard: Option<String>,
     /// File clipboard payload advertised alongside the text path clipboard.
@@ -1763,6 +1766,8 @@ impl App {
             op_tx,
             op_rx,
             undo_stack: Vec::new(),
+            redo_stack: Vec::new(),
+            journal_pending: None,
             hover: Hover::None,
             clipboard: None,
             clipboard_files: None,
@@ -2129,13 +2134,23 @@ impl App {
             // milestone. The commands, shortcuts and UI exist and report an
             // honest reason instead of pretending to work.
             Cmd::Undo => {
-                if self.undo_stack.is_empty() {
+                if self.journal_pending.is_some() {
+                    Some("A file operation is already running")
+                } else if self.undo_stack.is_empty() {
                     Some("No reversible operation is available")
                 } else {
                     None
                 }
             }
-            Cmd::Redo => Some("Redo is not implemented for filesystem operations"),
+            Cmd::Redo => {
+                if self.journal_pending.is_some() {
+                    Some("A file operation is already running")
+                } else if self.redo_stack.is_empty() {
+                    Some("Nothing to redo")
+                } else {
+                    None
+                }
+            }
             Cmd::Edit => {
                 let t = self.active_tab()?;
                 if t.len() == 0 {
@@ -2394,6 +2409,7 @@ impl App {
             Cmd::ListArchive => self.prompt_archive_list(),
             Cmd::RunCustomAction => self.open_action_pick(),
             Cmd::Undo => self.undo_last(),
+            Cmd::Redo => self.redo_last(),
             Cmd::Edit => self.open_external(),
             Cmd::CopyPath => self.copy_paths_text(CopyKind::Full),
             Cmd::CopyFilename => self.copy_paths_text(CopyKind::Filename),
@@ -2515,7 +2531,6 @@ impl App {
                 self.menu = MenuState::default();
                 self.open_overlay(Overlay::Menu);
             }
-            Cmd::Redo => {}
         }
     }
 
@@ -4963,8 +4978,8 @@ impl App {
                 self.overlay = Overlay::Conflict;
                 self.invalidate_all();
             }
-            crate::ops::Msg::Done { summary, undo } => {
-                self.undo_stack.extend(undo);
+            crate::ops::Msg::Done { summary, journal } => {
+                self.record_journal(journal);
                 self.progress = None;
                 self.conflict = None;
                 self.refresh_all();
@@ -4983,50 +4998,187 @@ impl App {
                     false,
                 );
             }
-            crate::ops::Msg::Failed { error, undo } => {
-                self.undo_stack.extend(undo);
+            crate::ops::Msg::Failed { error, journal } => {
+                // A failed operation may still have reversed-capable actions
+                // for the part that completed; keep exactly those.
+                self.record_journal(journal);
                 self.progress = None;
                 self.conflict = None;
                 self.overlay = Overlay::None;
                 self.refresh_all();
                 self.set_msg(&format!("File operation failed: {error}"), true);
             }
-            crate::ops::Msg::Refused { error, undo } => {
+            crate::ops::Msg::Refused { error, journal } => {
                 // Nothing changed, so keep the listing and multi-selection.
                 // Rescanning here made a refused F8 flash and clear the
                 // selection the user had just made.
-                self.undo_stack.extend(undo);
+                self.record_journal(journal);
                 self.progress = None;
                 self.conflict = None;
                 self.overlay = Overlay::None;
                 self.set_msg(&format!("File operation refused: {error}"), true);
                 self.invalidate_all();
             }
-            crate::ops::Msg::Cancelled { undo } => {
-                self.undo_stack.extend(undo);
+            crate::ops::Msg::Cancelled { journal } => {
+                self.record_journal(journal);
                 self.progress = None;
                 self.conflict = None;
                 self.overlay = Overlay::None;
                 self.refresh_all();
                 self.set_msg("File operation cancelled", false);
             }
+            crate::ops::Msg::JournalDone {
+                direction,
+                entry,
+                completed,
+                error,
+            } => self.handle_journal_done(direction, entry, completed, error),
+        }
+    }
+
+    /// Add one operation group to the undo history and invalidate the redo
+    /// branch. Groups with no reversible action (permanent deletion, a no-op
+    /// refusal) are not recorded.
+    fn record_journal(&mut self, journal: crate::ops::Journal) {
+        if journal.undo.is_empty() {
+            return;
+        }
+        self.redo_stack.clear();
+        self.undo_stack.push(journal);
+        Self::trim_history(&mut self.undo_stack);
+    }
+
+    /// Bound history by group count and total actions. The old flat vector grew
+    /// for the life of the process; a directory manager can run for days.
+    fn trim_history(stack: &mut Vec<crate::ops::Journal>) {
+        const MAX_GROUPS: usize = 32;
+        const MAX_ACTIONS: usize = 8192;
+        while stack.len() > MAX_GROUPS {
+            stack.remove(0);
+        }
+        while stack.iter().map(|j| j.undo.len()).sum::<usize>() > MAX_ACTIONS && stack.len() > 1 {
+            stack.remove(0);
         }
     }
 
     fn undo_last(&mut self) {
-        if self.undo_stack.is_empty() {
-            self.set_msg("No reversible operation is available", false);
+        if self.journal_pending.is_some() {
+            self.set_msg("A file operation is already running", true);
             return;
         }
-        let actions = std::mem::take(&mut self.undo_stack);
-        let handle = crate::ops::start_undo(actions, self.op_tx.clone());
+        let Some(entry) = self.undo_stack.pop() else {
+            self.set_msg("No reversible operation is available", false);
+            return;
+        };
+        self.start_journal(crate::ops::Direction::Undo, entry);
+    }
+
+    fn redo_last(&mut self) {
+        if self.journal_pending.is_some() {
+            self.set_msg("A file operation is already running", true);
+            return;
+        }
+        let Some(entry) = self.redo_stack.pop() else {
+            self.set_msg("Nothing to redo", false);
+            return;
+        };
+        self.start_journal(crate::ops::Direction::Redo, entry);
+    }
+
+    fn start_journal(&mut self, direction: crate::ops::Direction, entry: crate::ops::Journal) {
+        let total = match direction {
+            crate::ops::Direction::Undo => entry.undo.len(),
+            crate::ops::Direction::Redo => entry.redo.len(),
+        };
+        let label = entry.label.clone();
+        let waker = self.x.waker();
+        let notify: Option<crate::platform::Notify> = Some(Arc::new(move || waker.wake()));
+        let handle = crate::ops::start_journal(direction, entry, self.op_tx.clone(), notify);
+        self.journal_pending = Some(direction);
         self.progress = Some(OpProgress {
             done: 0,
-            total: 1,
-            current: "Undoing…".into(),
+            total: total.max(1) as u32,
+            current: format!(
+                "{} {}…",
+                if direction == crate::ops::Direction::Undo {
+                    "Undoing"
+                } else {
+                    "Redoing"
+                },
+                label
+            ),
             handle,
         });
         self.overlay = Overlay::Operation;
+        self.invalidate_all();
+    }
+
+    fn handle_journal_done(
+        &mut self,
+        direction: crate::ops::Direction,
+        entry: crate::ops::Journal,
+        completed: usize,
+        error: Option<String>,
+    ) {
+        self.journal_pending = None;
+        self.progress = None;
+        self.conflict = None;
+        self.overlay = Overlay::None;
+        let label = if entry.label.is_empty() {
+            "operation".to_string()
+        } else {
+            entry.label.clone()
+        };
+        if let Some(error) = error {
+            // A zero-action failure can be retried safely; a partial reversal
+            // cannot be represented as the same group, so drop it rather than
+            // offer a misleading retry.
+            if completed == 0 {
+                match direction {
+                    crate::ops::Direction::Undo => self.undo_stack.push(entry),
+                    crate::ops::Direction::Redo => self.redo_stack.push(entry),
+                }
+            }
+            self.refresh_all();
+            self.set_msg(
+                &format!(
+                    "{} {label} stopped after {completed} action(s): {error}",
+                    if direction == crate::ops::Direction::Undo {
+                        "Undo"
+                    } else {
+                        "Redo"
+                    }
+                ),
+                true,
+            );
+            self.invalidate_all();
+            return;
+        }
+        match direction {
+            crate::ops::Direction::Undo => {
+                let redoable = !entry.redo.is_empty();
+                if redoable {
+                    self.redo_stack.push(entry);
+                    Self::trim_history(&mut self.redo_stack);
+                    self.set_msg(&format!("Undid {label}"), false);
+                } else {
+                    self.set_msg(
+                        &format!("Undid {label}; this operation cannot be redone"),
+                        false,
+                    );
+                }
+            }
+            crate::ops::Direction::Redo => {
+                self.undo_stack.push(entry);
+                Self::trim_history(&mut self.undo_stack);
+                self.set_msg(&format!("Redid {label}"), false);
+            }
+        }
+        self.refresh_all();
+        if self.trash.is_some() {
+            self.reload_trash();
+            self.overlay = Overlay::Trash;
+        }
         self.invalidate_all();
     }
 
@@ -13955,6 +14107,8 @@ mod tests {
             op_tx,
             op_rx,
             undo_stack: Vec::new(),
+            redo_stack: Vec::new(),
+            journal_pending: None,
             hover: Hover::None,
             clipboard: None,
             clipboard_files: None,
@@ -14051,7 +14205,7 @@ mod tests {
         app.dirty_all = false;
         app.handle_op_msg(crate::ops::Msg::Refused {
             error: "read-only mount /mnt/share: no files were moved".into(),
-            undo: Vec::new(),
+            journal: Default::default(),
         });
         assert!(app.progress.is_none());
         assert_eq!(app.overlay, Overlay::None);
@@ -14345,6 +14499,61 @@ mod tests {
             app.uses_modal_edit_prompt(EditTarget::Filter),
             "the collapsed filter icon must open the modal prompt at 800 px"
         );
+    }
+
+    fn journal(label: &str, path: &str) -> crate::ops::Journal {
+        crate::ops::Journal {
+            label: label.into(),
+            undo: vec![crate::ops::Undo::Remove {
+                path: PathBuf::from(path),
+                is_dir: false,
+            }],
+            redo: vec![],
+        }
+    }
+
+    #[test]
+    fn undo_history_is_operation_scoped_and_bounded() {
+        let mut app = test_app(1200, 800);
+        app.record_journal(journal("first", "/tmp/ms-journal-first"));
+        app.record_journal(journal("second", "/tmp/ms-journal-second"));
+        assert_eq!(app.undo_stack.len(), 2);
+        assert_eq!(app.undo_stack[0].label, "first");
+        assert_eq!(app.undo_stack[1].label, "second");
+
+        // Undo pops only the latest group; the earlier group remains.
+        app.undo_last();
+        assert_eq!(app.undo_stack.len(), 1);
+        assert_eq!(app.undo_stack[0].label, "first");
+        assert_eq!(app.journal_pending, Some(crate::ops::Direction::Undo));
+        assert!(app.progress.is_some());
+
+        // A new operation invalidates the redo branch.
+        app.journal_pending = None;
+        app.progress = None;
+        app.redo_stack
+            .push(journal("undone", "/tmp/ms-journal-undone"));
+        app.record_journal(journal("third", "/tmp/ms-journal-third"));
+        assert!(app.redo_stack.is_empty());
+        assert_eq!(app.undo_stack.len(), 2);
+
+        // The history is bounded by group count.
+        for i in 0..40 {
+            app.record_journal(journal(&format!("g{i}"), "/tmp/ms-journal-many"));
+        }
+        assert!(app.undo_stack.len() <= 32);
+    }
+
+    #[test]
+    fn redo_reports_when_there_is_nothing_to_redo() {
+        let mut app = test_app(1200, 800);
+        assert_eq!(
+            app.command_reason(Cmd::Redo),
+            Some("Nothing to redo"),
+            "an empty redo stack must be explained"
+        );
+        app.redo_stack.push(journal("rename", "/tmp/ms-redo"));
+        assert_eq!(app.command_reason(Cmd::Redo), None);
     }
 
     #[test]

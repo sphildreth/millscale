@@ -99,16 +99,24 @@ cancelled move does not delete a source that has not been committed.
 
 ## Undo
 
-Undo reverses the most recent eligible operation:
+Undo reverses **one operation group** — the most recent eligible command, not
+everything done since launch. Repeated `Ctrl+Z` walks backward one group at a
+time. `Ctrl+Shift+Z` redoes the group most recently undone.
 
-- rename → rename back
-- move → move back
-- Trash → restore from Trash
-- new folder → remove if still empty
+- rename → rename back, and redo renames it again
+- move → move back, and redo moves it again
+- Trash → restore from Trash, and redo trashes it again (a new `.trashinfo`
+  record and deletion date are written)
+- new folder → remove if still empty, and redo recreates the empty folder
 - copy/archive extraction → remove the copied item if still present
 
+Copy, archive creation and archive extraction are undo-only in this version:
+redo is deliberately not offered because replaying them would re-read sources
+that may have changed. The status line says so when such a group is undone.
 Permanent deletion and merged-directory moves are not claimed as reversible.
-Redo is not implemented.
+Undo history is bounded (32 groups / 8192 actions); a very old group is forgotten
+rather than growing memory forever. A partial failure reports how many actions
+were reversed and does not pretend the whole group succeeded.
 
 ## Archives
 

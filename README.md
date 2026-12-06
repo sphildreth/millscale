@@ -62,7 +62,8 @@ qualification evidence and remaining gaps are tracked in
   Places/Bookmarks/Devices sidebar.
 - **File management.** Rename, new folder, copy/move between panes or by drag,
   clipboard cut/copy/paste, recoverable Trash, permanent delete, conflict
-  decisions, progress/cancel and reversible rename/move/trash where safe.
+  decisions, progress/cancel, operation-scoped undo and redo for
+  rename/move/Trash/new-folder, and reversible rename/move/trash where safe.
 - **Archives.** ZIP, TAR and tar.gz creation/extraction plus tar.zst, with
   traversal/symlink/size guards and atomic extraction.
 - **Mounted network storage.** Network sidebar for SMB/CIFS, NFS, SSHFS, rclone
