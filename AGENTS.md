@@ -1,8 +1,9 @@
 # Millscale — coding-agent contract
 
 Read README, design/PRD.md, design/SPEC.md, design/IMPLEMENTATION.md,
-design/PERFORMANCE.md, design/development/ACCEPTANCE-MATRIX.md and design/adr before
-editing. Historical records under design/history are evidence only.
+design/PERFORMANCE.md, design/development/ACCEPTANCE-MATRIX.md and
+design/adr/README.md before editing. Read design/adr/0000-template.md before
+authoring a record. Historical records under design/history are evidence only.
 
 `design/development/ACCEPTANCE-MATRIX.md` is the single source of truth for what is
 verified today. `design/ROADMAP.md` defines scope and sequencing; its per-session
@@ -17,6 +18,63 @@ specification, implementation, roadmap, ADRs, research, performance contracts,
 benchmark evidence, development records, UI/UX design). `assets/branding/` holds the
 approved logos and design references; `assets/icons/` holds icon assets. Never
 duplicate authoritative files across the two trees.
+
+## Architecture decision records (mandatory)
+
+ADRs are mandatory engineering records, not optional documentation. The
+authoritative policy is [design/adr/README.md](design/adr/README.md); the
+mandatory format is [design/adr/0000-template.md](design/adr/0000-template.md).
+Read the policy, the complete index and every applicable record before starting
+work.
+
+- **Impact assessment before implementation.** Record affected crates and
+  boundaries, applicable ADR IDs and requirements reviewed, whether the decision
+  is `none`, `new`, `superseding` or `uncertain`, whether a new ADR is required
+  and why, conflicts and approval status, and planned verification. The
+  pull-request template carries the same fields.
+- **Create an ADR when** work establishes, changes or supersedes a consequential
+  decision: crate or worker architecture, lasting product behavior, data or
+  storage, deletion/safety/containment, performance or reliability contracts,
+  interfaces, security or privacy, significant dependencies, UI architecture,
+  governance, or decision history. An ADR is normally not required for a routine
+  bug fix that restores approved behavior, implementation of an Accepted ADR, a
+  localized refactor, ordinary test additions, documentation corrections, minor
+  presentation changes or routine dependency updates that introduce no
+  consequential decision. The list is a guide: if a future agent would need the
+  rationale to avoid reversing the decision, record it.
+- **Workflow.** If a new ADR is required, copy the template, allocate the next
+  global four-digit ID, update the single index in the same change, and present
+  the decision and alternatives before implementing the changed architecture.
+  Use one flat `design/adr/` directory; no per-crate directories or separate
+  numbering.
+- **Authority.** Only the maintainer or an expressly delegated authority may
+  accept, reject or authorize supersession. An agent may author a `Proposed`
+  record but MUST NOT accept its own proposal. A direct maintainer instruction
+  selecting the direction is approval for that precise decision; record its
+  provenance. A general instruction to implement, fix everything or work
+  unattended does not delegate architectural authority.
+- **Do not rewrite Accepted decisions.** Amend or supersede them with a new ADR
+  and update reciprocal links and the index. Never fabricate approval dates,
+  authority or evidence. If code and an ADR disagree, fix the code or record a
+  new authorized decision; do not change the ADR to match the code.
+- **Legacy records.** ADRs 0001–0017 predate the policy and keep their original
+  wording and status lines. Do not bulk-rewrite them; new records (0018+) must
+  use the template.
+- **Pre-commit gate.** Run `python3 scripts/do-precheck.py` before committing.
+  It runs the ADR check, dependency metadata, format, clippy, locked tests,
+  release build, shell syntax, credential scan and pending-diff whitespace
+  checks. `scripts/check.sh` delegates to the same runner in plain CI mode, so
+  the local and CI gate lists cannot drift. `rich` is optional; install
+  `requirements-dev.txt` for interactive progress. A failure blocks completion;
+  do not bypass or weaken a gate.
+- **ADR enforcement.** `python3 scripts/adr-check.py` is part of the pre-commit
+  gate and checks the canonical ADR repository. A validator failure blocks
+  completion. Do not bypass or weaken it.
+- **Report.** State ADRs reviewed, created, amended or superseded, approval
+  provenance, verification run and unresolved deviations in the completion
+  report.
+
+## Work discipline
 
 - Work against one approved backlog item with explicit acceptance criteria. Do not
   silently change ordering, defer mandated work, expand scope or claim completion

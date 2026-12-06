@@ -1,0 +1,6 @@
+# Development-only tooling for scripts/do-precheck.py.
+# Install with: python3 -m pip install -r requirements-dev.txt
+#
+# rich powers the interactive progress bars. The gate degrades to plain text
+# when rich is not installed; CI and piped logs never require it.
+rich==15.0.0

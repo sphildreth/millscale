@@ -234,7 +234,9 @@ are no published packages or releases yet; build from source.
 - [About dialog and dependency attribution](design/ABOUT.md) and the
   [Session 10 implementation record](design/development/SESSION-10.md)
 - [Keyboard architecture](design/keyboard.md), [product requirements](design/PRD.md),
-  [technical specification](design/SPEC.md) and [ADRs](design/adr/README.md)
+  [technical specification](design/SPEC.md) and the
+  [ADR policy and index](design/adr/README.md) with its
+  [mandatory template](design/adr/0000-template.md)
 - [Implementation plan](design/IMPLEMENTATION.md), [roadmap](design/ROADMAP.md) and
   [performance contract](design/PERFORMANCE.md)
 - [Daily-driver requirements reconciliation](design/REQUIREMENTS-RECONCILIATION.md)
@@ -252,13 +254,19 @@ development records.
 ## Development
 
 ```bash
-./scripts/check.sh          # fmt, clippy -D warnings, locked tests and build
+python3 -m pip install -r requirements-dev.txt  # optional: rich progress bars
+python3 scripts/do-precheck.py                  # pre-commit gate, rich progress on a TTY
+./scripts/check.sh                              # plain CI-equivalent wrapper
 ```
 
-The script does not need network access once dependencies are locked and cached.
-Media correctness tests are deterministic and require no FFmpeg. Fuzz targets live
-in `fuzz/` (`cargo +nightly fuzz run asf` etc.) and are not part of the default
-gate. CI runs the same script on Ubuntu 24.04.
+`do-precheck.py` runs the toolchain, ADR, dependency-metadata, format, clippy,
+locked-test, release-build, shell-syntax, credential-scan and whitespace gates.
+It stops at the first failure and prints the failing command's output.
+`check.sh` delegates to the same runner in plain CI mode, so local and CI gate
+lists cannot drift. The script does not need network access once dependencies
+are locked and cached. Media correctness tests are deterministic and require no
+FFmpeg. Fuzz targets live in `fuzz/` (`cargo +nightly fuzz run asf` etc.) and
+are not part of the default gate. CI runs the same gate on Ubuntu 24.04.
 
 | Crate | Role |
 |---|---|

@@ -22,3 +22,5 @@
 /dist/
 tools/wlr-virtual-pointer/target/
 .hamstik.toml
+__pycache__/
+*.pyc
