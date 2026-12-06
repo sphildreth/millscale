@@ -174,8 +174,29 @@ pub fn draw(cv: &mut Canvas, icon: Icon, x: i32, y: i32, size: i32, c: Px) {
             g.line(cv, 9.0, 9.5, 9.0, 13.0);
         }
         Refresh => {
-            g.arc(cv, 8.0, 8.0, 4.8, -2.6, 1.8);
-            g.tri(cv, 9.4, 1.6, 4.2, 3.4, 0);
+            // Two chasing arrows, 180-degree rotationally symmetric: the
+            // conventional "refresh/sync" cycle rather than a single partial
+            // arc. Each arc ends in a right-angle barb (one radial, one back
+            // along the arc) so the direction reads at 16 px.
+            let r = 4.9f32;
+            let start = 3.455f32; // 198 degrees
+            let end = 5.777f32; // 331 degrees
+            let (cos, sin) = (end.cos(), end.sin());
+            g.arc(cv, 8.0, 8.0, r, start, end);
+            let (ex, ey) = (8.0 + r * cos, 8.0 + r * sin);
+            g.line(cv, ex, ey, ex + 2.6 * cos, ey + 2.6 * sin);
+            g.line(cv, ex, ey, ex + 2.6 * sin, ey - 2.6 * cos);
+            g.arc(
+                cv,
+                8.0,
+                8.0,
+                r,
+                start + std::f32::consts::PI,
+                end + std::f32::consts::PI,
+            );
+            let (sx, sy) = (16.0 - ex, 16.0 - ey);
+            g.line(cv, sx, sy, sx - 2.6 * cos, sy - 2.6 * sin);
+            g.line(cv, sx, sy, sx - 2.6 * sin, sy + 2.6 * cos);
         }
         Search => {
             g.ring(cv, 6.8, 6.8, 4.2);
@@ -440,5 +461,65 @@ pub fn kind_icon(is_dir: bool, is_link: bool, ext: &str) -> (Icon, Px) {
         "txt" | "md" | "rs" | "toml" | "json" | "c" | "h" | "py" | "sh" | "yml" | "yaml"
         | "lock" | "cfg" | "conf" | "log" => (Icon::Text, th::C_DOC),
         _ => (Icon::File, th::C_DOC),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::gfx::{BG, Canvas, rgb};
+
+    /// The refresh control must read as a closed two-arrow cycle, not the
+    /// previous single partial arc with one head. Sampling the glyph ring shows
+    /// exactly two covered angular runs, and both heads protrude past the ring.
+    #[test]
+    fn refresh_glyph_is_a_two_arrow_cycle() {
+        const SIZE: i32 = 32;
+        let mut cv = Canvas::new();
+        cv.resize(SIZE as u32, SIZE as u32);
+        draw(&mut cv, Icon::Refresh, 0, 0, SIZE, rgb(255, 255, 255));
+        let ink_at = |x: i32, y: i32| {
+            let (x, y) = (x.clamp(0, SIZE - 1), y.clamp(0, SIZE - 1));
+            cv.px[(y * SIZE + x) as usize] != BG
+        };
+        let ink_near = |x: f32, y: f32| {
+            let (cx, cy) = (x.round() as i32, y.round() as i32);
+            (-1..=1).any(|dx| (-1..=1).any(|dy| ink_at(cx + dx, cy + dy)))
+        };
+
+        // Walk a ring at the drawn radius (4.9 units on the 16-unit grid) and
+        // count how many separate arcs it crosses.
+        const RING: f32 = 9.8;
+        let mut runs = 0;
+        let mut prev = false;
+        for i in 0..180 {
+            let a = i as f32 * std::f32::consts::TAU / 180.0;
+            let ink = ink_near(16.0 + RING * a.cos(), 16.0 + RING * a.sin());
+            if ink && !prev {
+                runs += 1;
+            }
+            prev = ink;
+        }
+        // A run straddling the 0-degree sample is one arc, not two.
+        if ink_near(16.0 + RING, 16.0) && prev {
+            runs -= 1;
+        }
+        assert_eq!(runs, 2, "refresh glyph should be two separate arcs");
+
+        // Both arrowheads sit outside the ring: the barbs push the ink bounds
+        // past it on the left and right.
+        let (mut min_x, mut max_x) = (SIZE, 0);
+        for y in 0..SIZE {
+            for x in 0..SIZE {
+                if ink_at(x, y) {
+                    min_x = min_x.min(x);
+                    max_x = max_x.max(x);
+                }
+            }
+        }
+        assert!(
+            min_x <= 4 && max_x >= SIZE - 5,
+            "refresh arrowheads should extend past the ring (x {min_x}..{max_x})"
+        );
     }
 }

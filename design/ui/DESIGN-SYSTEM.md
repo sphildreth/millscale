@@ -137,6 +137,12 @@ image, video, music, archive, text, link, drive, star, bookmark, search, funnel,
 list, grid, columns, split, palette, settings, chevron, close, plus, refresh, sort,
 trash, external-link, monogram-free brand mark.
 
+Refresh is the conventional two-arrow cycle, not a single partial arc: two
+133-degree arcs with right-angle arrowheads, 180-degree rotationally symmetric and
+legible from 16 px. The same glyph is used by the pane control, the F-key strip and
+command icons; `icons::tests::refresh_glyph_is_a_two_arrow_cycle` guards the two-arc
+topology and protruding heads.
+
 File-type colour: folders `#E8A855` (restrained amber), images `#82BAE4`, video
 `#C991E6`, audio `#84CFAF`, archives `#D1B173`, documents `#AEB6C3`, symlinks
 `#92DCCF`. Colour is decoration; the type column and icon shape carry the meaning.

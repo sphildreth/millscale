@@ -5,6 +5,7 @@
 | [`readme/`](readme/README.md) | Current landing-page stills and animated tour, used by the root README |
 | [`session-03/`](session-03/README.md) | Keyboard reference, profile selector, shortcut capture/conflict and active/target pane evidence |
 | [`session-09/`](session-09/README.md) | XDG `Open with…` chooser, MIME detection and recommended/default application evidence |
+| [`refresh-icon/`](refresh-icon/README.md) | Before/after refresh glyph and the in-app pane control |
 | [`about/`](about/README.md) | About Millscale in all six themes, transitive attribution, Copy Info, scaling and native Wayland |
 | [`session-02/`](session-02/README.md) | Visual refinement, per-pane controls, settings, properties, diagnostics and format coverage |
 | Root `*.png` files below | Session 01 foundation captures, retained as historical evidence |
