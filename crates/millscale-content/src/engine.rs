@@ -165,7 +165,6 @@ pub struct Stats {
     pub failed: AtomicU64,
     pub bytes_read: AtomicU64,
     pub decode_us: AtomicU64,
-    pub mem_wait_us: AtomicU64,
     pub queue_len: AtomicU64,
     pub worker_crashes: AtomicU64,
     pub worker_timeouts: AtomicU64,
@@ -459,7 +458,9 @@ impl Engine {
             failed: g(&self.stats.failed),
             bytes_read: g(&self.stats.bytes_read),
             decode_us: g(&self.stats.decode_us),
-            mem_wait_us: g(&self.stats.mem_wait_us),
+            // The wait is recorded on the budget the workers block on, not in
+            // `Stats`; read it from there so the snapshot is not a constant zero.
+            mem_wait_us: self.mem.waited_us.load(Ordering::Relaxed),
             queue_len: g(&self.stats.queue_len),
             worker_crashes: g(&self.stats.worker_crashes),
             worker_timeouts: g(&self.stats.worker_timeouts),
@@ -793,12 +794,27 @@ fn worker(
     }
 }
 
+/// Scheduling estimate for one video decode. A decoder reconstructs the *coded
+/// frame*, so its footprint is set by the stream's resolution, not by how long
+/// the recording is or how large the container file is.
+///
+/// Measured peak RSS for one thumbnail decode of a synthetic MP4/H.264 fixture:
+/// 26 MiB at 1080p and 87 MiB at 4K. 96 MiB admits either, and three permits fit
+/// inside the default 320 MiB budget so the default three decoder workers run
+/// concurrently. The generic 4K HEVC path peaks higher (148 MiB measured); the
+/// This is an admission heuristic, not a memory cap: `RLIMIT_AS` and the
+/// aggregate worker ceiling remain the hard bounds when a codec needs more.
+const VIDEO_DECODE_PERMIT: u64 = 96 << 20;
+
 /// Conservative scheduling estimate for one request. The *hard* per-worker
 /// ceiling is `RLIMIT_AS` (default 512 MiB) plus the parent deadline; this
 /// permit only decides how many decodes share the aggregate budget.
 fn estimate_request(src_size: u64, is_video: bool) -> u64 {
     if is_video {
-        (src_size / 8).clamp(24 << 20, 300 << 20)
+        // Never keyed to `src_size`: a 4-hour 1080p recording is gigabytes long
+        // but decodes one 1080p frame, and the old `src_size / 8` estimate
+        // reserved the whole budget for a single video and serialized the pool.
+        VIDEO_DECODE_PERMIT
     } else {
         src_size.saturating_mul(8).clamp(24 << 20, 200 << 20)
     }
@@ -850,6 +866,68 @@ mod tests {
         assert_eq!(l.per_worker_as_mb(), 512);
         assert_eq!(l.effective_aggregate_mb(), 1536);
         assert!(l.effective_aggregate_mb() <= l.worker_aggregate_mb);
+    }
+
+    #[test]
+    fn video_permit_does_not_scale_with_the_container_size() {
+        // A long recording is large without needing a large decode buffer. The
+        // permit must be the same for a 200 MiB clip and a 3 GiB recording.
+        assert_eq!(estimate_request(200 << 20, true), VIDEO_DECODE_PERMIT);
+        assert_eq!(estimate_request(3 << 30, true), VIDEO_DECODE_PERMIT);
+        assert_eq!(
+            estimate_request(3 << 30, true),
+            estimate_request(200 << 20, true),
+            "container length must not decide how much decoder memory is reserved"
+        );
+    }
+
+    #[test]
+    fn default_budget_admits_one_video_decode_per_worker() {
+        let l = Limits::default();
+        let concurrent = l.mem_max / estimate_request(3 << 30, true);
+        assert!(
+            concurrent >= l.workers as u64,
+            "the default budget must not serialize the {}-worker pool: {concurrent} \
+             concurrent video decodes fit in {} MiB with a {} MiB permit",
+            l.workers,
+            l.mem_max >> 20,
+            VIDEO_DECODE_PERMIT >> 20
+        );
+    }
+
+    #[test]
+    fn memory_budget_wait_is_counted_and_reported_in_the_snapshot() {
+        // Regression guard: the wait used to be recorded on the budget but read
+        // from an unrelated `Stats` field, so diagnostics always showed zero.
+        let (engine, _rx) = Engine::new(
+            Limits {
+                workers: 1,
+                mem_max: 100,
+                ..Limits::default()
+            },
+            None,
+        );
+        let held = engine.mem.reserve(80);
+        std::thread::scope(|s| {
+            s.spawn(move || {
+                std::thread::sleep(Duration::from_millis(200));
+                drop(held);
+            });
+            let _second = engine.mem.reserve(80);
+        });
+        let waited = engine.snapshot().mem_wait_us;
+        assert!(
+            waited >= 100_000,
+            "a 200 ms budget wait must be reported, got {waited} us"
+        );
+    }
+
+    #[test]
+    fn still_image_permit_still_scales_with_the_source_size() {
+        // Regression guard: only the video estimate changed.
+        assert_eq!(estimate_request(1 << 20, false), 24 << 20);
+        assert_eq!(estimate_request(8 << 20, false), 64 << 20);
+        assert_eq!(estimate_request(64 << 20, false), 200 << 20);
     }
     fn request(id: u64, priority: u8) -> Request {
         Request {

@@ -113,6 +113,7 @@ pub struct Telemetry {
     pub c_refused: u64,
     pub c_bytes_read: u64,
     pub c_decode_us: u64,
+    pub c_mem_wait_us: u64,
     pub worker_crashes: u64,
     pub worker_restarts: u64,
     pub worker_timeouts: u64,
@@ -208,6 +209,7 @@ impl Telemetry {
             c_refused: 0,
             c_bytes_read: 0,
             c_decode_us: 0,
+            c_mem_wait_us: 0,
             worker_crashes: 0,
             worker_restarts: 0,
             worker_timeouts: 0,
@@ -276,6 +278,7 @@ impl Telemetry {
         self.c_refused = s.refused_queue;
         self.c_bytes_read = s.bytes_read;
         self.c_decode_us = s.decode_us;
+        self.c_mem_wait_us = s.mem_wait_us;
         self.worker_crashes = s.worker_crashes;
         self.worker_restarts = s.worker_restarts;
         self.worker_timeouts = s.worker_timeouts;
@@ -365,10 +368,10 @@ impl Telemetry {
         s.push_str(&format!("  \"first_thumbnail_ms\": {ft:.3},\n"));
         s.push_str(&format!("  \"viewport_complete_ms\": {vd:.3},\n"));
         s.push_str(&format!(
-            "  \"content\": {{\"submitted\": {}, \"decoded\": {}, \"from_exif\": {}, \"jpeg_scaled\": {}, \"full\": {}, \"cache_hits\": {}, \"failed\": {}, \"dropped_stale\": {}, \"dropped_unwanted\": {}, \"queue_refused\": {}, \"src_bytes_read\": {}, \"decode_us\": {}}},\n",
+            "  \"content\": {{\"submitted\": {}, \"decoded\": {}, \"from_exif\": {}, \"jpeg_scaled\": {}, \"full\": {}, \"cache_hits\": {}, \"failed\": {}, \"dropped_stale\": {}, \"dropped_unwanted\": {}, \"queue_refused\": {}, \"src_bytes_read\": {}, \"decode_us\": {}, \"scheduler_mem_wait_us\": {}}},\n",
             self.c_submitted, self.c_decoded, self.c_exif, self.c_scaled, self.c_full,
             self.c_cache_hits, self.c_failed, self.c_stale, self.c_unwanted, self.c_refused,
-            self.c_bytes_read, self.c_decode_us
+            self.c_bytes_read, self.c_decode_us, self.c_mem_wait_us
         ));
         s.push_str(&format!(
             "  \"search\": {{\"running\": {}, \"hits\": {}, \"visited\": {}, \"binary\": {}, \"too_large\": {}, \"elapsed_ms\": {:.3}, \"content_mode\": {}, \"recursive\": {}}},\n",

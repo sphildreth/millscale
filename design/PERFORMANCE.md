@@ -438,3 +438,66 @@ is not compared with another search tool.
 These are single-run medians of a warm local filesystem on one machine. Network
 mounts, cold metadata and cold page cache are not measured here and no comparison
 with `find`, `rg` or another file manager is claimed.
+
+## Video thumbnail scheduling (2026-12-05)
+
+Scope: the content scheduler's admission estimate in
+`crates/millscale-content/src/engine.rs`, not decode throughput or the UI
+renderer. Full protocol, fixtures and interpretation are in
+[`development/SESSION-13.md`](development/SESSION-13.md). Headless Weston
+13, 1600×1000, release build; each run used an explicit disposable thumbnail
+cache and the tested videos' source pages were evicted with `fadvise` before
+every run (not a global cache drop). Baseline and fixed binaries differ only in
+the video permit; the scheduler-wait accounting fix is in both.
+
+A video decode reconstructs the coded frame, so its footprint is set by the
+stream resolution, not the container length. The old estimate reserved
+`clamp(src_size/8, 24, 300) MiB` for a video, letting one 2.4 GiB recording take
+300 of the 320 MiB budget and serialize the three-worker pool. The new estimate
+is a fixed 96 MiB admission permit; still images keep their size-scaled
+estimate. `RLIMIT_AS` and the aggregate worker ceiling remain the hard bounds.
+
+Measured peak RSS for one thumbnail decode (whole `media-thumb` process,
+synthetic FFmpeg fixtures): 26 MiB (1080p H.264), 42 MiB (1080p HEVC), 87 MiB
+(4K H.264), 148 MiB (4K HEVC). 96 MiB covers the H.264 paths and 1080p HEVC; the
+4K HEVC generic path exceeds it, and an overlapping three-way 4K HEVC workload
+can exceed the 320 MiB estimate by about 124 MiB. That is an estimate overshoot
+recorded here, not an unbounded allocation; ADR 0013 §4 keeps the kernel limits
+authoritative.
+
+Twelve synthetic 2.4 GiB, 22-minute 1080p recordings (reflinks, distinct
+inodes), seven interleaved pairs; medians:
+
+| Metric | Baseline | Fixed |
+|---|---|---|
+| Viewport complete | 545.2 ms | 208.9 ms |
+| Scheduler memory wait, whole run | 928.3 ms | 0 ms |
+| Non-decode overhead p50 | 79.6 ms | 4.9 ms |
+| Decode p50 | 39.5 ms | 41.7 ms |
+| First thumbnail | 65.0 ms | 67.9 ms |
+
+Paired viewport ratios: 2.67, 2.69, 2.52, 2.62, 2.71, 1.21 and 2.61×. The 1.21×
+pair ran during a host I/O/CPU burst (decode p50 103 ms) and is kept in the
+denominator. Decode time did not improve.
+
+Operator-reported directory (34 H.264/MP4 recordings, 1080p with a few 720p,
+287 GB, 18 min–4 h 25 min, local read-only ext4 SSD), three interleaved pairs;
+medians:
+
+| Metric | Baseline | Fixed |
+|---|---|---|
+| Viewport complete | 3069 ms | 1163 ms |
+| Scheduler memory wait, whole run | 5329 ms | 0 ms |
+| Non-decode overhead p50 | 143.5 ms | 6.3 ms |
+| Decode p50 | 75.6 ms | 81.1 ms |
+| First thumbnail | 101 ms | 127 ms |
+
+These are not a reproduced "over 10 seconds" run; they establish that permit
+waiting, not decode, was 5.3 s of a 3.1 s viewport for 34 large files and grows
+with the number of large videos in the window. `viewport_complete_ms` is the
+application's own all-wanted-thumbnails-ready metric, not compositor
+presentation. No 72-visible-cell, mixed photo+video, network-mount or cold
+global-page-cache measurement was made. `content.src_bytes_read` still reports
+the container size for a video decode (≈104 GB for the 34-file run though only
+`moov` plus one sample per file is read); that pre-existing counter is not used
+in any number above and remains a separate observability defect.
