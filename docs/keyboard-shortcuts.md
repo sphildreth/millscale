@@ -78,6 +78,7 @@ directory and can search inside file contents. See [Search](search.md).
 | Shortcut | Command |
 |---|---|
 | `F2` | Rename |
+| `Shift+F2` | Batch rename selected items… |
 | `F5` | Copy to destination pane |
 | `F6` | Move to destination pane |
 | `F7` / `Ctrl+Shift+N` | New folder |

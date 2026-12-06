@@ -6,7 +6,7 @@
 //! happens only after the destination has been committed. Symlinks are always
 //! operated on as links and never followed.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
@@ -38,6 +38,7 @@ pub enum Kind {
     Copy,
     Move,
     Rename,
+    BatchRename,
     NewFolder,
     Trash,
     Delete,
@@ -55,6 +56,9 @@ pub struct Plan {
     pub dest_dir: Option<PathBuf>,
     /// New name for rename/new-folder.
     pub new_name: Option<String>,
+    /// Source and new basename for a batch rename. All sources must share one
+    /// parent directory; this is a rename, never a move.
+    pub renames: Vec<(PathBuf, String)>,
 }
 
 impl Plan {
@@ -64,6 +68,7 @@ impl Plan {
             sources,
             dest_dir: Some(dest_dir),
             new_name: None,
+            renames: Vec::new(),
         }
     }
     pub fn move_to(sources: Vec<PathBuf>, dest_dir: PathBuf) -> Self {
@@ -72,6 +77,7 @@ impl Plan {
             sources,
             dest_dir: Some(dest_dir),
             new_name: None,
+            renames: Vec::new(),
         }
     }
     pub fn rename(source: PathBuf, new_name: String) -> Option<Self> {
@@ -81,6 +87,7 @@ impl Plan {
             sources: vec![source],
             dest_dir: Some(parent),
             new_name: Some(new_name),
+            renames: Vec::new(),
         })
     }
     pub fn new_folder(dest_dir: PathBuf, name: String) -> Self {
@@ -89,6 +96,7 @@ impl Plan {
             sources: Vec::new(),
             dest_dir: Some(dest_dir),
             new_name: Some(name),
+            renames: Vec::new(),
         }
     }
     pub fn compress_zip(sources: Vec<PathBuf>, dest_dir: PathBuf, name: String) -> Self {
@@ -97,6 +105,7 @@ impl Plan {
             sources,
             dest_dir: Some(dest_dir),
             new_name: Some(name),
+            renames: Vec::new(),
         }
     }
     pub fn compress_tar_gz(sources: Vec<PathBuf>, dest_dir: PathBuf, name: String) -> Self {
@@ -105,6 +114,7 @@ impl Plan {
             sources,
             dest_dir: Some(dest_dir),
             new_name: Some(name),
+            renames: Vec::new(),
         }
     }
     pub fn compress_tar_zst(sources: Vec<PathBuf>, dest_dir: PathBuf, name: String) -> Self {
@@ -113,6 +123,7 @@ impl Plan {
             sources,
             dest_dir: Some(dest_dir),
             new_name: Some(name),
+            renames: Vec::new(),
         }
     }
     pub fn extract(archive: PathBuf, dest_dir: PathBuf, new_name: String) -> Self {
@@ -121,7 +132,27 @@ impl Plan {
             sources: vec![archive],
             dest_dir: Some(dest_dir),
             new_name: Some(new_name),
+            renames: Vec::new(),
         }
+    }
+    /// Rename several entries that share one parent directory. Returns `None`
+    /// for an empty set or mixed parents; the worker validates names, duplicates
+    /// and existing targets before touching anything.
+    pub fn batch_rename(renames: Vec<(PathBuf, String)>) -> Option<Self> {
+        let parent = renames.first()?.0.parent()?.to_path_buf();
+        if renames
+            .iter()
+            .any(|(source, _)| source.parent() != Some(parent.as_path()))
+        {
+            return None;
+        }
+        Some(Self {
+            kind: Kind::BatchRename,
+            sources: renames.iter().map(|(source, _)| source.clone()).collect(),
+            dest_dir: Some(parent),
+            new_name: None,
+            renames,
+        })
     }
     pub fn trash(sources: Vec<PathBuf>) -> Self {
         Self {
@@ -129,6 +160,7 @@ impl Plan {
             sources,
             dest_dir: None,
             new_name: None,
+            renames: Vec::new(),
         }
     }
     pub fn delete(sources: Vec<PathBuf>) -> Self {
@@ -137,6 +169,7 @@ impl Plan {
             sources,
             dest_dir: None,
             new_name: None,
+            renames: Vec::new(),
         }
     }
 }
@@ -168,6 +201,7 @@ pub struct TrashEntry {
 #[derive(Clone, Debug)]
 pub enum Undo {
     Rename { from: PathBuf, to: PathBuf },
+    BatchRename { renames: Vec<(PathBuf, PathBuf)> },
     Remove { path: PathBuf, is_dir: bool },
     Restore { info: PathBuf, path: PathBuf },
     MoveBack { from: PathBuf, to: PathBuf },
@@ -182,6 +216,7 @@ pub enum Undo {
 #[derive(Clone, Debug)]
 pub enum Redo {
     Rename { from: PathBuf, to: PathBuf },
+    BatchRename { renames: Vec<(PathBuf, PathBuf)> },
     Move { from: PathBuf, to: PathBuf },
     NewFolder { path: PathBuf },
     Trash { path: PathBuf },
@@ -321,7 +356,7 @@ fn plan_label(plan: &Plan) -> String {
     let what = match plan.kind {
         Kind::Copy => "Copy",
         Kind::Move => "Move",
-        Kind::Rename => "Rename",
+        Kind::Rename | Kind::BatchRename => "Rename",
         Kind::NewFolder => "New folder",
         Kind::Trash => "Trash",
         Kind::Delete => "Delete",
@@ -360,6 +395,7 @@ fn execute(
     match plan.kind {
         Kind::NewFolder => new_folder(plan, tx, cancel, journal),
         Kind::Rename => rename(plan, tx, cancel, journal),
+        Kind::BatchRename => batch_rename(plan, tx, cancel, journal),
         Kind::Copy | Kind::Move => transfer(plan, tx, cancel, journal),
         Kind::Trash => trash(plan, tx, cancel, journal),
         Kind::Delete => delete(plan, tx, cancel, journal),
@@ -477,6 +513,252 @@ fn rename(
         skipped: 0,
         bytes: 0,
     })
+}
+
+/// Rename several entries in one directory without ever overwriting a file.
+///
+/// Targets are preflighted as a set, so a swap (`a→b`, `b→a`) is allowed while
+/// a duplicate target or an unrelated existing entry is refused before any
+/// change. `rename_pairs` then stages every source through a unique temporary
+/// name before installing the final names.
+fn batch_rename(
+    plan: &Plan,
+    tx: &Sender<Msg>,
+    cancel: &AtomicBool,
+    journal: &mut Journal,
+) -> Result<Summary, OpError> {
+    check_cancel(cancel)?;
+    let dir = plan
+        .dest_dir
+        .as_ref()
+        .ok_or_else(|| OpError::Failed("no destination directory".into()))?;
+    if plan.renames.is_empty() {
+        return Err(OpError::Failed("nothing to rename".into()));
+    }
+    let mut seen_sources = HashSet::new();
+    let mut seen_targets = HashSet::new();
+    let mut pairs = Vec::new();
+    let mut skipped = 0usize;
+    for (source, name) in &plan.renames {
+        if source.parent() != Some(dir.as_path()) {
+            return Err(OpError::Failed(format!(
+                "{} is not in the rename directory",
+                source.display()
+            )));
+        }
+        if !seen_sources.insert(source.clone()) {
+            return Err(OpError::Failed(format!(
+                "{} is selected more than once",
+                source.display()
+            )));
+        }
+        let name = validate_batch_name(name)?;
+        let target = dir.join(name);
+        if target == *source {
+            skipped += 1;
+            continue;
+        }
+        if !seen_targets.insert(target.clone()) {
+            return Err(OpError::Refused(format!(
+                "two selected items would be renamed to {}. No items were renamed.",
+                target.display()
+            )));
+        }
+        pairs.push((source.clone(), target));
+    }
+    for target in &seen_targets {
+        let target_is_source = plan.renames.iter().any(|(source, _)| source == target);
+        if fs::symlink_metadata(target).is_ok() && !target_is_source {
+            return Err(OpError::Refused(format!(
+                "cannot rename: {} already exists. No items were renamed.",
+                target.display()
+            )));
+        }
+    }
+    if pairs.is_empty() {
+        return Ok(Summary {
+            completed: 0,
+            skipped,
+            bytes: 0,
+        });
+    }
+    let _ = tx.send(Msg::Progress {
+        done: 0,
+        total: pairs.len() as u32,
+        current: "Renaming…".into(),
+    });
+    rename_pairs(&pairs).map_err(OpError::Failed)?;
+    journal.undo.push(Undo::BatchRename {
+        renames: pairs
+            .iter()
+            .map(|(source, target)| (target.clone(), source.clone()))
+            .collect(),
+    });
+    journal.redo.push(Redo::BatchRename {
+        renames: pairs.clone(),
+    });
+    let _ = tx.send(Msg::Progress {
+        done: pairs.len() as u32,
+        total: pairs.len() as u32,
+        current: String::new(),
+    });
+    Ok(Summary {
+        completed: pairs.len(),
+        skipped,
+        bytes: 0,
+    })
+}
+
+/// Rename a set of same-directory paths through temporary names. Preflight
+/// allows targets that are also sources (swaps), refuses duplicates and
+/// unrelated existing targets, and rolls back every staged name on failure.
+fn rename_pairs(pairs: &[(PathBuf, PathBuf)]) -> Result<(), String> {
+    if pairs.is_empty() {
+        return Ok(());
+    }
+    let mut sources = HashSet::new();
+    let mut targets = HashSet::new();
+    for (source, target) in pairs {
+        if source.parent() != target.parent() {
+            return Err(format!(
+                "{} and {} are in different directories",
+                source.display(),
+                target.display()
+            ));
+        }
+        if !sources.insert(source.clone()) {
+            return Err(format!("{} is selected more than once", source.display()));
+        }
+        if !targets.insert(target.clone()) {
+            return Err(format!(
+                "two items would be renamed to {}",
+                target.display()
+            ));
+        }
+        let name = target
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or_else(|| format!("{} has no UTF-8 file name", target.display()))?;
+        validate_batch_name(name).map_err(|e| match e {
+            OpError::Failed(s) | OpError::Refused(s) => s,
+            OpError::Cancelled => "cancelled".into(),
+        })?;
+    }
+    for target in &targets {
+        let target_is_source = pairs.iter().any(|(source, _)| source == target);
+        if fs::symlink_metadata(target).is_ok() && !target_is_source {
+            return Err(format!("{} already exists", target.display()));
+        }
+    }
+    for source in &sources {
+        if fs::symlink_metadata(source).is_err() {
+            return Err(format!("{} is no longer present", source.display()));
+        }
+    }
+
+    let mut staged: Vec<(PathBuf, PathBuf, PathBuf)> = Vec::new();
+    for (i, (source, target)) in pairs.iter().enumerate() {
+        let temp =
+            batch_temp_path(source.parent().unwrap_or(Path::new(".")), i).map_err(|e| match e {
+                OpError::Failed(s) | OpError::Refused(s) => s,
+                OpError::Cancelled => "cancelled".into(),
+            })?;
+        if let Err(e) = fs::rename(source, &temp) {
+            let rollback = rollback_batch(&staged, &[]);
+            return Err(format!(
+                "cannot stage {}: {e}. {}{}",
+                source.display(),
+                if rollback.is_empty() {
+                    "Rolled back.".into()
+                } else {
+                    format!("Rollback incomplete: {}.", rollback.join("; "))
+                },
+                ""
+            ));
+        }
+        staged.push((source.clone(), temp, target.clone()));
+    }
+
+    let mut finalized = vec![false; staged.len()];
+    for i in 0..staged.len() {
+        let (_, temp, target) = staged[i].clone();
+        if fs::symlink_metadata(&target).is_ok() {
+            let rollback = rollback_batch(&staged, &finalized);
+            return Err(format!(
+                "{} appeared while renaming; no items were overwritten. {}{}",
+                target.display(),
+                if rollback.is_empty() {
+                    "Rolled back.".into()
+                } else {
+                    format!("Rollback incomplete: {}.", rollback.join("; "))
+                },
+                ""
+            ));
+        }
+        if let Err(e) = fs::rename(&temp, &target) {
+            let rollback = rollback_batch(&staged, &finalized);
+            return Err(format!(
+                "cannot rename to {}: {e}. {}{}",
+                target.display(),
+                if rollback.is_empty() {
+                    "Rolled back.".into()
+                } else {
+                    format!("Rollback incomplete: {}.", rollback.join("; "))
+                },
+                ""
+            ));
+        }
+        finalized[i] = true;
+    }
+    Ok(())
+}
+
+fn validate_batch_name(name: &str) -> Result<&str, OpError> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err(OpError::Failed("A new name is empty".into()));
+    }
+    if name == "." || name == ".." || name.contains('/') || name.contains('\0') {
+        return Err(OpError::Failed(format!(
+            "{name:?} is not a single file name"
+        )));
+    }
+    Ok(name)
+}
+
+fn batch_temp_path(dir: &Path, index: usize) -> Result<PathBuf, OpError> {
+    let pid = std::process::id();
+    for attempt in 0..10_000u32 {
+        let candidate = dir.join(format!(".millscale-rename-{pid}-{index}-{attempt}"));
+        if fs::symlink_metadata(&candidate).is_err() {
+            return Ok(candidate);
+        }
+    }
+    Err(OpError::Failed(
+        "cannot allocate a temporary rename name".into(),
+    ))
+}
+
+/// Undo the staging phase. Finalized entries are first moved back to their
+/// temporary names, then every temporary is restored to its source. Returns
+/// human-readable failures; an empty vector means the rollback completed.
+fn rollback_batch(staged: &[(PathBuf, PathBuf, PathBuf)], finalized: &[bool]) -> Vec<String> {
+    let mut errors = Vec::new();
+    for (i, (_, temp, target)) in staged.iter().enumerate() {
+        if finalized.get(i).copied().unwrap_or(false) && target.exists() {
+            if let Err(e) = fs::rename(target, temp) {
+                errors.push(format!("{} → {}: {e}", target.display(), temp.display()));
+            }
+        }
+    }
+    for (source, temp, _) in staged {
+        if temp.exists()
+            && let Err(e) = fs::rename(temp, source)
+        {
+            errors.push(format!("{} → {}: {e}", temp.display(), source.display()));
+        }
+    }
+    errors
 }
 
 fn transfer(
@@ -2321,6 +2603,7 @@ fn undo_one(action: &Undo) -> Result<(), String> {
                 }
             }
         }
+        Undo::BatchRename { renames } => rename_pairs(renames),
         Undo::Remove { path, is_dir } => {
             if fs::symlink_metadata(path).is_err() {
                 return Ok(());
@@ -2384,6 +2667,7 @@ fn redo_one(action: &Redo, entry: &mut Journal, index: usize) -> Result<(), Stri
                 }
             }
         }
+        Redo::BatchRename { renames } => rename_pairs(renames),
         Redo::NewFolder { path } => {
             if fs::symlink_metadata(path).is_ok() {
                 return Err(format!("{} already exists", path.display()));
@@ -3371,6 +3655,121 @@ mod tests {
         assert!(home.join("Trash/info/src.trashinfo").exists());
         assert!(matches!(journal.undo[0], Undo::Restore { .. }));
         let _ = fs::remove_dir_all(&root);
+    }
+
+    fn run_plan_outcome(plan: Plan, policy: Policy) -> Result<(Summary, Journal), String> {
+        let (tx, rx) = mpsc::channel();
+        let _h = start(plan, tx);
+        loop {
+            match rx.recv_timeout(Duration::from_secs(5)).unwrap() {
+                Msg::NeedPolicy { responder, .. } => responder.send(policy).unwrap(),
+                Msg::Done { summary, journal } => return Ok((summary, journal)),
+                Msg::Refused { error, .. } | Msg::Failed { error, .. } => return Err(error),
+                Msg::Cancelled { .. } => return Err("cancelled".into()),
+                Msg::Progress { .. } => {}
+                Msg::TrashEntries { .. } => panic!("unexpected trash listing"),
+                Msg::ArchiveListing { .. } => panic!("unexpected archive listing"),
+                Msg::JournalDone { .. } => panic!("unexpected journal result"),
+            }
+        }
+    }
+
+    #[test]
+    fn batch_rename_swaps_names_through_staging_and_journals_both_directions() {
+        let root = temp("batch-swap");
+        let a = root.join("a.txt");
+        let b = root.join("b.txt");
+        fs::write(&a, b"A").unwrap();
+        fs::write(&b, b"B").unwrap();
+        let plan = Plan::batch_rename(vec![
+            (a.clone(), "b.txt".into()),
+            (b.clone(), "a.txt".into()),
+        ])
+        .expect("same parent");
+        let (summary, journal) = run_plan(plan, Policy::Replace);
+        assert_eq!(summary.completed, 2);
+        assert_eq!(fs::read(&a).unwrap(), b"B");
+        assert_eq!(fs::read(&b).unwrap(), b"A");
+        assert_eq!(journal.undo.len(), 1);
+        assert_eq!(journal.redo.len(), 1);
+
+        let (entry, completed, error) = run_journal(Direction::Undo, journal);
+        assert!(error.is_none(), "{error:?}");
+        assert_eq!(completed, 1);
+        assert_eq!(fs::read(&a).unwrap(), b"A");
+        assert_eq!(fs::read(&b).unwrap(), b"B");
+        let (_entry, completed, error) = run_journal(Direction::Redo, entry);
+        assert!(error.is_none(), "{error:?}");
+        assert_eq!(completed, 1);
+        assert_eq!(fs::read(&a).unwrap(), b"B");
+        assert_eq!(fs::read(&b).unwrap(), b"A");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn batch_rename_refuses_duplicate_and_existing_targets_without_changing_anything() {
+        let root = temp("batch-refuse");
+        let a = root.join("a.txt");
+        let b = root.join("b.txt");
+        fs::write(&a, b"A").unwrap();
+        fs::write(&b, b"B").unwrap();
+
+        let duplicate = Plan::batch_rename(vec![
+            (a.clone(), "same.txt".into()),
+            (b.clone(), "same.txt".into()),
+        ])
+        .unwrap();
+        let err = run_plan_outcome(duplicate, Policy::Replace).unwrap_err();
+        assert!(err.contains("two selected items"), "{err}");
+        assert_eq!(fs::read(&a).unwrap(), b"A");
+        assert_eq!(fs::read(&b).unwrap(), b"B");
+
+        fs::write(root.join("taken.txt"), b"T").unwrap();
+        let existing = Plan::batch_rename(vec![
+            (a.clone(), "taken.txt".into()),
+            (b.clone(), "renamed-b.txt".into()),
+        ])
+        .unwrap();
+        let err = run_plan_outcome(existing, Policy::Replace).unwrap_err();
+        assert!(err.contains("already exists"), "{err}");
+        assert_eq!(fs::read(&a).unwrap(), b"A");
+        assert_eq!(fs::read(&b).unwrap(), b"B");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn batch_rename_skips_noops_and_rejects_mixed_parents() {
+        let root = temp("batch-noop");
+        let a = root.join("a.txt");
+        fs::write(&a, b"A").unwrap();
+        let plan = Plan::batch_rename(vec![(a.clone(), "a.txt".into())]).unwrap();
+        let (summary, journal) = run_plan(plan, Policy::Replace);
+        assert_eq!(summary.completed, 0);
+        assert_eq!(summary.skipped, 1);
+        assert!(journal.undo.is_empty());
+        assert_eq!(fs::read(&a).unwrap(), b"A");
+
+        let other = temp("batch-other");
+        assert!(
+            Plan::batch_rename(vec![
+                (a, "x.txt".into()),
+                (other.join("y.txt"), "y2.txt".into())
+            ])
+            .is_none(),
+            "mixed parents are refused by the constructor"
+        );
+        let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&other);
+    }
+
+    #[test]
+    fn batch_rename_name_validation_rejects_traversal_and_separators() {
+        assert!(validate_batch_name("ok.txt").is_ok());
+        assert!(validate_batch_name("").is_err());
+        assert!(validate_batch_name(".").is_err());
+        assert!(validate_batch_name("..").is_err());
+        assert!(validate_batch_name("a/b").is_err());
+        assert!(validate_batch_name("a\0b").is_err());
     }
 
     fn run_journal(direction: Direction, entry: Journal) -> (Journal, usize, Option<String>) {

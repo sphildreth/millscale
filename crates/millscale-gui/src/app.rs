@@ -605,6 +605,7 @@ fn overlay_name(o: Overlay) -> &'static str {
         Overlay::Conflict => "conflict",
         Overlay::Operation => "operation",
         Overlay::Trash => "trash",
+        Overlay::BatchRename => "batch-rename",
         Overlay::ArchiveList => "archive-list",
         Overlay::ActionPick => "action-pick",
         Overlay::OpenWith => "open-with",
@@ -683,6 +684,7 @@ pub enum Overlay {
     Conflict,
     Operation,
     Trash,
+    BatchRename,
     ArchiveList,
     ActionPick,
     OpenWith,
@@ -985,6 +987,8 @@ pub enum EditTarget {
     ThumbPreset(crate::theme::ThumbSize),
     TerminalPath,
     Rename,
+    BatchPattern,
+    BatchStart,
     NewFolder,
     CompressZip,
     CompressTarGz,
@@ -1019,6 +1023,8 @@ pub fn edit_target_is_inline(target: EditTarget) -> bool {
     matches!(
         target,
         EditTarget::Path
+            | EditTarget::BatchPattern
+            | EditTarget::BatchStart
             | EditTarget::Palette
             | EditTarget::HelpSearch
             | EditTarget::KeyboardSearch
@@ -1277,6 +1283,46 @@ pub struct ArchiveListState {
     pub error: Option<String>,
 }
 
+/// Focusable controls in the batch-rename dialog.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum BatchFocus {
+    Pattern,
+    Start,
+    Preserve,
+    List,
+}
+
+/// Validation state of one preview row. Only `Ok` and `Unchanged` may commit.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum BatchRowState {
+    Ok,
+    Unchanged,
+    Invalid,
+    Duplicate,
+    Exists,
+}
+
+pub struct BatchPreview {
+    pub old: String,
+    pub new: String,
+    pub state: BatchRowState,
+}
+
+/// Live batch-rename form. The preview is recomputed from the tab's loaded
+/// names without filesystem I/O; the operation worker revalidates every target
+/// before staging.
+pub struct BatchRenameState {
+    pub dir: PathBuf,
+    pub sources: Vec<PathBuf>,
+    pub pattern: String,
+    pub start: String,
+    pub preserve_ext: bool,
+    pub focus: BatchFocus,
+    pub preview: Vec<BatchPreview>,
+    pub error: Option<String>,
+    pub scroll: usize,
+}
+
 /// User-initiated SMB/NFS discovery state. Results are ephemeral; nothing is
 /// persisted and no credentials are involved.
 pub struct DiscoveryState {
@@ -1496,6 +1542,7 @@ pub struct App {
     pub trash_loading: bool,
     pub archive_list: Option<ArchiveListState>,
     pub archive_list_handle: Option<crate::ops::Handle>,
+    pub batch_rename: Option<BatchRenameState>,
     pub action_pick: Option<ActionPickState>,
     pub open_with: Option<OpenWithState>,
     pub discovery: Option<DiscoveryState>,
@@ -1756,6 +1803,7 @@ impl App {
             trash_loading: false,
             archive_list: None,
             archive_list_handle: None,
+            batch_rename: None,
             action_pick: None,
             open_with: None,
             discovery: None,
@@ -2243,6 +2291,19 @@ impl App {
                     None
                 }
             }
+            Cmd::BatchRename => {
+                let t = self.active_tab()?;
+                let n = if t.selected.is_empty() {
+                    usize::from(t.len() > 0)
+                } else {
+                    t.selected.len()
+                };
+                if n < 2 {
+                    Some("Select at least two items")
+                } else {
+                    None
+                }
+            }
             Cmd::CopyFiles | Cmd::CutFiles => {
                 let t = self.active_tab()?;
                 if t.len() == 0 {
@@ -2396,6 +2457,7 @@ impl App {
             Cmd::Refresh => self.refresh(),
             Cmd::Properties => self.open_props(),
             Cmd::Rename => self.prompt_rename(),
+            Cmd::BatchRename => self.prompt_batch_rename(),
             Cmd::NewFolder => self.start_edit_with_text(EditTarget::NewFolder, String::new()),
             Cmd::Copy => self.prompt_transfer(false),
             Cmd::Move => self.prompt_transfer(true),
@@ -2936,6 +2998,7 @@ impl App {
             self.quick = None;
             self.props = None;
             self.about = None;
+            self.batch_rename = None;
             self.invalidate_all();
             return;
         }
@@ -3405,6 +3468,16 @@ impl App {
                 .map(|t| t.display_name(t.sel.min(t.len() - 1)))
                 .unwrap_or_default(),
             EditTarget::NewFolder => String::new(),
+            EditTarget::BatchPattern => self
+                .batch_rename
+                .as_ref()
+                .map(|b| b.pattern.clone())
+                .unwrap_or_default(),
+            EditTarget::BatchStart => self
+                .batch_rename
+                .as_ref()
+                .map(|b| b.start.clone())
+                .unwrap_or_else(|| "1".into()),
             EditTarget::CompressZip | EditTarget::CompressTarGz | EditTarget::CompressTarZst => {
                 let suffix = match target {
                     EditTarget::CompressZip => ".zip",
@@ -3516,6 +3589,18 @@ impl App {
                 if let Some(st) = &mut self.search {
                     *st.field_mut(field) = edit.saved;
                 }
+            }
+            EditTarget::BatchPattern => {
+                if let Some(b) = &mut self.batch_rename {
+                    b.pattern = edit.saved;
+                }
+                self.batch_recompute();
+            }
+            EditTarget::BatchStart => {
+                if let Some(b) = &mut self.batch_rename {
+                    b.start = edit.saved;
+                }
+                self.batch_recompute();
             }
             _ => {}
         }
@@ -3646,6 +3731,23 @@ impl App {
                         "Rename",
                     ),
                     None => self.set_msg("Cannot rename this item", true),
+                }
+            }
+            EditTarget::BatchPattern => {
+                if let Some(b) = &mut self.batch_rename {
+                    b.pattern = edit.text;
+                }
+                self.batch_recompute();
+            }
+            EditTarget::BatchStart => {
+                let value = edit.text.trim();
+                if value.parse::<u32>().is_ok_and(|v| v > 0) {
+                    if let Some(b) = &mut self.batch_rename {
+                        b.start = value.to_string();
+                    }
+                    self.batch_recompute();
+                } else {
+                    self.set_msg("Starting number must be a positive integer", true);
                 }
             }
             EditTarget::NewFolder => {
@@ -4562,6 +4664,232 @@ impl App {
         }
         let name = t.display_name(t.sel.min(t.len() - 1));
         self.start_edit_with_text(EditTarget::Rename, name);
+    }
+
+    /// Open the batch-rename form for the current multi-selection. The form
+    /// computes a live preview from names already loaded in the tab; no stat or
+    /// read happens on the UI thread, and the operation worker revalidates every
+    /// target before staging.
+    fn prompt_batch_rename(&mut self) {
+        let Some(t) = self.active_tab() else { return };
+        let sources = self.operation_paths();
+        if sources.len() < 2 {
+            self.set_msg("Select at least two items", false);
+            return;
+        }
+        let mut names = Vec::with_capacity(sources.len());
+        for path in &sources {
+            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                self.set_msg("Batch rename supports UTF-8 names only", true);
+                return;
+            };
+            names.push(name.to_string());
+        }
+        let pattern = "{name}-{n}".to_string();
+        self.batch_rename = Some(BatchRenameState {
+            dir: t.cwd.clone(),
+            sources,
+            pattern: pattern.clone(),
+            start: "1".into(),
+            preserve_ext: true,
+            focus: BatchFocus::Pattern,
+            preview: Vec::new(),
+            error: None,
+            scroll: 0,
+        });
+        self.overlay = Overlay::BatchRename;
+        self.batch_recompute();
+        self.start_edit_with_text(EditTarget::BatchPattern, pattern);
+        self.invalidate_all();
+    }
+
+    fn batch_recompute(&mut self) {
+        let existing: HashSet<String> = self
+            .active_tab()
+            .map(|t| (0..t.len()).map(|i| t.display_name(i)).collect())
+            .unwrap_or_default();
+        let selected_names: HashSet<String> = self
+            .batch_rename
+            .as_ref()
+            .map(|b| {
+                b.sources
+                    .iter()
+                    .filter_map(|p| p.file_name())
+                    .map(|n| n.to_string_lossy().to_string())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let Some(state) = self.batch_rename.as_mut() else {
+            return;
+        };
+        let start = state.start.trim().parse::<u32>().unwrap_or(1).max(1);
+        let width = format!("{}", start.saturating_add(state.sources.len() as u32)).len();
+        let mut preview = Vec::with_capacity(state.sources.len());
+        let mut targets: HashSet<String> = HashSet::new();
+        let mut global_error = None;
+        for (i, path) in state.sources.iter().enumerate() {
+            let old = path
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_default();
+            let (stem, ext) = split_batch_name(&old);
+            let n = start.saturating_add(i as u32);
+            let mut new = match expand_batch_pattern(&state.pattern, stem, ext, n, width) {
+                Ok(new) => new,
+                Err(e) => {
+                    global_error.get_or_insert(e);
+                    String::new()
+                }
+            };
+            if state.preserve_ext
+                && !state.pattern.contains("{ext}")
+                && !ext.is_empty()
+                && !new.is_empty()
+            {
+                new.push('.');
+                new.push_str(ext);
+            }
+            let row_state = if new.is_empty() {
+                global_error.get_or_insert_with(|| "A new name is empty".into());
+                BatchRowState::Invalid
+            } else if new == "." || new == ".." || new.contains('/') || new.contains('\0') {
+                BatchRowState::Invalid
+            } else if !targets.insert(new.clone()) {
+                BatchRowState::Duplicate
+            } else if new != old && existing.contains(&new) && !selected_names.contains(&new) {
+                BatchRowState::Exists
+            } else if new == old {
+                BatchRowState::Unchanged
+            } else {
+                BatchRowState::Ok
+            };
+            preview.push(BatchPreview {
+                old,
+                new,
+                state: row_state,
+            });
+        }
+        if global_error.is_none()
+            && preview.iter().any(|p| {
+                matches!(
+                    p.state,
+                    BatchRowState::Invalid | BatchRowState::Duplicate | BatchRowState::Exists
+                )
+            })
+        {
+            global_error = Some("Fix the highlighted names before renaming".into());
+        }
+        state.preview = preview;
+        state.error = global_error;
+        let max_scroll = state.preview.len().saturating_sub(10);
+        state.scroll = state.scroll.min(max_scroll);
+    }
+
+    fn batch_toggle_preserve(&mut self) {
+        if let Some(state) = self.batch_rename.as_mut() {
+            state.preserve_ext = !state.preserve_ext;
+        }
+        self.batch_recompute();
+        self.invalidate_all();
+    }
+
+    fn batch_move(&mut self, delta: isize) {
+        if let Some(state) = self.batch_rename.as_mut() {
+            let max = state.preview.len().saturating_sub(10);
+            state.scroll = state.scroll.saturating_add_signed(delta).min(max);
+        }
+        self.invalidate_all();
+    }
+
+    fn batch_focus_next(&mut self, backward: bool) {
+        let Some(state) = self.batch_rename.as_mut() else {
+            return;
+        };
+        let order = [
+            BatchFocus::Pattern,
+            BatchFocus::Start,
+            BatchFocus::Preserve,
+            BatchFocus::List,
+        ];
+        let current = order.iter().position(|f| *f == state.focus).unwrap_or(0);
+        let next = if backward {
+            (current + order.len() - 1) % order.len()
+        } else {
+            (current + 1) % order.len()
+        };
+        state.focus = order[next];
+        let focus = state.focus;
+        match focus {
+            BatchFocus::Pattern => {
+                let pattern = self
+                    .batch_rename
+                    .as_ref()
+                    .map(|s| s.pattern.clone())
+                    .unwrap_or_default();
+                self.start_edit_with_text(EditTarget::BatchPattern, pattern);
+            }
+            BatchFocus::Start => {
+                let start = self
+                    .batch_rename
+                    .as_ref()
+                    .map(|s| s.start.clone())
+                    .unwrap_or_default();
+                self.start_edit_with_text(EditTarget::BatchStart, start);
+            }
+            _ => {}
+        }
+        self.invalidate_all();
+    }
+
+    fn batch_commit(&mut self) {
+        let Some(state) = self.batch_rename.as_ref() else {
+            return;
+        };
+        if state.error.is_some()
+            || state.preview.iter().any(|p| {
+                matches!(
+                    p.state,
+                    BatchRowState::Invalid | BatchRowState::Duplicate | BatchRowState::Exists
+                )
+            })
+        {
+            self.set_msg("Batch rename has unresolved name conflicts", true);
+            return;
+        }
+        let mut renames = Vec::new();
+        for (row, source) in state.preview.iter().zip(state.sources.iter()) {
+            if row.state == BatchRowState::Ok {
+                renames.push((source.clone(), row.new.clone()));
+            }
+        }
+        if renames.is_empty() {
+            self.set_msg("Every selected item already has that name", false);
+            return;
+        }
+        let Some(plan) = crate::ops::Plan::batch_rename(renames) else {
+            self.set_msg("Batch rename needs one parent directory", true);
+            return;
+        };
+        let count = plan.renames.len();
+        let dir = state.dir.clone();
+        self.batch_rename = None;
+        self.edit = None;
+        self.request_confirm(
+            plan,
+            "Batch rename",
+            &format!(
+                "Rename {count} item(s) in {}. Existing items are never overwritten.",
+                dir.display()
+            ),
+            "Rename",
+        );
+    }
+
+    fn batch_cancel(&mut self) {
+        self.edit = None;
+        self.batch_rename = None;
+        self.overlay = Overlay::None;
+        self.invalidate_all();
     }
 
     fn prompt_compress(&mut self, format: ArchiveFormat) {
@@ -9028,6 +9356,14 @@ impl App {
                 _ => {}
             }
         }
+        // Batch rename keeps its fields inline: Tab commits the current value
+        // and moves focus to the next control instead of closing the form.
+        if self.overlay == Overlay::BatchRename && sym == KEY_TAB {
+            self.edit = Some(edit);
+            self.commit_edit();
+            self.batch_focus_next(shift);
+            return;
+        }
         // The Search overlay owns Tab, arrows and Enter while a field is
         // focused. Everything else falls through to the shared text editor.
         if self.overlay == Overlay::Search {
@@ -9268,6 +9604,18 @@ impl App {
                 self.settings_ui.kb_search = text;
                 self.settings_ui.kb_sel = 0;
                 self.settings_ui.kb_scroll = 0;
+            }
+            EditTarget::BatchPattern => {
+                if let Some(b) = &mut self.batch_rename {
+                    b.pattern = text;
+                }
+                self.batch_recompute();
+            }
+            EditTarget::BatchStart => {
+                if let Some(b) = &mut self.batch_rename {
+                    b.start = text;
+                }
+                self.batch_recompute();
             }
             EditTarget::AddNetwork
             | EditTarget::Path
@@ -9520,6 +9868,38 @@ impl App {
                         .store(true, std::sync::atomic::Ordering::Relaxed);
                 }
             }
+            Overlay::BatchRename => match sym {
+                KEY_ESCAPE => self.batch_cancel(),
+                KEY_TAB => self.batch_focus_next(shift),
+                KEY_UP => self.batch_move(-1),
+                KEY_DOWN => self.batch_move(1),
+                KEY_RETURN => match self.batch_rename.as_ref().map(|b| b.focus) {
+                    Some(BatchFocus::Pattern) => {
+                        let pattern = self
+                            .batch_rename
+                            .as_ref()
+                            .map(|b| b.pattern.clone())
+                            .unwrap_or_default();
+                        self.start_edit_with_text(EditTarget::BatchPattern, pattern);
+                    }
+                    Some(BatchFocus::Start) => {
+                        let start = self
+                            .batch_rename
+                            .as_ref()
+                            .map(|b| b.start.clone())
+                            .unwrap_or_default();
+                        self.start_edit_with_text(EditTarget::BatchStart, start);
+                    }
+                    Some(BatchFocus::Preserve) => self.batch_toggle_preserve(),
+                    _ => self.batch_commit(),
+                },
+                KEY_SPACE => {
+                    if self.batch_rename.as_ref().map(|b| b.focus) == Some(BatchFocus::Preserve) {
+                        self.batch_toggle_preserve();
+                    }
+                }
+                _ => {}
+            },
             Overlay::Trash => match sym {
                 KEY_ESCAPE => {
                     self.overlay = Overlay::None;
@@ -10338,6 +10718,62 @@ impl App {
                         .store(true, std::sync::atomic::Ordering::Relaxed);
                 }
             }
+            Overlay::BatchRename => {
+                let r = self.batch_rename_rect();
+                if self.point_in_close(x, y) || !r.contains(x, y) {
+                    self.batch_cancel();
+                    return;
+                }
+                if self.batch_pattern_rect(r).contains(x, y) {
+                    let pattern = self
+                        .batch_rename
+                        .as_ref()
+                        .map(|b| b.pattern.clone())
+                        .unwrap_or_default();
+                    if let Some(state) = self.batch_rename.as_mut() {
+                        state.focus = BatchFocus::Pattern;
+                    }
+                    self.start_edit_with_text(EditTarget::BatchPattern, pattern);
+                    return;
+                }
+                if self.batch_start_rect(r).contains(x, y) {
+                    let start = self
+                        .batch_rename
+                        .as_ref()
+                        .map(|b| b.start.clone())
+                        .unwrap_or_default();
+                    if let Some(state) = self.batch_rename.as_mut() {
+                        state.focus = BatchFocus::Start;
+                    }
+                    self.start_edit_with_text(EditTarget::BatchStart, start);
+                    return;
+                }
+                if self.batch_preserve_rect(r).contains(x, y) {
+                    if let Some(state) = self.batch_rename.as_mut() {
+                        state.focus = BatchFocus::Preserve;
+                    }
+                    self.batch_toggle_preserve();
+                    return;
+                }
+                let [rename, cancel] = self.batch_rename_buttons(r);
+                if rename.contains(x, y) {
+                    self.batch_commit();
+                    return;
+                }
+                if cancel.contains(x, y) {
+                    self.batch_cancel();
+                    return;
+                }
+                for row in self.batch_rename_rows(r).iter() {
+                    if row.contains(x, y) {
+                        if let Some(state) = self.batch_rename.as_mut() {
+                            state.focus = BatchFocus::List;
+                        }
+                        self.invalidate_all();
+                        return;
+                    }
+                }
+            }
             Overlay::Trash => {
                 if self.point_in_close(x, y) {
                     self.overlay = Overlay::None;
@@ -10508,6 +10944,7 @@ impl App {
             Overlay::Conflict => self.conflict_rect(),
             Overlay::Operation => self.operation_rect(),
             Overlay::Trash => self.trash_rect(),
+            Overlay::BatchRename => self.batch_rename_rect(),
             Overlay::ArchiveList => self.archive_list_rect(),
             Overlay::ActionPick => self.action_pick_rect(),
             Overlay::OpenWith => self.open_with_rect(),
@@ -11024,6 +11461,37 @@ impl App {
             .collect()
     }
 
+    pub fn batch_rename_rect(&self) -> Rect {
+        self.dialog_rect(0.78, 0.72)
+    }
+
+    pub fn batch_pattern_rect(&self, r: Rect) -> Rect {
+        Rect::new(r.x + 16, r.y + 86, r.w - 148, 30)
+    }
+
+    pub fn batch_start_rect(&self, r: Rect) -> Rect {
+        Rect::new(r.right() - 124, r.y + 86, 108, 30)
+    }
+
+    pub fn batch_preserve_rect(&self, r: Rect) -> Rect {
+        Rect::new(r.x + 16, r.y + 130, r.w - 32, 26)
+    }
+
+    pub fn batch_rename_rows(&self, r: Rect) -> Vec<Rect> {
+        let top = r.y + 188;
+        (0..10)
+            .map(|i| Rect::new(r.x + 16, top + i * 26, r.w - 32, 24))
+            .collect()
+    }
+
+    pub fn batch_rename_buttons(&self, r: Rect) -> [Rect; 2] {
+        let w = 128;
+        [
+            Rect::new(r.right() - 148, r.bottom() - 46, w, 30),
+            Rect::new(r.right() - 288, r.bottom() - 46, w, 30),
+        ]
+    }
+
     pub fn trash_buttons(&self, r: Rect) -> [Rect; 5] {
         let w = (r.w - 80) / 5;
         [
@@ -11085,6 +11553,7 @@ impl App {
                 (Cmd::SwapPanes, "Swap with destination pane".into()),
                 (Cmd::SyncDir, "Synchronize destination directory".into()),
                 (Cmd::Rename, "Rename…".into()),
+                (Cmd::BatchRename, "Batch rename…".into()),
                 (Cmd::Copy, "Copy to pane".into()),
                 (Cmd::Move, "Move to pane".into()),
                 (Cmd::Trash, "Move to Trash".into()),
@@ -14097,6 +14566,7 @@ mod tests {
             trash_loading: false,
             archive_list: None,
             archive_list_handle: None,
+            batch_rename: None,
             action_pick: None,
             open_with: None,
             discovery: None,
@@ -14556,6 +15026,139 @@ mod tests {
         assert_eq!(app.command_reason(Cmd::Redo), None);
     }
 
+    fn app_with_names(names: &[(&str, u8)]) -> (App, PathBuf) {
+        use millscale_io::dirent::Ent;
+        let mut app = test_app(1200, 800);
+        let dir = app.active_tab().unwrap().cwd.clone();
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut table = millscale_io::NameTable::with_capacity(names.len());
+        let mut off = 0u32;
+        for (name, dtype) in names {
+            table.names.extend_from_slice(name.as_bytes());
+            table.names.push(0);
+            table.ents.push(Ent {
+                off,
+                len: name.len() as u32,
+                dtype: *dtype,
+            });
+            off += name.len() as u32 + 1;
+        }
+        let key = app.active_tab().unwrap().key;
+        app.handle_msg(Msg::Scanned {
+            key,
+            generation: 0,
+            table,
+            order: (0..names.len() as u32).collect(),
+            enum_ms: 0.0,
+            err: None,
+        });
+        (app, dir)
+    }
+
+    #[test]
+    fn batch_pattern_tokens_expand_and_unknown_tokens_are_rejected() {
+        assert_eq!(
+            expand_batch_pattern("{name}-{n}.{ext}", "photo", "jpg", 7, 2).unwrap(),
+            "photo-07.jpg"
+        );
+        assert_eq!(
+            expand_batch_pattern("{{{name}}}", "a", "txt", 1, 1).unwrap(),
+            "{a}"
+        );
+        assert!(expand_batch_pattern("{name", "a", "txt", 1, 1).is_err());
+        assert!(expand_batch_pattern("{bogus}", "a", "txt", 1, 1).is_err());
+    }
+
+    #[test]
+    fn batch_preview_reports_duplicates_and_existing_targets() {
+        let (mut app, dir) = app_with_names(&[
+            ("a.txt", millscale_io::DT_REG),
+            ("b.txt", millscale_io::DT_REG),
+            ("taken.txt", millscale_io::DT_REG),
+        ]);
+        let sources = vec![dir.join("a.txt"), dir.join("b.txt")];
+        let state = BatchRenameState {
+            dir: dir.clone(),
+            sources: sources.clone(),
+            pattern: "same".into(),
+            start: "1".into(),
+            preserve_ext: false,
+            focus: BatchFocus::Pattern,
+            preview: Vec::new(),
+            error: None,
+            scroll: 0,
+        };
+        app.batch_rename = Some(state);
+        app.batch_recompute();
+        let preview = &app.batch_rename.as_ref().unwrap().preview;
+        assert_eq!(preview.len(), 2);
+        assert_eq!(preview[0].state, BatchRowState::Ok);
+        assert_eq!(preview[1].state, BatchRowState::Duplicate);
+        assert!(app.batch_rename.as_ref().unwrap().error.is_some());
+
+        app.batch_rename.as_mut().unwrap().pattern = "taken.{ext}".into();
+        app.batch_recompute();
+        assert_eq!(
+            app.batch_rename.as_ref().unwrap().preview[0].state,
+            BatchRowState::Exists
+        );
+
+        app.batch_rename.as_mut().unwrap().pattern = "{name}-{n}".into();
+        app.batch_rename.as_mut().unwrap().preserve_ext = true;
+        app.batch_recompute();
+        let preview = &app.batch_rename.as_ref().unwrap().preview;
+        assert_eq!(preview[0].new, "a-1.txt");
+        assert_eq!(preview[1].new, "b-2.txt");
+        assert!(preview.iter().all(|p| p.state == BatchRowState::Ok));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn batch_rename_command_needs_two_selected_items() {
+        let (mut app, dir) = app_with_names(&[
+            ("a.txt", millscale_io::DT_REG),
+            ("b.txt", millscale_io::DT_REG),
+        ]);
+        assert_eq!(
+            app.command_reason(Cmd::BatchRename),
+            Some("Select at least two items")
+        );
+        app.active_tab_mut().unwrap().selected.insert(0);
+        assert_eq!(
+            app.command_reason(Cmd::BatchRename),
+            Some("Select at least two items")
+        );
+        app.active_tab_mut().unwrap().selected.insert(1);
+        assert_eq!(app.command_reason(Cmd::BatchRename), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn batch_rename_opens_with_a_live_preview_and_escape_closes() {
+        let (mut app, dir) = app_with_names(&[
+            ("a.txt", millscale_io::DT_REG),
+            ("b.txt", millscale_io::DT_REG),
+        ]);
+        app.active_tab_mut().unwrap().selected.insert(0);
+        app.active_tab_mut().unwrap().selected.insert(1);
+        app.run_command(Cmd::BatchRename);
+        assert_eq!(app.overlay, Overlay::BatchRename);
+        assert_eq!(
+            app.edit.as_ref().map(|e| e.target),
+            Some(EditTarget::BatchPattern)
+        );
+        let state = app.batch_rename.as_ref().unwrap();
+        assert_eq!(state.preview.len(), 2);
+        assert_eq!(state.preview[0].new, "a-1.txt");
+        assert_eq!(state.preview[1].new, "b-2.txt");
+        app.key(KEY_ESCAPE, false, false, false, false, false);
+        assert!(app.edit.is_none(), "Escape first cancels the field edit");
+        app.key(KEY_ESCAPE, false, false, false, false, false);
+        assert_eq!(app.overlay, Overlay::None);
+        assert!(app.batch_rename.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn sanitize_edit_input_strips_newlines_tabs_and_control_bytes() {
         assert_eq!(sanitize_edit_input("foo\nbar\r\nbaz\x07\n"), "foo bar baz");
@@ -14571,6 +15174,63 @@ mod tests {
 }
 
 // ---------------------------------------------------------------- helpers
+
+fn split_batch_name(name: &str) -> (&str, &str) {
+    match name.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() => (stem, ext),
+        _ => (name, ""),
+    }
+}
+
+/// Expand the small batch-rename pattern language. `{{` and `}}` are literal
+/// braces. Unknown or unterminated tokens are reported before any file changes.
+fn expand_batch_pattern(
+    pattern: &str,
+    stem: &str,
+    ext: &str,
+    n: u32,
+    width: usize,
+) -> Result<String, String> {
+    let mut out = String::with_capacity(pattern.len() + stem.len() + 8);
+    let mut chars = pattern.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '{' => {
+                if chars.peek() == Some(&'{') {
+                    chars.next();
+                    out.push('{');
+                    continue;
+                }
+                let mut token = String::new();
+                let mut closed = false;
+                for c in chars.by_ref() {
+                    if c == '}' {
+                        closed = true;
+                        break;
+                    }
+                    token.push(c);
+                }
+                if !closed {
+                    return Err("Unclosed { in the pattern".into());
+                }
+                match token.as_str() {
+                    "name" => out.push_str(stem),
+                    "ext" => out.push_str(ext),
+                    "n" => out.push_str(&format!("{n:0width$}")),
+                    other => return Err(format!("Unknown pattern token {{{other}}}")),
+                }
+            }
+            '}' => {
+                if chars.peek() == Some(&'}') {
+                    chars.next();
+                }
+                out.push('}');
+            }
+            _ => out.push(c),
+        }
+    }
+    Ok(out)
+}
 
 pub fn tab_title(t: &Tab) -> String {
     let home = std::env::var_os("HOME").map(PathBuf::from);
@@ -14667,6 +15327,7 @@ pub fn menu_items() -> &'static [(Cmd, &'static str)] {
         (Cmd::WorkspaceRestore, "Restore workspace…"),
         (Cmd::CompressZip, "Compress to ZIP…"),
         (Cmd::ExtractArchive, "Extract archive…"),
+        (Cmd::BatchRename, "Batch rename…"),
         (Cmd::ListArchive, "Inspect archive…"),
         (Cmd::RunCustomAction, "Run custom action…"),
         (Cmd::Properties, "Properties"),

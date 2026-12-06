@@ -36,6 +36,7 @@ Those two namespaces do not join on their own, so the join is recorded here. The
 | MS-113 Window placement | R20 | done (Session 08 record) | ADR 0008; matrix `MS-202b`; `window::tests` (8) |
 | MS-114 Mouse back/forward | — (added after §4) | done (Session 06 record) | `config::tests::mouse_button_mapping_round_trips_and_rejects_duplicates`; `x11::tests` (3) |
 | MS-115 Recursive search | — (maintainer request 2026-12-04) | done (Session 12 record) | ADR 0016; `search::tests` (18) + app tests (8); matrix row `MS-115`; `SESSION-12.md` measurements |
+| MS-116 Batch rename | R13 | done (Session 14 record) | `ops::tests::batch_rename_*` (4) and `app::tests::batch_*` (4); matrix row `BR-1`; `docs/file-operations.md` |
 | MS-201 File operations | R22 (engine) | done, hardened | `ops::tests` (24); Session 07/08 records + 2026-11-29 operation audit F-A1..F-A9 |
 | MS-202 Desktop integration | — | partial | matrix `MS-202a` (XDND) and `MS-202b` (placement) done; `openwith::tests` (12), `x11::tests` (3), `watch::tests` (3) |
 | MS-203 Window backend | — | X11 done; Wayland matrix-verified, capture pending | matrix `MS-203a`–`MS-203f`; `design/WAYLAND.md` |

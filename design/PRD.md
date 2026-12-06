@@ -67,8 +67,10 @@ without configuring thumbnailers, clearing caches or installing plugins.
 | R23 | Trash navigation with original location, deletion date, size/type, restore/restore-to, permanent delete, empty trash, empty state and freedesktop.org interoperability, including reachable mounted filesystems | M3 |
 | R24 | Configurable Network sidebar listing mounted SMB/CIFS/NFS/GVFS locations and manual mount paths; bounded user-initiated discovery; secure credential handling; slow mounts never freeze other panes | M3–M4 |
 
-Daily-driver usability requirements R15–R24 are reconciled against the existing
-backlog in [REQUIREMENTS-RECONCILIATION.md](REQUIREMENTS-RECONCILIATION.md), with
+R13's batch-rename half is implemented (Session 14); explicit external commands
+remain Later. Daily-driver usability requirements R15–R24 are reconciled against
+the existing backlog in
+[REQUIREMENTS-RECONCILIATION.md](REQUIREMENTS-RECONCILIATION.md), with
 the authoritative acceptance checklists in [ROADMAP.md](ROADMAP.md). They do not
 authorise M3 write operations ahead of maintainer approval.
 

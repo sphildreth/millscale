@@ -60,7 +60,8 @@ qualification evidence and remaining gaps are tracked in
   and four-pane layouts; draggable dividers, per-pane tabs, history, independent
   sort field/direction/folders-first, view, filter, path entry, hidden files and a
   Places/Bookmarks/Devices sidebar.
-- **File management.** Rename, new folder, copy/move between panes or by drag,
+- **File management.** Rename, batch rename with a live pattern preview, new
+  folder, copy/move between panes or by drag,
   clipboard cut/copy/paste, recoverable Trash, permanent delete, conflict
   decisions, progress/cancel, operation-scoped undo and redo for
   rename/move/Trash/new-folder, and reversible rename/move/trash where safe.

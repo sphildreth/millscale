@@ -118,6 +118,27 @@ Undo history is bounded (32 groups / 8192 actions); a very old group is forgotte
 rather than growing memory forever. A partial failure reports how many actions
 were reversed and does not pretend the whole group succeeded.
 
+## Batch rename
+
+Select two or more items and run **Batch rename…** (`Shift+F2`, the context menu
+or the palette). The form shows a live old → new preview and refuses to commit
+until every row is valid.
+
+- Pattern tokens: `{name}` (name without extension), `{ext}` (extension without
+  the dot) and `{n}` (sequence number). Literal braces are written `{{` and `}}`.
+  Example: `{name}-{n}` turns `photo.jpg` and `sea.jpg` into `photo-1.jpg` and
+  `sea-2.jpg`.
+- **Keep original extension** appends the original extension when the pattern
+  does not contain `{ext}`.
+- Duplicate targets, names that already exist, empty names, `/` and `.`/`..`
+  are shown before commit and block it. A swap such as `a` → `b` and `b` → `a`
+  is allowed because every source is staged through a temporary name first.
+- Batch rename never overwrites an existing item and never moves between
+  folders. UTF-8 names only; the form reports non-UTF-8 selections instead of
+  renaming them lossily.
+- The whole batch is one undo group. Copy/archive undo rules apply as described
+  above.
+
 ## Archives
 
 | Command | Behaviour |

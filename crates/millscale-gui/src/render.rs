@@ -376,6 +376,7 @@ pub fn scene(app: &App, p: &mut Pen) {
         Overlay::Conflict => draw_conflict(app, p),
         Overlay::Operation => draw_operation(app, p),
         Overlay::Trash => draw_trash(app, p),
+        Overlay::BatchRename => draw_batch_rename(app, p),
         Overlay::ArchiveList => draw_archive_list(app, p),
         Overlay::ActionPick => draw_action_pick(app, p),
         Overlay::OpenWith => draw_open_with(app, p),
@@ -2291,7 +2292,7 @@ fn command_icon(cmd: commands::Cmd) -> Icon {
     use commands::Cmd::*;
     match cmd {
         Help => Icon::Help,
-        Rename => Icon::Edit,
+        Rename | BatchRename => Icon::Edit,
         Viewer | QuickLook => Icon::Eye,
         Edit => Icon::Edit,
         Copy | CopyPath => Icon::Copy,
@@ -5540,6 +5541,222 @@ fn ellipsize_around(
         before.push(*c);
     }
     (shown, before)
+}
+
+/// Inline field drawing shared by the pattern and starting-number boxes.
+fn draw_batch_field(
+    app: &App,
+    p: &mut Pen,
+    r: Rect,
+    target: EditTarget,
+    value: &str,
+    focused: bool,
+) {
+    p.round(r, th::RADIUS_SMALL, th::WINDOW);
+    p.stroke_round(
+        r,
+        th::RADIUS_SMALL,
+        if focused { th::FOCUS } else { th::BORDER },
+        1,
+    );
+    let (text, cursor) = match &app.edit {
+        Some(edit) if edit.target == target => (edit.text.as_str(), Some(edit.cursor)),
+        _ => (value, None),
+    };
+    let (shown, before) = ellipsize_around(p, p.m.type_.body, text, cursor.unwrap_or(0), r.w - 20);
+    p.text(
+        p.m.type_.body,
+        false,
+        r.x + 10,
+        p.base(r, p.m.type_.body),
+        &shown,
+        th::TEXT,
+    );
+    if cursor.is_some() {
+        let caret_x = r.x + 10 + p.width(p.m.type_.body, false, &before) + 1;
+        p.fill(caret_x, r.y + 9, 1, r.h - 18, th::FOCUS);
+    }
+}
+
+fn draw_batch_rename(app: &App, p: &mut Pen) {
+    let Some(state) = &app.batch_rename else {
+        return;
+    };
+    scrim(p, app.x.w as i32, app.x.h as i32);
+    let r = app.batch_rename_rect();
+    dialog_head(app, p, r, Icon::Edit, "Batch rename");
+    p.text_fit(
+        p.m.type_.tiny,
+        false,
+        r.x + 46,
+        r.y + 46,
+        "Pattern tokens: {name}, {ext}, {n}. Existing items are never overwritten.",
+        r.w - 96,
+        th::TEXT_FAINT,
+    );
+    p.text(
+        p.m.type_.tiny,
+        false,
+        r.x + 16,
+        r.y + 72,
+        "Pattern",
+        th::TEXT_DIM,
+    );
+    p.text_right(
+        p.m.type_.tiny,
+        false,
+        r.right() - 16,
+        r.y + 72,
+        "Start",
+        th::TEXT_DIM,
+    );
+    let pattern_rect = app.batch_pattern_rect(r);
+    let start_rect = app.batch_start_rect(r);
+    draw_batch_field(
+        app,
+        p,
+        pattern_rect,
+        EditTarget::BatchPattern,
+        &state.pattern,
+        state.focus == BatchFocus::Pattern
+            || app
+                .edit
+                .as_ref()
+                .is_some_and(|e| e.target == EditTarget::BatchPattern),
+    );
+    draw_batch_field(
+        app,
+        p,
+        start_rect,
+        EditTarget::BatchStart,
+        &state.start,
+        state.focus == BatchFocus::Start
+            || app
+                .edit
+                .as_ref()
+                .is_some_and(|e| e.target == EditTarget::BatchStart),
+    );
+    let preserve = app.batch_preserve_rect(r);
+    if state.focus == BatchFocus::Preserve {
+        p.round(preserve, th::RADIUS_SMALL, th::HOVER);
+    }
+    p.text(
+        p.m.type_.small,
+        false,
+        preserve.x + 4,
+        p.base(preserve, p.m.type_.small),
+        if state.preserve_ext { "[x]" } else { "[ ]" },
+        th::TEXT,
+    );
+    p.text(
+        p.m.type_.small,
+        false,
+        preserve.x + 34,
+        p.base(preserve, p.m.type_.small),
+        "Keep original extension when the pattern has no {ext}",
+        th::TEXT_DIM,
+    );
+    p.text(
+        p.m.type_.tiny,
+        false,
+        r.x + 16,
+        r.y + 164,
+        "Current",
+        th::TEXT_FAINT,
+    );
+    p.text(
+        p.m.type_.tiny,
+        false,
+        r.x + (r.w / 2),
+        r.y + 164,
+        "New name",
+        th::TEXT_FAINT,
+    );
+    p.text_right(
+        p.m.type_.tiny,
+        false,
+        r.right() - 16,
+        r.y + 164,
+        "Status",
+        th::TEXT_FAINT,
+    );
+    for (i, row_rect) in app.batch_rename_rows(r).iter().enumerate() {
+        let idx = state.scroll + i;
+        let Some(row) = state.preview.get(idx) else {
+            break;
+        };
+        let (status, color) = match row.state {
+            BatchRowState::Ok => ("ready", th::TEXT_FAINT),
+            BatchRowState::Unchanged => ("unchanged", th::TEXT_FAINT),
+            BatchRowState::Invalid => ("invalid", th::ERR),
+            BatchRowState::Duplicate => ("duplicate", th::ERR),
+            BatchRowState::Exists => ("exists", th::ERR),
+        };
+        p.text_fit(
+            p.m.type_.small,
+            false,
+            row_rect.x + 8,
+            p.base(*row_rect, p.m.type_.small),
+            &row.old,
+            row_rect.w / 2 - 16,
+            th::TEXT_DIM,
+        );
+        p.text_fit(
+            p.m.type_.small,
+            false,
+            row_rect.x + row_rect.w / 2,
+            p.base(*row_rect, p.m.type_.small),
+            &row.new,
+            row_rect.w / 2 - 90,
+            if row.state == BatchRowState::Ok {
+                th::TEXT
+            } else {
+                color
+            },
+        );
+        p.text_right(
+            p.m.type_.tiny,
+            false,
+            row_rect.right() - 8,
+            p.base(*row_rect, p.m.type_.tiny),
+            status,
+            color,
+        );
+    }
+    if let Some(error) = &state.error {
+        p.text_fit(
+            p.m.type_.small,
+            false,
+            r.x + 16,
+            r.bottom() - 72,
+            error,
+            r.w - 32,
+            th::ERR,
+        );
+    }
+    p.text_right(
+        p.m.type_.tiny,
+        false,
+        r.right() - 300,
+        r.bottom() - 58,
+        "Enter edits · Tab next field · Esc closes",
+        th::TEXT_FAINT,
+    );
+    let [rename, cancel] = app.batch_rename_buttons(r);
+    dialog_button(
+        p,
+        cancel,
+        "Cancel",
+        app.hover == Hover::DialogButton(0),
+        false,
+    );
+    dialog_button(
+        p,
+        rename,
+        "Rename",
+        app.hover == Hover::DialogButton(1),
+        true,
+    );
 }
 
 fn draw_archive_list(app: &App, p: &mut Pen) {
