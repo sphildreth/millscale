@@ -21,3 +21,4 @@
 !.env.example
 /dist/
 tools/wlr-virtual-pointer/target/
+.hamstik.toml
