@@ -994,6 +994,7 @@ pub enum EditTarget {
     CompressTarGz,
     CompressTarZst,
     ExtractName,
+    ExtractSelectedName,
     TrashRestoreTo,
     WorkspaceSave,
     WorkspaceRestore,
@@ -1275,12 +1276,89 @@ pub struct OpenWithState {
 /// archive's entries, filled by the bounded `ms-archive-list` worker.
 pub struct ArchiveListState {
     pub archive: PathBuf,
+    pub token: u64,
+    pub identity: Option<crate::ops::ArchiveIdentity>,
     pub entries: Vec<crate::ops::ArchiveEntry>,
+    /// Directory components inside the archive, from the root.
+    pub current: Vec<String>,
+    /// Children of `current`, synthesised from entry paths so TAR archives that
+    /// omit explicit directory entries still browse correctly.
+    pub children: Vec<ArchiveChild>,
+    pub preview: Option<crate::ops::ArchivePreview>,
+    pub preview_loading: bool,
+    pub preview_index: Option<u64>,
     pub truncated: bool,
     pub loading: bool,
     pub sel: usize,
     pub scroll: usize,
     pub error: Option<String>,
+}
+
+#[derive(Clone)]
+pub struct ArchiveChild {
+    pub name: String,
+    pub is_dir: bool,
+    pub index: Option<u64>,
+    pub size: u64,
+    pub date: String,
+}
+
+impl ArchiveListState {
+    /// Rebuild the visible children of `current` from the flat entry list. This
+    /// is pure and bounded by the listing cap; no archive I/O happens here.
+    pub fn rebuild_children(&mut self) {
+        let prefix = self.current.join("/");
+        let mut dirs: HashMap<String, ArchiveChild> = HashMap::new();
+        let mut files: Vec<ArchiveChild> = Vec::new();
+        for entry in &self.entries {
+            let name = entry.name.trim_end_matches('/');
+            let rel = if prefix.is_empty() {
+                name
+            } else if name == prefix {
+                continue;
+            } else if let Some(rest) = name.strip_prefix(&format!("{prefix}/")) {
+                rest
+            } else {
+                continue;
+            };
+            if rel.is_empty() {
+                continue;
+            }
+            if let Some((first, _rest)) = rel.split_once('/') {
+                dirs.entry(first.to_string())
+                    .or_insert_with(|| ArchiveChild {
+                        name: first.to_string(),
+                        is_dir: true,
+                        index: None,
+                        size: 0,
+                        date: String::new(),
+                    });
+            } else if entry.is_dir {
+                dirs.entry(rel.to_string()).or_insert_with(|| ArchiveChild {
+                    name: rel.to_string(),
+                    is_dir: true,
+                    index: None,
+                    size: entry.size,
+                    date: entry.date.clone(),
+                });
+            } else {
+                files.push(ArchiveChild {
+                    name: rel.to_string(),
+                    is_dir: false,
+                    index: Some(entry.index),
+                    size: entry.size,
+                    date: entry.date.clone(),
+                });
+            }
+        }
+        let mut children: Vec<ArchiveChild> = dirs.into_values().collect();
+        children.sort_by_key(|a| a.name.to_lowercase());
+        files.sort_by_key(|a| a.name.to_lowercase());
+        children.extend(files);
+        self.children = children;
+        self.sel = self.sel.min(self.children.len().saturating_sub(1));
+        self.scroll = self.scroll.min(self.children.len().saturating_sub(10));
+    }
 }
 
 /// Focusable controls in the batch-rename dialog.
@@ -1542,6 +1620,14 @@ pub struct App {
     pub trash_loading: bool,
     pub archive_list: Option<ArchiveListState>,
     pub archive_list_handle: Option<crate::ops::Handle>,
+    pub archive_preview_handle: Option<crate::ops::Handle>,
+    archive_token: u64,
+    pending_archive_extract: Option<(
+        PathBuf,
+        Vec<u64>,
+        PathBuf,
+        Option<crate::ops::ArchiveIdentity>,
+    )>,
     pub batch_rename: Option<BatchRenameState>,
     pub action_pick: Option<ActionPickState>,
     pub open_with: Option<OpenWithState>,
@@ -1803,6 +1889,9 @@ impl App {
             trash_loading: false,
             archive_list: None,
             archive_list_handle: None,
+            archive_preview_handle: None,
+            archive_token: 0,
+            pending_archive_extract: None,
             batch_rename: None,
             action_pick: None,
             open_with: None,
@@ -2993,6 +3082,14 @@ impl App {
             self.invalidate_all();
             return;
         }
+        if self.overlay == Overlay::ArchiveList {
+            self.close_archive();
+            return;
+        }
+        if self.overlay == Overlay::BatchRename {
+            self.batch_cancel();
+            return;
+        }
         if self.overlay != Overlay::None {
             self.overlay = Overlay::None;
             self.quick = None;
@@ -3499,6 +3596,7 @@ impl App {
                 .and_then(|e| e.original.parent())
                 .map(|p| p.display().to_string())
                 .unwrap_or_default(),
+            EditTarget::ExtractSelectedName => String::new(),
             EditTarget::ExtractName => self
                 .operation_paths()
                 .first()
@@ -3602,6 +3700,7 @@ impl App {
                 }
                 self.batch_recompute();
             }
+            EditTarget::ExtractSelectedName => self.pending_archive_extract = None,
             _ => {}
         }
         self.invalidate_all();
@@ -3799,6 +3898,36 @@ impl App {
                     },
                     "Create the archive from the selected items. Existing files are never overwritten without a conflict decision.",
                     "Create",
+                );
+            }
+            EditTarget::ExtractSelectedName => {
+                let name = edit.text.trim().to_string();
+                if name.is_empty() {
+                    self.set_msg("Folder name is empty", true);
+                    return;
+                }
+                let Some((archive, indices, dest, identity)) = self.pending_archive_extract.take()
+                else {
+                    self.set_msg("No archive selection to extract", true);
+                    return;
+                };
+                let count = indices.len();
+                let plan = crate::ops::Plan::extract_entries(
+                    archive,
+                    dest.clone(),
+                    indices,
+                    name,
+                    identity,
+                );
+                self.request_confirm(
+                    plan,
+                    "Extract selected",
+                    &format!(
+                        "Extract {count} selected archive entr{} into {}.",
+                        if count == 1 { "y" } else { "ies" },
+                        dest.display()
+                    ),
+                    "Extract",
                 );
             }
             EditTarget::ExtractName => {
@@ -4719,6 +4848,7 @@ impl App {
                     .collect()
             })
             .unwrap_or_default();
+        let visible = self.batch_visible_rows(self.batch_rename_rect());
         let Some(state) = self.batch_rename.as_mut() else {
             return;
         };
@@ -4781,7 +4911,7 @@ impl App {
         }
         state.preview = preview;
         state.error = global_error;
-        let max_scroll = state.preview.len().saturating_sub(10);
+        let max_scroll = state.preview.len().saturating_sub(visible);
         state.scroll = state.scroll.min(max_scroll);
     }
 
@@ -4794,8 +4924,9 @@ impl App {
     }
 
     fn batch_move(&mut self, delta: isize) {
+        let visible = self.batch_visible_rows(self.batch_rename_rect());
         if let Some(state) = self.batch_rename.as_mut() {
-            let max = state.preview.len().saturating_sub(10);
+            let max = state.preview.len().saturating_sub(visible);
             state.scroll = state.scroll.saturating_add_signed(delta).min(max);
         }
         self.invalidate_all();
@@ -4937,9 +5068,28 @@ impl App {
         let Some(archive) = t.map(|t| t.path(t.sel.min(t.len().saturating_sub(1)))) else {
             return;
         };
+        if let Some(handle) = self.archive_list_handle.take() {
+            handle
+                .cancel
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        if let Some(handle) = self.archive_preview_handle.take() {
+            handle
+                .cancel
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        self.archive_token = self.archive_token.wrapping_add(1);
+        let token = self.archive_token;
         self.archive_list = Some(ArchiveListState {
             archive: archive.clone(),
+            token,
+            identity: None,
             entries: Vec::new(),
+            current: Vec::new(),
+            children: Vec::new(),
+            preview: None,
+            preview_loading: false,
+            preview_index: None,
             truncated: false,
             loading: true,
             sel: 0,
@@ -4947,8 +5097,183 @@ impl App {
             error: None,
         });
         self.overlay = Overlay::ArchiveList;
-        let handle = crate::ops::start_archive_list(archive, self.op_tx.clone());
+        let handle = crate::ops::start_archive_list(archive, token, self.op_tx.clone());
         self.archive_list_handle = Some(handle);
+        self.invalidate_all();
+    }
+
+    fn archive_move(&mut self, delta: isize) {
+        let Some(state) = self.archive_list.as_mut() else {
+            return;
+        };
+        if state.children.is_empty() {
+            return;
+        }
+        let next =
+            (state.sel as isize + delta).clamp(0, state.children.len() as isize - 1) as usize;
+        state.sel = next;
+        if next < state.scroll {
+            state.scroll = next;
+        } else if next >= state.scroll + 10 {
+            state.scroll = next + 1 - 10;
+        }
+        self.archive_request_preview();
+        self.invalidate_all();
+    }
+
+    fn archive_enter(&mut self) {
+        let Some(state) = self.archive_list.as_ref() else {
+            return;
+        };
+        let Some(child) = state.children.get(state.sel).cloned() else {
+            return;
+        };
+        if !child.is_dir {
+            self.archive_request_preview();
+            return;
+        }
+        if let Some(state) = self.archive_list.as_mut() {
+            state.current.push(child.name);
+            state.sel = 0;
+            state.scroll = 0;
+            state.preview = None;
+            state.preview_loading = false;
+            state.preview_index = None;
+            state.rebuild_children();
+        }
+        self.archive_request_preview();
+        self.invalidate_all();
+    }
+
+    fn archive_up(&mut self) {
+        let Some(state) = self.archive_list.as_mut() else {
+            return;
+        };
+        if state.current.pop().is_some() {
+            state.sel = 0;
+            state.scroll = 0;
+            state.preview = None;
+            state.preview_loading = false;
+            state.preview_index = None;
+            state.rebuild_children();
+            self.archive_request_preview();
+            self.invalidate_all();
+        }
+    }
+
+    /// Start a bounded preview worker for the selected entry. Directory rows
+    /// clear the preview; repeated calls for the same loaded file are no-ops.
+    fn archive_request_preview(&mut self) {
+        if let Some(handle) = self.archive_preview_handle.take() {
+            handle
+                .cancel
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        let Some(state) = self.archive_list.as_mut() else {
+            return;
+        };
+        if state.loading {
+            return;
+        }
+        let Some(child) = state.children.get(state.sel).cloned() else {
+            state.preview = None;
+            state.preview_loading = false;
+            state.preview_index = None;
+            return;
+        };
+        if child.is_dir {
+            state.preview = None;
+            state.preview_loading = false;
+            state.preview_index = None;
+            return;
+        }
+        let Some(index) = child.index else {
+            return;
+        };
+        if state.preview_index == Some(index) && state.preview.is_some() {
+            return;
+        }
+        state.preview = None;
+        state.preview_loading = true;
+        state.preview_index = Some(index);
+        let token = state.token;
+        let archive = state.archive.clone();
+        let identity = state.identity;
+        let handle = crate::ops::start_archive_preview(
+            archive,
+            token,
+            index,
+            child.name,
+            identity,
+            self.op_tx.clone(),
+        );
+        self.archive_preview_handle = Some(handle);
+    }
+
+    fn archive_extract_selected(&mut self) {
+        let Some(state) = self.archive_list.as_ref() else {
+            return;
+        };
+        let Some(child) = state.children.get(state.sel).cloned() else {
+            return;
+        };
+        let target_path = if state.current.is_empty() {
+            child.name.clone()
+        } else {
+            format!("{}/{}", state.current.join("/"), child.name)
+        };
+        let indices: Vec<u64> = if child.is_dir {
+            let prefix = format!("{target_path}/");
+            state
+                .entries
+                .iter()
+                .filter(|e| {
+                    let name = e.name.trim_end_matches('/');
+                    name == target_path || name.starts_with(&prefix)
+                })
+                .map(|e| e.index)
+                .collect()
+        } else {
+            child.index.into_iter().collect()
+        };
+        if indices.is_empty() {
+            self.set_msg("No archive entries are selected", true);
+            return;
+        }
+        let Some(dest) = self.active_tab().map(|t| t.cwd.clone()) else {
+            return;
+        };
+        let default = if child.is_dir {
+            child.name.clone()
+        } else {
+            child
+                .name
+                .rsplit_once('.')
+                .map(|(stem, _)| stem.to_string())
+                .unwrap_or_else(|| child.name.clone())
+        };
+        self.pending_archive_extract = Some((state.archive.clone(), indices, dest, state.identity));
+        self.start_edit_with_text(
+            EditTarget::ExtractSelectedName,
+            if default.is_empty() {
+                "extracted".into()
+            } else {
+                format!("{default}-extract")
+            },
+        );
+        self.invalidate_all();
+    }
+
+    fn close_archive(&mut self) {
+        if let Some(h) = self.archive_list_handle.take() {
+            h.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        if let Some(h) = self.archive_preview_handle.take() {
+            h.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        self.archive_list = None;
+        self.pending_archive_extract = None;
+        self.overlay = Overlay::None;
         self.invalidate_all();
     }
 
@@ -5278,21 +5603,55 @@ impl App {
             }
             crate::ops::Msg::ArchiveListing {
                 archive,
+                token,
+                identity,
                 entries,
                 truncated,
                 error,
             } => {
+                if self.archive_list.as_ref().map(|a| a.token) != Some(token) {
+                    return;
+                }
                 self.archive_list_handle = None;
-                self.archive_list = Some(ArchiveListState {
+                let mut state = ArchiveListState {
                     archive,
+                    token,
+                    identity,
                     entries,
+                    current: Vec::new(),
+                    children: Vec::new(),
+                    preview: None,
+                    preview_loading: false,
+                    preview_index: None,
                     truncated,
                     loading: false,
                     sel: 0,
                     scroll: 0,
                     error,
-                });
+                };
+                state.rebuild_children();
+                self.archive_list = Some(state);
                 self.overlay = Overlay::ArchiveList;
+                self.archive_request_preview();
+                self.invalidate_all();
+            }
+            crate::ops::Msg::ArchivePreview {
+                token,
+                index,
+                result,
+            } => {
+                let Some(state) = self.archive_list.as_mut() else {
+                    return;
+                };
+                if state.token != token || state.preview_index != Some(index) {
+                    return;
+                }
+                state.preview_loading = false;
+                state.preview = Some(match result {
+                    Ok(preview) => preview,
+                    Err(reason) => crate::ops::ArchivePreview::Unavailable { reason },
+                });
+                self.archive_preview_handle = None;
                 self.invalidate_all();
             }
             crate::ops::Msg::NeedPolicy {
@@ -7838,7 +8197,7 @@ impl App {
                         if rr.contains(x, y) {
                             let Some(a) = &self.archive_list else { break };
                             let idx = a.scroll + i;
-                            if idx < a.entries.len() {
+                            if idx < a.children.len() {
                                 return Hover::ArchiveRow(i);
                             }
                         }
@@ -7918,13 +8277,7 @@ impl App {
                     self.help_scroll = self.help_scroll.saturating_add_signed(dir as isize);
                     self.invalidate_all();
                 }
-                Overlay::ArchiveList => {
-                    if let Some(a) = &mut self.archive_list {
-                        let max = a.entries.len().saturating_sub(10);
-                        a.scroll = a.scroll.saturating_add_signed(dir as isize).min(max);
-                        self.invalidate_all();
-                    }
-                }
+                Overlay::ArchiveList => self.archive_move(dir as isize * 3),
                 Overlay::OpenWith => {
                     self.open_with_move(dir as isize * 2);
                 }
@@ -9628,6 +9981,7 @@ impl App {
             | EditTarget::CompressTarGz
             | EditTarget::CompressTarZst
             | EditTarget::ExtractName
+            | EditTarget::ExtractSelectedName
             | EditTarget::TrashRestoreTo
             | EditTarget::WorkspaceSave
             | EditTarget::WorkspaceRestore
@@ -9893,10 +10247,11 @@ impl App {
                     Some(BatchFocus::Preserve) => self.batch_toggle_preserve(),
                     _ => self.batch_commit(),
                 },
-                KEY_SPACE => {
-                    if self.batch_rename.as_ref().map(|b| b.focus) == Some(BatchFocus::Preserve) {
-                        self.batch_toggle_preserve();
-                    }
+                KEY_SPACE
+                    if self.batch_rename.as_ref().map(|b| b.focus)
+                        == Some(BatchFocus::Preserve) =>
+                {
+                    self.batch_toggle_preserve()
                 }
                 _ => {}
             },
@@ -10002,31 +10357,31 @@ impl App {
                 _ => {}
             },
             Overlay::ArchiveList => match sym {
-                KEY_ESCAPE => {
-                    if let Some(h) = self.archive_list_handle.take() {
-                        h.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+                KEY_ESCAPE => self.close_archive(),
+                KEY_UP => self.archive_move(-1),
+                KEY_DOWN => self.archive_move(1),
+                KEY_PRIOR => self.archive_move(-10),
+                KEY_NEXT => self.archive_move(10),
+                KEY_HOME => {
+                    if let Some(a) = self.archive_list.as_mut() {
+                        a.sel = 0;
+                        a.scroll = 0;
                     }
-                    self.archive_list = None;
-                    self.overlay = Overlay::None;
+                    self.archive_request_preview();
+                    self.invalidate_all();
                 }
-                KEY_UP => {
-                    if let Some(a) = &mut self.archive_list {
-                        a.sel = a.sel.saturating_sub(1);
-                        if a.sel < a.scroll {
-                            a.scroll = a.sel;
-                        }
+                KEY_END => {
+                    if let Some(a) = self.archive_list.as_mut() {
+                        a.sel = a.children.len().saturating_sub(1);
+                        a.scroll = a.sel.saturating_sub(9);
                     }
+                    self.archive_request_preview();
+                    self.invalidate_all();
                 }
-                KEY_DOWN => {
-                    if let Some(a) = &mut self.archive_list {
-                        if a.sel + 1 < a.entries.len() {
-                            a.sel += 1;
-                        }
-                        if a.sel >= a.scroll + 10 {
-                            a.scroll = a.sel + 1 - 10;
-                        }
-                    }
-                }
+                KEY_RETURN => self.archive_enter(),
+                KEY_BACKSPACE | KEY_LEFT => self.archive_up(),
+                0x65 => self.archive_extract_selected(),
+                KEY_SPACE => self.archive_request_preview(),
                 _ => {}
             },
             Overlay::Menu => match sym {
@@ -10818,32 +11173,31 @@ impl App {
                 }
             }
             Overlay::ArchiveList => {
-                if self.point_in_close(x, y) {
-                    if let Some(h) = self.archive_list_handle.take() {
-                        h.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
-                    }
-                    self.archive_list = None;
-                    self.overlay = Overlay::None;
-                    self.invalidate_all();
+                if self.point_in_close(x, y) || !self.archive_list_rect().contains(x, y) {
+                    self.close_archive();
                     return;
                 }
                 let r = self.archive_list_rect();
+                if self.archive_extract_button(r).contains(x, y) {
+                    self.archive_extract_selected();
+                    return;
+                }
+                if self.archive_close_button(r).contains(x, y) {
+                    self.close_archive();
+                    return;
+                }
                 for (i, rr) in self.archive_list_rows(r).iter().enumerate() {
                     if rr.contains(x, y) {
                         if let Some(a) = &mut self.archive_list {
                             let idx = a.scroll + i;
-                            if idx < a.entries.len() {
+                            if idx < a.children.len() {
                                 a.sel = idx;
                             }
                         }
+                        self.archive_request_preview();
                         self.invalidate_all();
                         return;
                     }
-                }
-                if !r.contains(x, y) {
-                    self.archive_list = None;
-                    self.overlay = Overlay::None;
-                    self.invalidate_all();
                 }
             }
             Overlay::ActionPick => {
@@ -11451,14 +11805,41 @@ impl App {
     }
 
     pub fn archive_list_rect(&self) -> Rect {
-        self.dialog_rect(0.74, 0.74)
+        self.dialog_rect(0.88, 0.78)
+    }
+
+    pub fn archive_visible_rows(&self, r: Rect) -> usize {
+        (((r.bottom() - 70 - (r.y + 116)) / 26).clamp(1, 10)) as usize
     }
 
     pub fn archive_list_rows(&self, r: Rect) -> Vec<Rect> {
-        let top = r.y + 64;
-        (0..10)
-            .map(|i| Rect::new(r.x + 16, top + i * 30, r.w - 32, 28))
+        let top = r.y + 116;
+        let w = self.archive_list_width(r);
+        (0..self.archive_visible_rows(r))
+            .map(|i| Rect::new(r.x + 16, top + i as i32 * 26, w - 32, 24))
             .collect()
+    }
+
+    pub fn archive_list_width(&self, r: Rect) -> i32 {
+        ((r.w as f32 * 0.56) as i32).max(180)
+    }
+
+    pub fn archive_preview_rect(&self, r: Rect) -> Rect {
+        let left = self.archive_list_width(r);
+        Rect::new(
+            r.x + left + 8,
+            r.y + 96,
+            (r.w - left - 24).max(80),
+            r.h - 158,
+        )
+    }
+
+    pub fn archive_extract_button(&self, r: Rect) -> Rect {
+        Rect::new(r.right() - 148, r.bottom() - 46, 128, 30)
+    }
+
+    pub fn archive_close_button(&self, r: Rect) -> Rect {
+        Rect::new(r.right() - 288, r.bottom() - 46, 128, 30)
     }
 
     pub fn batch_rename_rect(&self) -> Rect {
@@ -11477,10 +11858,14 @@ impl App {
         Rect::new(r.x + 16, r.y + 130, r.w - 32, 26)
     }
 
+    pub fn batch_visible_rows(&self, r: Rect) -> usize {
+        (((r.bottom() - 52 - (r.y + 188)) / 26).clamp(1, 10)) as usize
+    }
+
     pub fn batch_rename_rows(&self, r: Rect) -> Vec<Rect> {
         let top = r.y + 188;
-        (0..10)
-            .map(|i| Rect::new(r.x + 16, top + i * 26, r.w - 32, 24))
+        (0..self.batch_visible_rows(r))
+            .map(|i| Rect::new(r.x + 16, top + i as i32 * 26, r.w - 32, 24))
             .collect()
     }
 
@@ -14566,6 +14951,9 @@ mod tests {
             trash_loading: false,
             archive_list: None,
             archive_list_handle: None,
+            archive_preview_handle: None,
+            archive_token: 0,
+            pending_archive_extract: None,
             batch_rename: None,
             action_pick: None,
             open_with: None,
@@ -15157,6 +15545,128 @@ mod tests {
         assert_eq!(app.overlay, Overlay::None);
         assert!(app.batch_rename.is_none());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn archive_entry(name: &str, is_dir: bool, index: u64) -> crate::ops::ArchiveEntry {
+        crate::ops::ArchiveEntry {
+            name: name.into(),
+            is_dir,
+            size: 1,
+            date: "2026-12-06".into(),
+            index,
+        }
+    }
+
+    fn archive_state(entries: Vec<crate::ops::ArchiveEntry>) -> ArchiveListState {
+        ArchiveListState {
+            archive: PathBuf::from("/tmp/example.zip"),
+            token: 3,
+            identity: None,
+            entries,
+            current: Vec::new(),
+            children: Vec::new(),
+            preview: None,
+            preview_loading: false,
+            preview_index: None,
+            truncated: false,
+            loading: false,
+            sel: 0,
+            scroll: 0,
+            error: None,
+        }
+    }
+
+    #[test]
+    fn archive_children_are_synthesised_and_navigate() {
+        let mut state = archive_state(vec![
+            archive_entry("dir/", true, 0),
+            archive_entry("dir/a.txt", false, 1),
+            archive_entry("dir/sub/b.txt", false, 2),
+            archive_entry("root.txt", false, 3),
+        ]);
+        state.rebuild_children();
+        let names: Vec<&str> = state.children.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, vec!["dir", "root.txt"]);
+        assert!(state.children[0].is_dir);
+        assert!(!state.children[1].is_dir);
+
+        state.current.push("dir".into());
+        state.rebuild_children();
+        let names: Vec<&str> = state.children.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, vec!["sub", "a.txt"]);
+        assert!(state.children[0].is_dir);
+        assert_eq!(state.children[1].index, Some(1));
+
+        state.current.push("sub".into());
+        state.rebuild_children();
+        assert_eq!(state.children.len(), 1);
+        assert_eq!(state.children[0].name, "b.txt");
+        assert_eq!(state.children[0].index, Some(2));
+    }
+
+    #[test]
+    fn archive_listing_and_preview_ignore_stale_tokens() {
+        let mut app = test_app(1200, 800);
+        let mut state = archive_state(Vec::new());
+        state.loading = true;
+        state.preview_index = Some(0);
+        app.archive_list = Some(state);
+        app.overlay = Overlay::ArchiveList;
+        app.handle_op_msg(crate::ops::Msg::ArchiveListing {
+            archive: PathBuf::from("/tmp/example.zip"),
+            token: 999,
+            identity: None,
+            entries: vec![archive_entry("stale.txt", false, 0)],
+            truncated: false,
+            error: None,
+        });
+        let state = app.archive_list.as_ref().unwrap();
+        assert!(state.entries.is_empty(), "stale listing must be ignored");
+        assert!(state.loading);
+
+        app.handle_op_msg(crate::ops::Msg::ArchivePreview {
+            token: 3,
+            index: 5,
+            result: Ok(crate::ops::ArchivePreview::Binary { size: 4 }),
+        });
+        assert!(app.archive_list.as_ref().unwrap().preview.is_none());
+        app.handle_op_msg(crate::ops::Msg::ArchivePreview {
+            token: 3,
+            index: 0,
+            result: Ok(crate::ops::ArchivePreview::Binary { size: 4 }),
+        });
+        assert!(matches!(
+            app.archive_list.as_ref().unwrap().preview,
+            Some(crate::ops::ArchivePreview::Binary { size: 4 })
+        ));
+    }
+
+    #[test]
+    fn archive_extract_selected_expands_a_directory_and_prompts() {
+        let mut app = test_app(1200, 800);
+        let mut state = archive_state(vec![
+            archive_entry("dir/", true, 0),
+            archive_entry("dir/a.txt", false, 1),
+            archive_entry("dir/sub/b.txt", false, 2),
+            archive_entry("other.txt", false, 3),
+        ]);
+        state.children.push(ArchiveChild {
+            name: "dir".into(),
+            is_dir: true,
+            index: None,
+            size: 0,
+            date: String::new(),
+        });
+        app.archive_list = Some(state);
+        app.overlay = Overlay::ArchiveList;
+        app.archive_extract_selected();
+        let (archive, indices, _dest, _identity) = app.pending_archive_extract.as_ref().unwrap();
+        assert_eq!(archive, &PathBuf::from("/tmp/example.zip"));
+        assert_eq!(indices, &[0, 1, 2]);
+        assert_eq!(
+            app.edit.as_ref().map(|e| e.target),
+            Some(EditTarget::ExtractSelectedName)
+        );
     }
 
     #[test]

@@ -89,6 +89,14 @@ independently configurable under Settings → Thumbnails.
   and copy results where still safe. Redo covers rename, move, Trash and new
   folder; copy/archive results must be re-run manually.
 
+## Archive preview is unavailable or too large
+
+Archive browsing reads only the selected entry. Text previews stop at 512 KiB;
+images stop at 8 MiB compressed and 8,000,000 pixels, and a decoder allocation
+limit applies. The inspector labels anything larger instead of rendering it.
+If the archive changed after it was listed, preview and extraction refuse rather
+than use stale entry indices; reopen the inspector.
+
 ## Archive extraction refused an entry
 
 Millscale rejects absolute paths, `..` traversal, NUL, escaping entries and

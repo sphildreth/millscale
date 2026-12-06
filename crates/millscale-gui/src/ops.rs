@@ -46,6 +46,7 @@ pub enum Kind {
     CompressTarGz,
     CompressTarZst,
     Extract,
+    ExtractEntries,
 }
 
 #[derive(Clone, Debug)]
@@ -59,6 +60,11 @@ pub struct Plan {
     /// Source and new basename for a batch rename. All sources must share one
     /// parent directory; this is a rename, never a move.
     pub renames: Vec<(PathBuf, String)>,
+    /// Entry indices for selective archive extraction. Empty for other kinds.
+    pub selection: Vec<u64>,
+    /// Identity captured when the archive was listed; preview/extract refuse a
+    /// changed file rather than reuse stale indices.
+    pub archive_identity: Option<ArchiveIdentity>,
 }
 
 impl Plan {
@@ -69,6 +75,8 @@ impl Plan {
             dest_dir: Some(dest_dir),
             new_name: None,
             renames: Vec::new(),
+            selection: Vec::new(),
+            archive_identity: None,
         }
     }
     pub fn move_to(sources: Vec<PathBuf>, dest_dir: PathBuf) -> Self {
@@ -78,6 +86,8 @@ impl Plan {
             dest_dir: Some(dest_dir),
             new_name: None,
             renames: Vec::new(),
+            selection: Vec::new(),
+            archive_identity: None,
         }
     }
     pub fn rename(source: PathBuf, new_name: String) -> Option<Self> {
@@ -88,6 +98,8 @@ impl Plan {
             dest_dir: Some(parent),
             new_name: Some(new_name),
             renames: Vec::new(),
+            selection: Vec::new(),
+            archive_identity: None,
         })
     }
     pub fn new_folder(dest_dir: PathBuf, name: String) -> Self {
@@ -97,6 +109,8 @@ impl Plan {
             dest_dir: Some(dest_dir),
             new_name: Some(name),
             renames: Vec::new(),
+            selection: Vec::new(),
+            archive_identity: None,
         }
     }
     pub fn compress_zip(sources: Vec<PathBuf>, dest_dir: PathBuf, name: String) -> Self {
@@ -106,6 +120,8 @@ impl Plan {
             dest_dir: Some(dest_dir),
             new_name: Some(name),
             renames: Vec::new(),
+            selection: Vec::new(),
+            archive_identity: None,
         }
     }
     pub fn compress_tar_gz(sources: Vec<PathBuf>, dest_dir: PathBuf, name: String) -> Self {
@@ -115,6 +131,8 @@ impl Plan {
             dest_dir: Some(dest_dir),
             new_name: Some(name),
             renames: Vec::new(),
+            selection: Vec::new(),
+            archive_identity: None,
         }
     }
     pub fn compress_tar_zst(sources: Vec<PathBuf>, dest_dir: PathBuf, name: String) -> Self {
@@ -124,6 +142,8 @@ impl Plan {
             dest_dir: Some(dest_dir),
             new_name: Some(name),
             renames: Vec::new(),
+            selection: Vec::new(),
+            archive_identity: None,
         }
     }
     pub fn extract(archive: PathBuf, dest_dir: PathBuf, new_name: String) -> Self {
@@ -133,6 +153,8 @@ impl Plan {
             dest_dir: Some(dest_dir),
             new_name: Some(new_name),
             renames: Vec::new(),
+            selection: Vec::new(),
+            archive_identity: None,
         }
     }
     /// Rename several entries that share one parent directory. Returns `None`
@@ -152,7 +174,27 @@ impl Plan {
             dest_dir: Some(parent),
             new_name: None,
             renames,
+            selection: Vec::new(),
+            archive_identity: None,
         })
+    }
+    /// Extract selected entry indices from one archive into a new folder.
+    pub fn extract_entries(
+        archive: PathBuf,
+        dest_dir: PathBuf,
+        indices: Vec<u64>,
+        new_name: String,
+        archive_identity: Option<ArchiveIdentity>,
+    ) -> Self {
+        Self {
+            kind: Kind::ExtractEntries,
+            sources: vec![archive],
+            dest_dir: Some(dest_dir),
+            new_name: Some(new_name),
+            renames: Vec::new(),
+            selection: indices,
+            archive_identity,
+        }
     }
     pub fn trash(sources: Vec<PathBuf>) -> Self {
         Self {
@@ -161,6 +203,8 @@ impl Plan {
             dest_dir: None,
             new_name: None,
             renames: Vec::new(),
+            selection: Vec::new(),
+            archive_identity: None,
         }
     }
     pub fn delete(sources: Vec<PathBuf>) -> Self {
@@ -170,6 +214,8 @@ impl Plan {
             dest_dir: None,
             new_name: None,
             renames: Vec::new(),
+            selection: Vec::new(),
+            archive_identity: None,
         }
     }
 }
@@ -200,11 +246,31 @@ pub struct TrashEntry {
 
 #[derive(Clone, Debug)]
 pub enum Undo {
-    Rename { from: PathBuf, to: PathBuf },
-    BatchRename { renames: Vec<(PathBuf, PathBuf)> },
-    Remove { path: PathBuf, is_dir: bool },
-    Restore { info: PathBuf, path: PathBuf },
-    MoveBack { from: PathBuf, to: PathBuf },
+    Rename {
+        from: PathBuf,
+        to: PathBuf,
+    },
+    BatchRename {
+        renames: Vec<(PathBuf, PathBuf)>,
+    },
+    Remove {
+        path: PathBuf,
+        is_dir: bool,
+    },
+    /// Remove files created by an archive extraction, then the directories that
+    /// become empty. Paths created by the user in the meantime are left in
+    /// place; a non-empty directory makes the undo stop and report it.
+    RemovePaths {
+        paths: Vec<PathBuf>,
+    },
+    Restore {
+        info: PathBuf,
+        path: PathBuf,
+    },
+    MoveBack {
+        from: PathBuf,
+        to: PathBuf,
+    },
 }
 
 /// The exact inverse of an undo action, where one can be expressed safely.
@@ -281,9 +347,16 @@ pub enum Msg {
     },
     ArchiveListing {
         archive: PathBuf,
+        token: u64,
+        identity: Option<ArchiveIdentity>,
         entries: Vec<ArchiveEntry>,
         truncated: bool,
         error: Option<String>,
+    },
+    ArchivePreview {
+        token: u64,
+        index: u64,
+        result: Result<ArchivePreview, String>,
     },
 }
 
@@ -295,6 +368,36 @@ pub struct ArchiveEntry {
     pub is_dir: bool,
     pub size: u64,
     pub date: String,
+    /// Index into the archive's listing order. Used to reopen exactly one entry
+    /// for preview or selective extraction.
+    pub index: u64,
+}
+
+/// Stable identity of an archive at listing time: size, mtime seconds and
+/// nanoseconds. Preview/extract refuse a mismatch instead of applying an index
+/// to a different file.
+pub type ArchiveIdentity = (u64, i64, i64);
+
+/// Bounded preview of one archive entry. Images are decoded in the worker with
+/// dimension/allocation limits and delivered as straight-alpha pixels.
+#[derive(Clone, Debug)]
+pub enum ArchivePreview {
+    Text {
+        lines: Vec<String>,
+        truncated: bool,
+        bytes: u64,
+    },
+    Image {
+        width: u32,
+        height: u32,
+        px: Vec<u32>,
+    },
+    Binary {
+        size: u64,
+    },
+    Unavailable {
+        reason: String,
+    },
 }
 
 #[derive(Clone)]
@@ -361,7 +464,7 @@ fn plan_label(plan: &Plan) -> String {
         Kind::Trash => "Trash",
         Kind::Delete => "Delete",
         Kind::CompressZip | Kind::CompressTarGz | Kind::CompressTarZst => "Compress",
-        Kind::Extract => "Extract",
+        Kind::Extract | Kind::ExtractEntries => "Extract",
     };
     if n == 1 {
         format!("{what} 1 item")
@@ -403,6 +506,7 @@ fn execute(
         Kind::CompressTarGz => compress(plan, tx, cancel, journal, false),
         Kind::CompressTarZst => compress(plan, tx, cancel, journal, false),
         Kind::Extract => extract(plan, tx, cancel, journal),
+        Kind::ExtractEntries => extract_entries(plan, tx, cancel, journal),
     }
 }
 
@@ -745,10 +849,11 @@ fn batch_temp_path(dir: &Path, index: usize) -> Result<PathBuf, OpError> {
 fn rollback_batch(staged: &[(PathBuf, PathBuf, PathBuf)], finalized: &[bool]) -> Vec<String> {
     let mut errors = Vec::new();
     for (i, (_, temp, target)) in staged.iter().enumerate() {
-        if finalized.get(i).copied().unwrap_or(false) && target.exists() {
-            if let Err(e) = fs::rename(target, temp) {
-                errors.push(format!("{} → {}: {e}", target.display(), temp.display()));
-            }
+        if finalized.get(i).copied().unwrap_or(false)
+            && target.exists()
+            && let Err(e) = fs::rename(target, temp)
+        {
+            errors.push(format!("{} → {}: {e}", target.display(), temp.display()));
         }
     }
     for (source, temp, _) in staged {
@@ -1411,6 +1516,13 @@ fn extract(
         .sources
         .first()
         .ok_or_else(|| OpError::Failed("no archive selected".into()))?;
+    if let Some(expected) = plan.archive_identity
+        && archive_identity(archive) != Some(expected)
+    {
+        return Err(OpError::Refused(
+            "archive changed since it was listed; nothing was extracted".into(),
+        ));
+    }
     let dir = plan
         .dest_dir
         .as_ref()
@@ -1457,6 +1569,89 @@ fn extract(
         path: target,
         is_dir: true,
     });
+    Ok(Summary {
+        completed: 1,
+        skipped,
+        bytes,
+    })
+}
+
+fn extract_entries(
+    plan: &Plan,
+    tx: &Sender<Msg>,
+    cancel: &AtomicBool,
+    journal: &mut Journal,
+) -> Result<Summary, OpError> {
+    let archive = plan
+        .sources
+        .first()
+        .ok_or_else(|| OpError::Failed("no archive selected".into()))?;
+    if let Some(expected) = plan.archive_identity
+        && archive_identity(archive) != Some(expected)
+    {
+        return Err(OpError::Refused(
+            "archive changed since it was listed; nothing was extracted".into(),
+        ));
+    }
+    let dir = plan
+        .dest_dir
+        .as_ref()
+        .ok_or_else(|| OpError::Failed("no extraction destination".into()))?;
+    let name = plan
+        .new_name
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .unwrap_or("extracted");
+    let target = dir.join(name);
+    let Some(target) = resolve_conflict(&target, plan, tx, cancel)? else {
+        return Ok(Summary {
+            completed: 0,
+            skipped: 1,
+            bytes: 0,
+        });
+    };
+    let temp = temp_path(&target);
+    fs::create_dir(&temp)?;
+    let mut progress = |done: u64, total: u64, current: &str| {
+        let _ = tx.send(Msg::Progress {
+            done: done.min(u32::MAX as u64) as u32,
+            total: total.min(u32::MAX as u64) as u32,
+            current: current.to_string(),
+        });
+    };
+    let result = millscale_archive::extract_selected(
+        archive,
+        &temp,
+        &plan.selection,
+        cancel,
+        millscale_archive::Limits::default(),
+        &mut progress,
+    )
+    .map_err(OpError::Failed);
+    let (bytes, skipped, created) = match result {
+        Ok((n, skipped, created)) => (n, skipped, created),
+        Err(e) => {
+            let _ = fs::remove_dir_all(&temp);
+            return Err(e);
+        }
+    };
+    commit_temp(&temp, &target)?;
+    // Record every created path plus its ancestors so undo removes files first
+    // (the worker walks in reverse), then only-empty directories. A user file
+    // added later makes a directory removal fail and is reported, never swept.
+    let mut paths = vec![target.clone()];
+    for rel in created {
+        let mut path = target.join(rel);
+        while path != target {
+            paths.push(path.clone());
+            if !path.pop() {
+                break;
+            }
+        }
+    }
+    paths.sort_by_key(|path| path.components().count());
+    paths.dedup();
+    journal.undo.push(Undo::RemovePaths { paths });
     Ok(Summary {
         completed: 1,
         skipped,
@@ -2374,19 +2569,31 @@ const ARCHIVE_LIST_MAX: usize = 10_000;
 /// and skips entry bodies. The listing is capped at [`ARCHIVE_LIST_MAX`]
 /// entries and reports truncation; memory stays bounded regardless of the
 /// archive's size.
-pub fn start_archive_list(archive: PathBuf, tx: Sender<Msg>) -> Handle {
+pub fn start_archive_list(archive: PathBuf, token: u64, tx: Sender<Msg>) -> Handle {
     let cancel = Arc::new(AtomicBool::new(false));
     let c = cancel.clone();
     std::thread::Builder::new()
         .name("ms-archive-list".into())
         .spawn(move || {
+            let before = archive_identity(&archive);
             let result = list_archive(&archive, &c);
-            let (entries, truncated, error) = match result {
-                Ok((entries, truncated)) => (entries, truncated, None),
-                Err(e) => (Vec::new(), false, Some(e)),
+            let after = archive_identity(&archive);
+            let (entries, truncated, error) = if before != after {
+                (
+                    Vec::new(),
+                    false,
+                    Some("archive changed while it was being read".into()),
+                )
+            } else {
+                match result {
+                    Ok((entries, truncated)) => (entries, truncated, None),
+                    Err(e) => (Vec::new(), false, Some(e)),
+                }
             };
             let _ = tx.send(Msg::ArchiveListing {
                 archive,
+                token,
+                identity: after,
                 entries,
                 truncated,
                 error,
@@ -2394,6 +2601,106 @@ pub fn start_archive_list(archive: PathBuf, tx: Sender<Msg>) -> Handle {
         })
         .expect("spawn archive-list worker");
     Handle { cancel }
+}
+
+const ARCHIVE_PREVIEW_BYTES: u64 = 8 << 20;
+const ARCHIVE_TEXT_BYTES: usize = 512 << 10;
+const ARCHIVE_PREVIEW_PIXELS: u64 = 8_000_000;
+
+/// Read and classify one archive entry on a worker. Text is capped at 512 KiB;
+/// images are decoded with strict dimensions and a 64 MiB decoder allocation
+/// limit; anything else is reported as binary without being rendered.
+pub fn start_archive_preview(
+    archive: PathBuf,
+    token: u64,
+    index: u64,
+    name: String,
+    identity: Option<ArchiveIdentity>,
+    tx: Sender<Msg>,
+) -> Handle {
+    let cancel = Arc::new(AtomicBool::new(false));
+    let c = cancel.clone();
+    std::thread::Builder::new()
+        .name("ms-archive-preview".into())
+        .spawn(move || {
+            let result = if c.load(Ordering::Relaxed) {
+                Err("cancelled".into())
+            } else if identity.is_some() && archive_identity(&archive) != identity {
+                Err("archive changed since it was listed".into())
+            } else {
+                preview_entry(&archive, index, &name)
+            };
+            let _ = tx.send(Msg::ArchivePreview {
+                token,
+                index,
+                result,
+            });
+        })
+        .expect("spawn archive-preview worker");
+    Handle { cancel }
+}
+
+fn archive_identity(path: &Path) -> Option<ArchiveIdentity> {
+    let meta = fs::metadata(path).ok()?;
+    Some((meta.len(), meta.mtime(), meta.mtime_nsec()))
+}
+
+fn preview_entry(archive: &Path, index: u64, name: &str) -> Result<ArchivePreview, String> {
+    let (bytes, truncated) = millscale_archive::read_entry(archive, index, ARCHIVE_PREVIEW_BYTES)?;
+    let size = bytes.len() as u64;
+    if archive_name_is_image(name) {
+        if truncated {
+            return Ok(ArchivePreview::Unavailable {
+                reason: "image is larger than the 8 MiB preview limit".into(),
+            });
+        }
+        let mut limits = image::Limits::default();
+        limits.max_image_width = Some(8192);
+        limits.max_image_height = Some(8192);
+        limits.max_alloc = Some(64 << 20);
+        let mut reader = image::ImageReader::new(std::io::Cursor::new(&bytes))
+            .with_guessed_format()
+            .map_err(|e| e.to_string())?;
+        reader.limits(limits);
+        let img = reader.decode().map_err(|e| format!("image: {e}"))?;
+        let (width, height) = (img.width(), img.height());
+        if u64::from(width) * u64::from(height) > ARCHIVE_PREVIEW_PIXELS {
+            return Ok(ArchivePreview::Unavailable {
+                reason: "image is too large to preview".into(),
+            });
+        }
+        let rgba = img.to_rgba8();
+        let px = rgba
+            .pixels()
+            .map(|p| {
+                ((p[3] as u32) << 24) | ((p[0] as u32) << 16) | ((p[1] as u32) << 8) | p[2] as u32
+            })
+            .collect();
+        return Ok(ArchivePreview::Image { width, height, px });
+    }
+    let text_truncated = truncated || bytes.len() > ARCHIVE_TEXT_BYTES;
+    let slice = &bytes[..bytes.len().min(ARCHIVE_TEXT_BYTES)];
+    if slice.contains(&0) {
+        return Ok(ArchivePreview::Binary { size });
+    }
+    let text = String::from_utf8_lossy(slice);
+    if text.chars().any(|c| c == '\0') {
+        return Ok(ArchivePreview::Binary { size });
+    }
+    Ok(ArchivePreview::Text {
+        lines: text.lines().take(4000).map(str::to_string).collect(),
+        truncated: text_truncated,
+        bytes: size,
+    })
+}
+
+fn archive_name_is_image(name: &str) -> bool {
+    matches!(
+        name.rsplit_once('.')
+            .map(|(_, ext)| ext.to_ascii_lowercase())
+            .as_deref(),
+        Some("jpg" | "jpeg" | "png" | "gif" | "bmp" | "webp" | "tif" | "tiff")
+    )
 }
 
 fn list_archive(archive: &Path, cancel: &AtomicBool) -> Result<(Vec<ArchiveEntry>, bool), String> {
@@ -2449,6 +2756,7 @@ fn list_zip(archive: &Path, cancel: &AtomicBool) -> Result<(Vec<ArchiveEntry>, b
             is_dir: entry.is_dir(),
             size: entry.size(),
             date,
+            index: i as u64,
         });
     }
     Ok((out, false))
@@ -2480,6 +2788,7 @@ fn list_tar<R: Read>(reader: R, cancel: &AtomicBool) -> Result<(Vec<ArchiveEntry
             is_dir: kind.is_dir(),
             size: entry.header().size().unwrap_or(0),
             date: format_date_ymd(y as u64, m as u64, d as u64),
+            index: out.len() as u64,
         });
         // Skip the entry body so reading never buffers content in memory.
         std::io::copy(&mut entry, &mut sink).map_err(|e| format!("tar: {e}"))?;
@@ -2604,6 +2913,22 @@ fn undo_one(action: &Undo) -> Result<(), String> {
             }
         }
         Undo::BatchRename { renames } => rename_pairs(renames),
+        Undo::RemovePaths { paths } => {
+            for path in paths.iter().rev() {
+                let Ok(meta) = fs::symlink_metadata(path) else {
+                    continue;
+                };
+                if meta.is_dir() {
+                    // Only removes the directory if the user has not added
+                    // anything; a non-empty directory is reported, not swept.
+                    fs::remove_dir(path)
+                        .map_err(|e| format!("{} is not empty: {e}", path.display()))?;
+                } else {
+                    fs::remove_file(path).map_err(|e| e.to_string())?;
+                }
+            }
+            Ok(())
+        }
         Undo::Remove { path, is_dir } => {
             if fs::symlink_metadata(path).is_err() {
                 return Ok(());
@@ -2786,6 +3111,7 @@ mod tests {
                 Msg::TrashEntries { .. } => panic!("unexpected trash listing"),
                 Msg::ArchiveListing { .. } => panic!("unexpected archive listing"),
                 Msg::JournalDone { .. } => panic!("unexpected journal result"),
+                Msg::ArchivePreview { .. } => panic!("unexpected archive preview"),
             }
         }
     }
@@ -3297,6 +3623,118 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
+    fn archive_preview(archive: &Path, index: u64, name: &str) -> ArchivePreview {
+        let (tx, rx) = mpsc::channel();
+        let _h = start_archive_preview(archive.to_path_buf(), 7, index, name.to_string(), None, tx);
+        match rx.recv_timeout(Duration::from_secs(5)).unwrap() {
+            Msg::ArchivePreview { result, .. } => result.unwrap(),
+            _ => panic!("unexpected message from archive-preview worker"),
+        }
+    }
+
+    #[test]
+    fn extract_entries_writes_only_the_selection_and_is_undoable() {
+        use std::io::Write;
+        let root = temp("extract-selected");
+        let zip_path = root.join("bundle.zip");
+        {
+            let f = File::create(&zip_path).unwrap();
+            let mut z = zip::ZipWriter::new(f);
+            let opts = zip::write::SimpleFileOptions::default();
+            z.start_file("keep.txt", opts).unwrap();
+            z.write_all(b"keep").unwrap();
+            z.start_file("skip.txt", opts).unwrap();
+            z.write_all(b"skip").unwrap();
+            z.finish().unwrap();
+        }
+        let (summary, journal) = run_plan(
+            Plan::extract_entries(zip_path, root.clone(), vec![0], "out".into(), None),
+            Policy::Replace,
+        );
+        assert_eq!(summary.completed, 1);
+        assert_eq!(fs::read(root.join("out/keep.txt")).unwrap(), b"keep");
+        assert!(!root.join("out/skip.txt").exists());
+        assert_eq!(journal.undo.len(), 1);
+        let (_entry, completed, error) = run_journal(Direction::Undo, journal);
+        assert!(error.is_none(), "{error:?}");
+        assert_eq!(completed, 1);
+        assert!(!root.join("out").exists());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn archive_change_refuses_preview_and_selective_extraction() {
+        use std::io::Write;
+        let root = temp("archive-changed");
+        let zip_path = root.join("bundle.zip");
+        {
+            let f = File::create(&zip_path).unwrap();
+            let mut z = zip::ZipWriter::new(f);
+            let opts = zip::write::SimpleFileOptions::default();
+            z.start_file("one.txt", opts).unwrap();
+            z.write_all(b"one").unwrap();
+            z.finish().unwrap();
+        }
+        let stale = Some((u64::MAX, 0, 0));
+        let (tx, rx) = mpsc::channel();
+        let _h = start_archive_preview(zip_path.clone(), 1, 0, "one.txt".into(), stale, tx);
+        match rx.recv_timeout(Duration::from_secs(5)).unwrap() {
+            Msg::ArchivePreview { result, .. } => {
+                assert!(result.unwrap_err().contains("changed"));
+            }
+            _ => panic!("unexpected message"),
+        }
+        let plan = Plan::extract_entries(zip_path, root.clone(), vec![0], "out".into(), stale);
+        let err = run_plan_outcome(plan, Policy::Replace).unwrap_err();
+        assert!(err.contains("changed"), "{err}");
+        assert!(!root.join("out").exists());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn archive_preview_classifies_text_binary_and_images() {
+        use std::io::Write;
+        let root = temp("archive-preview");
+        let zip_path = root.join("preview.zip");
+        let image_bytes = {
+            let img = image::RgbaImage::from_pixel(3, 2, image::Rgba([10, 20, 30, 255]));
+            let mut out = std::io::Cursor::new(Vec::new());
+            img.write_to(&mut out, image::ImageFormat::Png).unwrap();
+            out.into_inner()
+        };
+        {
+            let f = File::create(&zip_path).unwrap();
+            let mut z = zip::ZipWriter::new(f);
+            let opts = zip::write::SimpleFileOptions::default();
+            z.start_file("note.txt", opts).unwrap();
+            z.write_all(b"hello\nworld\n").unwrap();
+            z.start_file("data.bin", opts).unwrap();
+            z.write_all(&[0, 1, 2, 3]).unwrap();
+            z.start_file("pixel.png", opts).unwrap();
+            z.write_all(&image_bytes).unwrap();
+            z.finish().unwrap();
+        }
+        match archive_preview(&zip_path, 0, "note.txt") {
+            ArchivePreview::Text { lines, .. } => {
+                assert_eq!(lines, vec!["hello".to_string(), "world".to_string()]);
+            }
+            other => panic!("expected text preview, got {other:?}"),
+        }
+        assert!(matches!(
+            archive_preview(&zip_path, 1, "data.bin"),
+            ArchivePreview::Binary { .. }
+        ));
+        match archive_preview(&zip_path, 2, "pixel.png") {
+            ArchivePreview::Image { width, height, px } => {
+                assert_eq!((width, height), (3, 2));
+                assert_eq!(px.len(), 6);
+                assert_eq!(px[0] >> 24, 255, "opaque alpha survives");
+            }
+            other => panic!("expected image preview, got {other:?}"),
+        }
+        let _ = fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn rename_and_new_folder_are_committed() {
         let root = temp("rename");
@@ -3670,6 +4108,7 @@ mod tests {
                 Msg::TrashEntries { .. } => panic!("unexpected trash listing"),
                 Msg::ArchiveListing { .. } => panic!("unexpected archive listing"),
                 Msg::JournalDone { .. } => panic!("unexpected journal result"),
+                Msg::ArchivePreview { .. } => panic!("unexpected archive preview"),
             }
         }
     }

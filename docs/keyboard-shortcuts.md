@@ -11,8 +11,8 @@ commands and assign or remove shortcuts.
 File-changing commands are enabled, with optional confirmation, conflict handling
 and background progress. `F2` rename, `F4` open with the desktop application, `F5`
 copy, `F6` move, `F7` new folder, `F8`/`Delete` Trash, `Shift+Delete` permanent
-delete, `Ctrl+V` paste and `Ctrl+Z` undo are active. Archive compress/extract
-commands are in the palette/menu. Native Wayland, external drag-and-drop and
+delete, `Ctrl+V` paste and `Ctrl+Z` undo are active. Archive compress, browse and
+extract commands are in the palette/menu. Native Wayland, external drag-and-drop and
 foreign clipboard paste remain unimplemented.
 
 ## Profiles
@@ -72,6 +72,16 @@ clickable.
 Filtering (`Ctrl+F`) applies to the current directory only. Recursive search is a
 separate command (`Ctrl+Shift+F`): it finds files and folders below the current
 directory and can search inside file contents. See [Search](search.md).
+
+### Archive inspector
+
+| Key | Action |
+|---|---|
+| `Up` / `Down` | Select an entry |
+| `Enter` | Open the selected folder |
+| `Backspace` / `Left` | Go up one folder in the archive |
+| `E` | Extract the selected file/folder |
+| `Esc` | Close the inspector |
 
 ### File operations
 

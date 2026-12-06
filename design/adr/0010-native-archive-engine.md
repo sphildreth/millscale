@@ -104,3 +104,21 @@ model just because the destination is "inside" an archive.
   THIRD_PARTY.md; `cargo deny check` passes.
 - Measured create/extract throughput, peak RSS and cancellation latency on a
   synthetic multi-GB tree (cold cache), reported as measured, not estimated.
+
+## Addendum — read-only browsing and selective extraction (2026-12-06)
+
+The archive engine now also supports a read-only browser. It reuses the same
+parser and safety rules:
+
+- `read_entry` reopens the archive, reads only one entry and truncates at a
+  caller-supplied byte cap; images are decoded in the worker with strict
+  dimension and allocation limits.
+- `extract_selected` takes an explicit entry-index allowlist, validates each
+  selected path with `safe_relative_path`, skips links/devices/FIFOs, applies
+  the same entry/size/total limits and returns the created paths so undo can
+  remove only what the operation created.
+- The app captures archive size and modification time when listing. Preview and
+  selective extraction refuse a changed archive instead of applying stale entry
+  indices.
+- Browsing never writes to the archive and never extracts the whole archive to
+  answer a preview.

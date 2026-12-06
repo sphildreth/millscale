@@ -489,6 +489,10 @@ fn draw_edit_prompt(app: &App, p: &mut Pen, edit: &Edit) {
             "Extract archive",
             "Name the destination folder in the active pane.",
         ),
+        EditTarget::ExtractSelectedName => (
+            "Extract selected archive entries",
+            "Name the destination folder in the active pane. Only the selected entries are written.",
+        ),
         EditTarget::TrashRestoreTo => (
             "Restore from Trash",
             "Enter the absolute destination directory.",
@@ -5762,52 +5766,59 @@ fn draw_batch_rename(app: &App, p: &mut Pen) {
 fn draw_archive_list(app: &App, p: &mut Pen) {
     scrim(p, app.x.w as i32, app.x.h as i32);
     let r = app.archive_list_rect();
-    let title = app
-        .archive_list
-        .as_ref()
-        .map(|a| a.archive.display().to_string())
-        .unwrap_or_else(|| "Archive".into());
     dialog_head(app, p, r, Icon::Archive, "Archive contents");
-    p.text_fit(
-        p.m.type_.tiny,
-        false,
-        r.x + 46,
-        r.y + 46,
-        &title,
-        r.w - 96,
-        th::TEXT_FAINT,
-    );
-    p.text(
-        p.m.type_.tiny,
-        false,
-        r.x + 16,
-        r.y + 74,
-        "Name",
-        th::TEXT_FAINT,
-    );
-    p.text_right(
-        p.m.type_.tiny,
-        false,
-        r.right() - 200,
-        r.y + 74,
-        "Modified",
-        th::TEXT_FAINT,
-    );
-    p.text_right(
-        p.m.type_.tiny,
-        false,
-        r.right() - 16,
-        r.y + 74,
-        "Size",
-        th::TEXT_FAINT,
-    );
+    let list_w = app.archive_list_width(r);
+    let preview = app.archive_preview_rect(r);
     if let Some(state) = &app.archive_list {
+        let archive_name = state
+            .archive
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| state.archive.display().to_string());
+        let mut crumbs = archive_name;
+        for part in &state.current {
+            crumbs.push_str(" / ");
+            crumbs.push_str(part);
+        }
+        p.text_fit(
+            p.m.type_.tiny,
+            false,
+            r.x + 46,
+            r.y + 46,
+            &crumbs,
+            r.w - 96,
+            th::TEXT_FAINT,
+        );
+        p.text(
+            p.m.type_.tiny,
+            false,
+            r.x + 16,
+            r.y + 92,
+            "Name",
+            th::TEXT_FAINT,
+        );
+        p.text_right(
+            p.m.type_.tiny,
+            false,
+            r.x + list_w - 100,
+            r.y + 92,
+            "Modified",
+            th::TEXT_FAINT,
+        );
+        p.text_right(
+            p.m.type_.tiny,
+            false,
+            r.x + list_w - 16,
+            r.y + 92,
+            "Size",
+            th::TEXT_FAINT,
+        );
         if state.loading {
             p.text_center(
                 p.m.type_.body,
                 false,
-                r.x + r.w / 2,
-                r.y + 160,
+                r.x + list_w / 2,
+                r.y + 180,
                 "Reading archive…",
                 th::TEXT_DIM,
             );
@@ -5816,24 +5827,28 @@ fn draw_archive_list(app: &App, p: &mut Pen) {
                 p.m.type_.small,
                 false,
                 r.x + 16,
-                r.y + 130,
+                r.y + 150,
                 err,
-                r.w - 32,
+                list_w - 32,
                 th::ERR,
             );
-        } else if state.entries.is_empty() {
+        } else if state.children.is_empty() {
             p.text_center(
                 p.m.type_.body,
                 false,
-                r.x + r.w / 2,
-                r.y + 160,
-                "Archive has no entries",
+                r.x + list_w / 2,
+                r.y + 180,
+                if state.current.is_empty() {
+                    "Archive has no entries"
+                } else {
+                    "This archive folder is empty"
+                },
                 th::TEXT_DIM,
             );
         }
         for (i, rr) in app.archive_list_rows(r).iter().enumerate() {
             let idx = state.scroll + i;
-            let Some(e) = state.entries.get(idx) else {
+            let Some(child) = state.children.get(idx) else {
                 break;
             };
             let selected = idx == state.sel;
@@ -5842,41 +5857,40 @@ fn draw_archive_list(app: &App, p: &mut Pen) {
             } else if app.hover == Hover::ArchiveRow(i) {
                 p.round(*rr, th::RADIUS_SMALL, th::HOVER);
             }
-            let fg = if selected { th::SEL_TEXT } else { th::TEXT };
-            let name: String = if e.is_dir {
-                format!("{}/", e.name)
+            let name = if child.is_dir {
+                format!("{}/", child.name)
             } else {
-                e.name.clone()
+                child.name.clone()
             };
-            let weight = p.m.type_.small;
+            let fg = if selected { th::SEL_TEXT } else { th::TEXT };
             p.text_fit(
-                weight,
+                p.m.type_.small,
                 selected,
                 rr.x + 8,
-                p.base(*rr, weight),
+                p.base(*rr, p.m.type_.small),
                 &name,
-                rr.w - 220,
+                rr.w - 112,
                 fg,
             );
-            p.text(
+            p.text_right(
                 p.m.type_.tiny,
                 false,
-                rr.x + rr.w - 186,
+                rr.x + rr.w - 84,
                 p.base(*rr, p.m.type_.tiny),
-                &e.date,
+                &child.date,
                 if selected {
                     th::SEL_TEXT
                 } else {
                     th::TEXT_FAINT
                 },
             );
-            if !e.is_dir {
+            if !child.is_dir {
                 p.text_right(
                     p.m.type_.tiny,
                     false,
                     rr.right() - 8,
                     p.base(*rr, p.m.type_.tiny),
-                    &fmt_size(e.size),
+                    &fmt_size(child.size),
                     if selected {
                         th::SEL_TEXT
                     } else {
@@ -5885,17 +5899,134 @@ fn draw_archive_list(app: &App, p: &mut Pen) {
                 );
             }
         }
-        if state.truncated {
-            p.text(
-                p.m.type_.tiny,
+        p.text(
+            p.m.type_.tiny,
+            false,
+            r.x + 16,
+            r.bottom() - 58,
+            if state.truncated {
+                "Listing truncated at 10,000 entries"
+            } else {
+                "Enter opens a folder · Backspace goes up · E extracts"
+            },
+            th::TEXT_FAINT,
+        );
+        // Preview panel.
+        p.round(preview, th::RADIUS_SMALL, th::WINDOW);
+        p.stroke_round(preview, th::RADIUS_SMALL, th::BORDER, 1);
+        if state.preview_loading {
+            p.text_center(
+                p.m.type_.small,
                 false,
-                r.x + 16,
-                r.bottom() - 28,
-                "Listing truncated at the 10 000-entry bound.",
-                th::TEXT_FAINT,
+                preview.x + preview.w / 2,
+                preview.y + preview.h / 2,
+                "Loading preview…",
+                th::TEXT_DIM,
             );
+        } else {
+            match &state.preview {
+                Some(crate::ops::ArchivePreview::Text {
+                    lines,
+                    truncated,
+                    bytes,
+                }) => {
+                    p.text_fit(
+                        p.m.type_.tiny,
+                        false,
+                        preview.x + 10,
+                        preview.y + 20,
+                        &format!(
+                            "Text · {} · {}",
+                            fmt_size(*bytes),
+                            if *truncated { "truncated" } else { "complete" }
+                        ),
+                        preview.w - 20,
+                        th::TEXT_FAINT,
+                    );
+                    let row_h = 13;
+                    let count = ((preview.h - 34) / row_h).max(1) as usize;
+                    for (i, line) in lines.iter().take(count).enumerate() {
+                        p.text_fit(
+                            p.m.type_.tiny,
+                            false,
+                            preview.x + 10,
+                            preview.y + 34 + i as i32 * row_h,
+                            line,
+                            preview.w - 20,
+                            th::TEXT,
+                        );
+                    }
+                }
+                Some(crate::ops::ArchivePreview::Image { width, height, px }) => {
+                    let avail_w = preview.w - 20;
+                    let avail_h = preview.h - 34;
+                    let scale = (avail_w as f32 / *width as f32)
+                        .min(avail_h as f32 / *height as f32)
+                        .min(1.0);
+                    let dw = (*width as f32 * scale).max(1.0) as i32;
+                    let dh = (*height as f32 * scale).max(1.0) as i32;
+                    let x = preview.x + (preview.w - dw) / 2;
+                    let y = preview.y + 28 + (avail_h - dh) / 2;
+                    p.blit_scaled(x, y, dw, dh, px, *width, *height);
+                    p.text(
+                        p.m.type_.tiny,
+                        false,
+                        preview.x + 10,
+                        preview.y + 20,
+                        &format!("Image · {width}×{height}"),
+                        th::TEXT_FAINT,
+                    );
+                }
+                Some(crate::ops::ArchivePreview::Binary { size }) => {
+                    p.text_center(
+                        p.m.type_.small,
+                        false,
+                        preview.x + preview.w / 2,
+                        preview.y + preview.h / 2,
+                        &format!("Binary file · {} · no preview", fmt_size(*size)),
+                        th::TEXT_DIM,
+                    );
+                }
+                Some(crate::ops::ArchivePreview::Unavailable { reason }) => {
+                    p.text_fit(
+                        p.m.type_.small,
+                        false,
+                        preview.x + 10,
+                        preview.y + 30,
+                        reason,
+                        preview.w - 20,
+                        th::WARN,
+                    );
+                }
+                None => {
+                    p.text_center(
+                        p.m.type_.small,
+                        false,
+                        preview.x + preview.w / 2,
+                        preview.y + preview.h / 2,
+                        "Select a file to preview",
+                        th::TEXT_DIM,
+                    );
+                }
+            }
         }
     }
+    let extract = app.archive_extract_button(r);
+    let close = app.archive_close_button(r);
+    dialog_button(
+        p,
+        close,
+        "Close",
+        app.hover == Hover::DialogButton(0),
+        false,
+    );
+    dialog_button(
+        p,
+        extract,
+        "Extract…",
+        app.hover == Hover::DialogButton(1),
+        true,
+    );
 }
 
 fn draw_action_pick(app: &App, p: &mut Pen) {

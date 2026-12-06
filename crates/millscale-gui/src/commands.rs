@@ -733,7 +733,7 @@ pub const COMMANDS: &[Command] = &[
         id: Cmd::ListArchive,
         key: "file.list_archive",
         label: "Inspect archive…",
-        desc: "List the contents of the selected ZIP or TAR archive without extracting",
+        desc: "Browse the selected ZIP or TAR archive, preview entries and extract a selection without extracting the whole archive",
         category: Category::FileOperations,
         fkey: None,
         shortcuts: NONE,

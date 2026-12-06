@@ -24,6 +24,22 @@ fuzz_target!(|data: &[u8]| {
         let cancel = AtomicBool::new(false);
         let mut progress = |_: u64, _: u64, _: &str| {};
         let _ = millscale_archive::extract(&archive, &dest, &cancel, limits, &mut progress);
+        for index in 0..4 {
+            let _ = millscale_archive::read_entry(&archive, index, 1 << 20);
+        }
+        let selected = base.join(format!("selected-{ext}"));
+        let _ = std::fs::remove_dir_all(&selected);
+        if std::fs::create_dir(&selected).is_ok() {
+            let _ = millscale_archive::extract_selected(
+                &archive,
+                &selected,
+                &[0, 1, 2],
+                &cancel,
+                limits,
+                &mut progress,
+            );
+            let _ = std::fs::remove_dir_all(&selected);
+        }
         let _ = std::fs::remove_dir_all(&dest);
         let _ = std::fs::remove_file(&archive);
     }

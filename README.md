@@ -66,7 +66,9 @@ qualification evidence and remaining gaps are tracked in
   decisions, progress/cancel, operation-scoped undo and redo for
   rename/move/Trash/new-folder, and reversible rename/move/trash where safe.
 - **Archives.** ZIP, TAR and tar.gz creation/extraction plus tar.zst, with
-  traversal/symlink/size guards and atomic extraction.
+  traversal/symlink/size guards and atomic extraction. A read-only archive
+  browser navigates folders, previews bounded text/images and extracts only
+  the selected entries.
 - **Mounted network storage.** Network sidebar for SMB/CIFS, NFS, SSHFS, rclone
   and GVFS mounts; no credentials are stored by Millscale.
 - **Managed bookmarks.** Labels, reorder, remove, add selected folders, open in a
@@ -184,8 +186,11 @@ are no published packages or releases yet; build from source.
   filesystem unless **Stay on this filesystem** is turned off. ASCII case folding
   only; non-ASCII matches are case-sensitive. See [Search](docs/search.md).
 - There is no video playback, audio decode, timeline scrubber or transcoding.
-- Archive browsing without extraction is not yet provided. Archives are created
-  and extracted natively through the fuzzed `millscale-archive` crate.
+- Archive browsing is read-only: folders and entries can be listed, previewed
+  and selectively extracted, but not edited, renamed, deleted or created inside
+  an archive. Listing is capped at 10,000 entries; preview is capped at 8 MiB /
+  8,000,000 pixels; nested archives are not opened. Archives are created and
+  extracted natively through the fuzzed `millscale-archive` crate.
 - Outgoing drag-and-drop negotiates **Copy only on X11**; move negotiation there
   is not implemented. On Wayland the source offers Copy and Move. When a
   destination accepts **Move**, Millscale moves its own originals to Trash rather
@@ -215,6 +220,7 @@ are no published packages or releases yet; build from source.
 | [Getting started](docs/getting-started.md) | First session, panes, navigation |
 | [File operations](docs/file-operations.md) | Copy/move/rename, conflicts, Trash, archives, network mounts |
 | [Search](docs/search.md) | Simple and advanced find, content search, limits |
+| [Archives](docs/archives.md) | Browse, preview and selectively extract archives |
 | [Configuration](docs/configuration.md) | XDG files, settings, cache |
 | [Keyboard shortcuts](docs/keyboard-shortcuts.md) | Profiles, defaults, customization, panes |
 | [Workspaces](docs/workspaces.md) | Session restore and layout presets |
@@ -233,7 +239,8 @@ are no published packages or releases yet; build from source.
   [performance contract](design/PERFORMANCE.md)
 - [Daily-driver requirements reconciliation](design/REQUIREMENTS-RECONCILIATION.md)
   (gap analysis, proposed backlog and open decisions; no implementation)
-- [Session 03 record](design/development/SESSION-03.md),
+- [Session 14 record](design/development/SESSION-14.md),
+  [Session 03 record](design/development/SESSION-03.md),
   [Session 02](design/development/SESSION-02.md) and
   [Session 01](design/development/SESSION-01.md)
 - [Third-party notices](THIRD_PARTY.md) and [AGENTS.md](AGENTS.md)

@@ -68,7 +68,9 @@ without configuring thumbnailers, clearing caches or installing plugins.
 | R24 | Configurable Network sidebar listing mounted SMB/CIFS/NFS/GVFS locations and manual mount paths; bounded user-initiated discovery; secure credential handling; slow mounts never freeze other panes | M3–M4 |
 
 R13's batch-rename half is implemented (Session 14); explicit external commands
-remain Later. Daily-driver usability requirements R15–R24 are reconciled against
+remain Later. R18's read-only archive browsing and selective extraction are
+implemented; archive editing remains out of scope. Daily-driver usability
+requirements R15–R24 are reconciled against
 the existing backlog in
 [REQUIREMENTS-RECONCILIATION.md](REQUIREMENTS-RECONCILIATION.md), with
 the authoritative acceptance checklists in [ROADMAP.md](ROADMAP.md). They do not
