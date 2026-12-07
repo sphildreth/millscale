@@ -1514,6 +1514,51 @@ pub enum Drag {
     },
 }
 
+/// How long two primary-button presses on the same entry still form one
+/// double-click. The reference host's desktop double-click setting is 400 ms;
+/// a small margin keeps a genuine double-click working without treating two
+/// deliberate clicks as one. The interval is measured from the backend event
+/// timestamp when available, so a slow frame between the presses cannot break
+/// the gesture.
+pub const DOUBLE_CLICK_MS: u32 = 420;
+
+/// The previous primary-button press on a listing row.
+///
+/// Double-clicks are recognised by entry identity (pane, tab and the entry's
+/// full path), never by exact screen position: the pointer commonly moves a
+/// pixel or two between clicks, and the SPEC forbids using a UI position as
+/// identity. The backend event time is kept beside the local arrival time so a
+/// busy UI thread cannot stretch the measured interval.
+#[derive(Clone, Debug)]
+pub struct LastClick {
+    pub at: Instant,
+    /// Backend event timestamp in milliseconds. X11 and Wayland both supply
+    /// one; the deterministic script harness deliberately does not.
+    pub event_ms: Option<u32>,
+    pub pane: PaneId,
+    pub tab: TabId,
+    /// Full path of the clicked entry (cwd joined with its raw name).
+    pub path: PathBuf,
+}
+
+impl LastClick {
+    /// True when this press completes the double-click started by `self`.
+    pub fn pairs_with(&self, pane: PaneId, tab: TabId, path: &Path, event_ms: Option<u32>) -> bool {
+        if self.pane != pane || self.tab != tab || self.path != path {
+            return false;
+        }
+        // Event timestamps are backend-monotonic 32-bit milliseconds. Comparing
+        // them rather than the processing time keeps a frame that took longer
+        // than the threshold from swallowing a genuine double-click. A wrapped
+        // difference stays correct for any span below 2^31 ms.
+        let elapsed_ms = match (self.event_ms, event_ms) {
+            (Some(first), Some(second)) => second.wrapping_sub(first) as u64,
+            _ => self.at.elapsed().as_millis() as u64,
+        };
+        elapsed_ms <= DOUBLE_CLICK_MS as u64
+    }
+}
+
 /// One in-flight XDND drag from Millscale to another application.
 pub struct ExternalDrag {
     pub target: u32,
@@ -1667,7 +1712,7 @@ pub struct App {
     /// A mouse drag is extending the Quick Look/viewer line selection.
     quick_drag: bool,
     pub msg: Option<(String, Instant, bool)>,
-    pub last_click: Option<(Instant, i32, i32, PaneId, usize)>,
+    pub last_click: Option<LastClick>,
 
     pub dirty: Vec<Rect>,
     pub dirty_all: bool,
@@ -4167,6 +4212,10 @@ impl App {
         tab.sort_pending = false;
         tab.last_preview = 0;
         tab.last_sel = Instant::now() - Duration::from_millis(300);
+        // Any navigation ends the current pointer gesture. Without this a
+        // press in the old directory could pair with a press at the same screen
+        // position in the new one and open an entry the user never clicked.
+        self.last_click = None;
         self.scan_now(key, tab_gen, path);
         self.nav_t0 = Some(Instant::now());
         self.tel.listing_paint_ms = None;
@@ -7437,7 +7486,7 @@ impl App {
                 button,
                 ctrl,
                 shift,
-                ..
+                time,
             } => {
                 if let Some(action) = self.settings_ui.mouse_capture {
                     self.capture_mouse_button(action, button);
@@ -7458,7 +7507,7 @@ impl App {
                     return;
                 }
                 match button {
-                    1 => self.click(x, y, ctrl, shift),
+                    1 => self.click_at(x, y, ctrl, shift, Some(time)),
                     2 => self.middle_click(x, y),
                     3 => self.context_click(x, y),
                     _ => {}
@@ -7765,7 +7814,7 @@ impl App {
                 match b.detail {
                     4 => self.wheel(x, y, -1, ctrl),
                     5 => self.wheel(x, y, 1, ctrl),
-                    1 => self.click(x, y, ctrl, shift),
+                    1 => self.click_at(x, y, ctrl, shift, Some(b.time)),
                     2 => self.middle_click(x, y),
                     3 => self.context_click(x, y),
                     _ => {}
@@ -7850,11 +7899,32 @@ impl App {
             self.invalidate_all();
             return;
         }
-        if let Some(Drag::Rows { start, moved, .. } | Drag::Bookmark { start, moved, .. }) =
-            &mut self.drag
-        {
-            if !*moved && ((x - start.0).abs() > 6 || (y - start.1).abs() > 6) {
-                *moved = true;
+        let row_or_bookmark = matches!(self.drag, Some(Drag::Rows { .. } | Drag::Bookmark { .. }));
+        if row_or_bookmark {
+            // A drag begins only once the pointer really moves. The X11 grab is
+            // installed at that moment instead of on the press: an active grab
+            // selected for ButtonRelease|PointerMotion does not report
+            // ButtonPress, so grabbing a plain click could swallow the second
+            // press of a fast double-click.
+            let row_gesture = matches!(self.drag, Some(Drag::Rows { .. }));
+            let started = {
+                if let Some(Drag::Rows { start, moved, .. } | Drag::Bookmark { start, moved, .. }) =
+                    &mut self.drag
+                {
+                    if !*moved && ((x - start.0).abs() > 6 || (y - start.1).abs() > 6) {
+                        *moved = true;
+                        row_gesture
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                }
+            };
+            if started {
+                // Keep motion and the release coming after the pointer leaves
+                // the window; external XDND targets live outside it.
+                self.x.grab_drag();
                 self.invalidate_all();
             }
             let paths = match &self.drag {
@@ -8342,7 +8412,13 @@ impl App {
         }
     }
 
+    /// Handle a primary-button press without a backend timestamp (scripted
+    /// input and unit tests). Real backends use [`App::click_at`].
     fn click(&mut self, x: i32, y: i32, ctrl: bool, shift: bool) {
+        self.click_at(x, y, ctrl, shift, None);
+    }
+
+    fn click_at(&mut self, x: i32, y: i32, ctrl: bool, shift: bool, event_ms: Option<u32>) {
         // A. The shared modal prompt owns the pointer while it is open. A
         // click outside cancels it: committing here would execute the
         // operation the user just declined (rename, new folder, workspace
@@ -8604,14 +8680,34 @@ impl App {
                 self.invalidate_all();
                 return;
             }
-            let dbl = matches!(self.last_click, Some((t, lx, ly, lid, li))
-                if lid == id && li == item && lx == x && ly == y && t.elapsed() < Duration::from_millis(420));
-            self.last_click = Some((Instant::now(), x, y, id, item));
+            let Some(path) = self.tab_by_key(key).map(|t| t.path(item)) else {
+                return;
+            };
+            // Identity, not screen position: the pointer usually moves a pixel
+            // or two between the clicks of a real double-click, and the SPEC
+            // forbids treating a UI position as item identity.
+            let dbl = self
+                .last_click
+                .as_ref()
+                .is_some_and(|prev| prev.pairs_with(id, key, &path, event_ms));
             self.set_cursor(id, item, false);
             if dbl {
+                // Consume the gesture. A third click, or a click in the
+                // directory that just opened, must start a fresh one instead of
+                // pairing with the press that caused the navigation.
+                self.last_click = None;
                 self.activate_selection();
-            } else if !ctrl && !shift {
-                self.start_row_drag(id, item, x, y);
+            } else {
+                self.last_click = Some(LastClick {
+                    at: Instant::now(),
+                    event_ms,
+                    pane: id,
+                    tab: key,
+                    path,
+                });
+                if !ctrl && !shift {
+                    self.start_row_drag(id, item, x, y);
+                }
             }
             self.invalidate_all();
         }
@@ -8659,9 +8755,10 @@ impl App {
             moved: false,
             paths,
         });
-        // Keep motion and the release coming after the pointer leaves the
-        // window; external XDND targets live outside it.
-        self.x.grab_drag();
+        // The pointer is grabbed only once the pointer really moves (see
+        // `motion`). Grabbing here, on every press, let an active X11 grab
+        // whose mask excludes ButtonPress swallow the second press of a fast
+        // double-click before the first release had been handled.
     }
 
     fn bookmark_drop_index(&self, x: i32, y: i32) -> Option<usize> {
@@ -15155,6 +15252,204 @@ mod tests {
         assert_eq!(tab.sel, 2, "the first visible row must be selected");
         assert_eq!(tab.display_name(tab.sel), "d3");
         assert_eq!(tab.selected.len(), 1);
+    }
+
+    /// Install a synthetic listing into the active tab and return the centre of
+    /// row 0, so pointer tests can click a real entry at real coordinates.
+    fn install_rows(app: &mut App, entries: &[(&str, u8)]) -> (i32, i32) {
+        use millscale_io::dirent::Ent;
+        let mut table = millscale_io::NameTable::with_capacity(entries.len());
+        let mut off = 0u32;
+        for (name, dtype) in entries {
+            table.names.extend_from_slice(name.as_bytes());
+            table.names.push(0);
+            table.ents.push(Ent {
+                off,
+                len: name.len() as u32,
+                dtype: *dtype,
+            });
+            off += name.len() as u32 + 1;
+        }
+        let (key, generation) = {
+            let tab = app.active_tab().unwrap();
+            (tab.key, tab.generation)
+        };
+        app.handle_msg(Msg::Scanned {
+            key,
+            generation,
+            table,
+            order: (0..entries.len() as u32).collect(),
+            enum_ms: 0.0,
+            err: None,
+        });
+        let lr = app.list_rect(app.active);
+        (lr.x + 24, lr.y + theme::COLHDR_H + app.metrics.row_h / 2)
+    }
+
+    fn row_centre(app: &App, row: usize) -> (i32, i32) {
+        let lr = app.list_rect(app.active);
+        let row_h = app.metrics.row_h;
+        (
+            lr.x + 24,
+            lr.y + theme::COLHDR_H + row_h / 2 + row as i32 * row_h,
+        )
+    }
+
+    #[test]
+    fn double_click_opens_a_directory_despite_pointer_jitter() {
+        let mut app = test_app(1200, 800);
+        let root = app.active_tab().unwrap().cwd.clone();
+        std::fs::create_dir_all(root.join("sub")).unwrap();
+        let (x, y) = install_rows(
+            &mut app,
+            &[
+                ("sub", millscale_io::DT_DIR),
+                ("a.txt", millscale_io::DT_REG),
+            ],
+        );
+        app.click_at(x, y, false, false, Some(1_000));
+        // A real pointer commonly moves a pixel or two between presses. The
+        // two clicks hit the same entry, so the gesture must still open it.
+        app.click_at(x + 2, y + 1, false, false, Some(1_120));
+        assert_eq!(
+            app.active_tab().unwrap().cwd,
+            root.join("sub"),
+            "a 2 px jitter must not defeat the double-click"
+        );
+    }
+
+    #[test]
+    fn double_click_interval_uses_the_backend_event_time() {
+        let mut app = test_app(1200, 800);
+        let root = app.active_tab().unwrap().cwd.clone();
+        std::fs::create_dir_all(root.join("sub")).unwrap();
+        let (x, y) = install_rows(
+            &mut app,
+            &[
+                ("sub", millscale_io::DT_DIR),
+                ("a.txt", millscale_io::DT_REG),
+            ],
+        );
+        // Both handlers run back to back here, but the presses are 500 ms apart
+        // on the backend clock: two deliberate clicks, not a double-click.
+        app.click_at(x, y, false, false, Some(5_000));
+        app.click_at(x, y, false, false, Some(5_500));
+        assert_eq!(app.active_tab().unwrap().cwd, root);
+        // A 300 ms event gap is a double-click even though the first press's
+        // local arrival time is long past; event time must win.
+        app.click_at(x, y, false, false, Some(9_000));
+        app.click_at(x, y, false, false, Some(9_300));
+        assert_eq!(app.active_tab().unwrap().cwd, root.join("sub"));
+    }
+
+    #[test]
+    fn double_click_requires_the_same_entry() {
+        let mut app = test_app(1200, 800);
+        let root = app.active_tab().unwrap().cwd.clone();
+        std::fs::create_dir_all(root.join("sub")).unwrap();
+        let (x, y) = install_rows(
+            &mut app,
+            &[
+                ("sub", millscale_io::DT_DIR),
+                ("a.txt", millscale_io::DT_REG),
+            ],
+        );
+        let (_, row1_y) = row_centre(&app, 1);
+        app.click_at(x, y, false, false, Some(1_000));
+        app.click_at(x, row1_y, false, false, Some(1_100));
+        assert_eq!(
+            app.active_tab().unwrap().cwd,
+            root,
+            "two different entries are two clicks"
+        );
+    }
+
+    #[test]
+    fn navigation_ends_the_pointer_gesture() {
+        let mut app = test_app(1200, 800);
+        let root = app.active_tab().unwrap().cwd.clone();
+        std::fs::create_dir_all(root.join("sub").join("child")).unwrap();
+        let (x, y) = install_rows(
+            &mut app,
+            &[
+                ("sub", millscale_io::DT_DIR),
+                ("a.txt", millscale_io::DT_REG),
+            ],
+        );
+        app.click_at(x, y, false, false, Some(1_000));
+        app.click_at(x, y, false, false, Some(1_100));
+        assert_eq!(app.active_tab().unwrap().cwd, root.join("sub"));
+        // The new listing arrives; a third click lands where the folder used to
+        // be. It must select, never open the entry under the cursor.
+        install_rows(
+            &mut app,
+            &[
+                ("child", millscale_io::DT_DIR),
+                ("b.txt", millscale_io::DT_REG),
+            ],
+        );
+        app.click_at(x, y, false, false, Some(1_200));
+        assert_eq!(
+            app.active_tab().unwrap().cwd,
+            root.join("sub"),
+            "a click after navigation must not pair with the press that navigated"
+        );
+    }
+
+    #[test]
+    fn last_click_compares_identity_not_screen_position() {
+        let path = PathBuf::from("/tmp/entry");
+        let now = Instant::now();
+        let click = LastClick {
+            at: now,
+            event_ms: None,
+            pane: 1,
+            tab: 2,
+            path: path.clone(),
+        };
+        assert!(click.pairs_with(1, 2, &path, None));
+        assert!(!click.pairs_with(2, 2, &path, None), "pane is identity");
+        assert!(!click.pairs_with(1, 3, &path, None), "tab is identity");
+        assert!(
+            !click.pairs_with(1, 2, Path::new("/tmp/other"), None),
+            "path is identity"
+        );
+        let stale = LastClick {
+            at: now - Duration::from_millis(500),
+            ..click.clone()
+        };
+        assert!(
+            !stale.pairs_with(1, 2, &path, None),
+            "the arrival-time fallback enforces the window"
+        );
+        let timed = LastClick {
+            at: now - Duration::from_secs(30),
+            event_ms: Some(1_000),
+            ..click.clone()
+        };
+        assert!(
+            timed.pairs_with(1, 2, &path, Some(1_300)),
+            "event time ignores a busy UI thread"
+        );
+        assert!(!timed.pairs_with(1, 2, &path, Some(1_500)));
+    }
+
+    #[test]
+    fn row_drag_starts_only_after_the_pointer_moves() {
+        let mut app = test_app(1200, 800);
+        let (x, y) = install_rows(&mut app, &[("sub", millscale_io::DT_DIR)]);
+        app.click_at(x, y, false, false, Some(1_000));
+        assert!(matches!(app.drag, Some(Drag::Rows { moved: false, .. })));
+        app.motion(x + 2, y + 1);
+        assert!(
+            matches!(app.drag, Some(Drag::Rows { moved: false, .. })),
+            "a couple of pixels is still a click"
+        );
+        app.motion(x + 12, y + 1);
+        assert!(
+            matches!(app.drag, Some(Drag::Rows { moved: true, .. })),
+            "past the threshold the gesture becomes a row drag"
+        );
     }
 
     #[test]

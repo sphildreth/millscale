@@ -86,6 +86,10 @@ pub enum Event {
         button: u8,
         ctrl: bool,
         shift: bool,
+        /// Compositor event timestamp in milliseconds, used to measure the
+        /// double-click interval from the event rather than from the time the
+        /// UI thread got around to handling it.
+        time: u32,
     },
     PointerRelease {
         x: i32,
@@ -1197,13 +1201,13 @@ impl PointerHandler for State {
                     let Some(detail) = map_linux_button(*button) else {
                         continue;
                     };
-                    let _ = time;
                     self.events.push_back(Event::PointerPress {
                         x,
                         y,
                         button: detail,
                         ctrl: self.mods.ctrl,
                         shift: self.mods.shift,
+                        time: *time,
                     });
                 }
                 PointerEventKind::Release { time, .. } => {
