@@ -29,6 +29,7 @@ pub enum Format {
     Audio,
     Jxl,
     Avif,
+    Heic,
     Unknown,
 }
 
@@ -45,6 +46,7 @@ impl Format {
             Format::Audio => "audio",
             Format::Jxl => "jxl",
             Format::Avif => "avif",
+            Format::Heic => "heic",
             Format::Unknown => "?",
         }
     }
@@ -97,6 +99,19 @@ pub fn probe_path(path: &Path) -> std::io::Result<Probe> {
     {
         return Ok(Probe {
             format: Format::Svg,
+            width,
+            height,
+            orientation: 1,
+            exif_thumb: None,
+        });
+    }
+    if path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("heic") || e.eq_ignore_ascii_case("heif"))
+        && let Some((width, height)) = crate::heic::probe(path)
+    {
+        return Ok(Probe {
+            format: Format::Heic,
             width,
             height,
             orientation: 1,

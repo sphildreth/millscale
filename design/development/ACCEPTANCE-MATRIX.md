@@ -67,6 +67,8 @@ each row names its own tests and commands.
 
 | IMG-AVIF | AVIF stills render as bounded thumbnails/previews | VERIFIED for the 8-bit rav1e fixture; encoder/bitstream coverage limited | `millscale-content/src/avif.rs` parses the container for dimensions and decodes RGBA8 with pure-Rust `avif-rust`, bounded to 64 MiB/64 MP, then resizes to ARGB. `probe_path` detects `.avif`. Tests: `avif::tests::{probes_and_decodes_avif_to_argb, malformed_avif_is_an_error}` use a synthetic FFmpeg/librav1e fixture at 320×180 -> 64×36. A libaom-encoded variant failed in the decoder with a terminal AV1 entropy error, recorded as a limitation. | 352e2e9 |
 
+| IMG-HEIC | HEIC/HEIF stills render as bounded thumbnails/previews | VERIFIED for a synthetic 64×64 fixture; real-camera/10-bit coverage limited | `millscale-content/src/heic.rs` parses displayed dimensions with `heifer::read_info` and decodes sRGB RGBA8 with `decode_srgb_rgba8` (single thread, 64 MP cap, 64 MiB source), then resizes to ARGB. `probe_path` detects `.heic`/`.heif`. Tests: `heic::tests::{probes_and_decodes_heic_to_argb, malformed_heic_is_an_error}` use a synthetic fixture generated with `heifer`'s encoder (temporary development helper, not a runtime dependency). No real iPhone/camera corpus or 10-bit test. | this change |
+
 | ID | Requirement | Status | Evidence | Commit(s) |
 |---|---|---|---|---|
 | F-A10 | File-op fidelity: mode, owner where permitted, times, xattrs, ACLs, hardlinks, symlinks, sparse, source preservation | VERIFIED | `ops.rs` tests: metadata round-trip, hardlinks, sparse, symlink, cross-device failure, ENOSPC/read-only; `security/OPERATIONS-AUDIT-2026-11-29.md` | earlier sessions + `e655622` |

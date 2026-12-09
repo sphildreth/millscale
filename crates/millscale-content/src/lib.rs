@@ -19,6 +19,7 @@ pub mod avif;
 pub mod cache;
 pub mod decode;
 pub mod engine;
+pub mod heic;
 pub mod jxl;
 pub mod probe;
 pub mod svg;

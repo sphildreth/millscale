@@ -18,6 +18,9 @@ in [`design/PACKAGING.md`](design/PACKAGING.md).
   live pyatspi client verified the application, pane rows and selection. Orca
   end-to-end testing remains open.
 
+- **HEIC/HEIF thumbnails.** `.heic`/`.heif` stills decode through the
+  pure-Rust `heifer` decoder, bounded to 64 MiB/64 MP.
+
 - **AVIF thumbnails.** `.avif` stills decode through the pure-Rust `avif-rust`
   decoder, bounded to 64 MP and converted to ARGB.
 
