@@ -21,6 +21,7 @@ pub mod decode;
 pub mod engine;
 pub mod heic;
 pub mod jxl;
+pub mod pdf;
 pub mod probe;
 pub mod svg;
 pub mod video;

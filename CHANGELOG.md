@@ -18,6 +18,9 @@ in [`design/PACKAGING.md`](design/PACKAGING.md).
   live pyatspi client verified the application, pane rows and selection. Orca
   end-to-end testing remains open.
 
+- **PDF thumbnails.** The first PDF page is rasterised with the pure-Rust
+  `hayro` renderer, bounded to 64 MiB and capped scale.
+
 - **HEIC/HEIF thumbnails.** `.heic`/`.heif` stills decode through the
   pure-Rust `heifer` decoder, bounded to 64 MiB/64 MP.
 

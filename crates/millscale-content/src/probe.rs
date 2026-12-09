@@ -30,6 +30,7 @@ pub enum Format {
     Jxl,
     Avif,
     Heic,
+    Pdf,
     Unknown,
 }
 
@@ -47,6 +48,7 @@ impl Format {
             Format::Jxl => "jxl",
             Format::Avif => "avif",
             Format::Heic => "heic",
+            Format::Pdf => "pdf",
             Format::Unknown => "?",
         }
     }
@@ -99,6 +101,19 @@ pub fn probe_path(path: &Path) -> std::io::Result<Probe> {
     {
         return Ok(Probe {
             format: Format::Svg,
+            width,
+            height,
+            orientation: 1,
+            exif_thumb: None,
+        });
+    }
+    if path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("pdf"))
+        && let Some((width, height)) = crate::pdf::probe(path)
+    {
+        return Ok(Probe {
+            format: Format::Pdf,
             width,
             height,
             orientation: 1,

@@ -58,6 +58,7 @@ nexaccess-unix = "0.1.1"
 jxl-oxide = { version = "0.12.6", default-features = false }
 avif-rust = "0.3.0"
 heifer = { version = "1.3.0", default-features = false, features = ["heic"] }
+hayro = "0.10.0"
 
 [workspace]
 resolver = "3"

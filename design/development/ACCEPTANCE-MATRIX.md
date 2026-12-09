@@ -69,6 +69,8 @@ each row names its own tests and commands.
 
 | IMG-HEIC | HEIC/HEIF stills render as bounded thumbnails/previews | VERIFIED for a synthetic 64×64 fixture; real-camera/10-bit coverage limited | `millscale-content/src/heic.rs` parses displayed dimensions with `heifer::read_info` and decodes sRGB RGBA8 with `decode_srgb_rgba8` (single thread, 64 MP cap, 64 MiB source), then resizes to ARGB. `probe_path` detects `.heic`/`.heif`. Tests: `heic::tests::{probes_and_decodes_heic_to_argb, malformed_heic_is_an_error}` use a synthetic fixture generated with `heifer`'s encoder (temporary development helper, not a runtime dependency). No real iPhone/camera corpus or 10-bit test. | 2e35db5 |
 
+| IMG-PDF | PDF first page renders as a bounded thumbnail/preview | VERIFIED for a synthetic one-page fixture | `millscale-content/src/pdf.rs` parses with pure-Rust `hayro-syntax`, renders page 0 with `hayro` at a fitted scale capped at 8×, source 64 MiB and 64 MP output, converts premultiplied RGBA to straight-alpha ARGB. `probe_path` detects `.pdf`. Tests: `pdf::tests::{probes_and_renders_the_first_pdf_page, malformed_pdf_is_an_error}` use a Ghostscript-generated 200×100 two-square fixture. No Word/Excel/PowerPoint yet. | this change |
+
 | ID | Requirement | Status | Evidence | Commit(s) |
 |---|---|---|---|---|
 | F-A10 | File-op fidelity: mode, owner where permitted, times, xattrs, ACLs, hardlinks, symlinks, sparse, source preservation | VERIFIED | `ops.rs` tests: metadata round-trip, hardlinks, sparse, symlink, cross-device failure, ENOSPC/read-only; `security/OPERATIONS-AUDIT-2026-11-29.md` | earlier sessions + `e655622` |

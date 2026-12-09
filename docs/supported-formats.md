@@ -25,6 +25,12 @@ No native image library, codec helper or thumbnailer executable is used. Images
 larger than 64 megapixels or allocations above the decoder budget are rejected with
 a visible reason. EXIF orientation is applied before display.
 
+## Documents (first page)
+
+| Format | Extensions | Notes |
+|---|---|---|
+| PDF | `.pdf` | First page rasterised with pure-Rust `hayro`; source capped at 64 MiB, render scale capped, output clipped to the requested box. No Poppler/MuPDF/Ghostscript at runtime. |
+
 ## Audio (embedded cover art)
 
 | Format | Extensions | Notes |
