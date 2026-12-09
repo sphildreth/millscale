@@ -52,6 +52,7 @@ smithay-client-toolkit = { version = "0.21", default-features = false, features 
 wayland-client = "0.31"
 zbus = "6.2"
 resvg = "0.51"
+lofty = "0.25"
 
 [workspace]
 resolver = "3"

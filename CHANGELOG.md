@@ -12,6 +12,10 @@ in [`design/PACKAGING.md`](design/PACKAGING.md).
 
 ### Added
 
+- **Audio cover art.** MP3/FLAC/Ogg/Opus/M4A/AAC/WAV/WavPack/APE/MPC/AIFF tags
+  are read with the pure-Rust `lofty` crate; an embedded cover is shown as the
+  thumbnail/preview. Audio is not decoded or played.
+
 - **SVG thumbnails and previews.** SVG files are parsed with the pure-Rust
   `usvg` and rasterised with `resvg` inside the bounded worker; the source is
   capped at 8 MiB and the output is clipped to the requested box.

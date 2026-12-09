@@ -11,7 +11,7 @@
 pub const FORMAT_VERSION: u32 = 1;
 pub const TARGETS: &[&str] = &["aarch64-unknown-linux-gnu", "x86_64-unknown-linux-gnu"];
 pub const ROOT_VERSION: &str = "2026.12.9";
-pub const LOCK_DIGEST: &str = "345e203bc47ad4b4";
+pub const LOCK_DIGEST: &str = "05adfb688d4e6866";
 
 /// One third-party Rust crate in the resolved runtime graph.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -73,6 +73,14 @@ pub static DIRECT: &[CrateEntry] = &[
         version: "0.3.2",
         license: Some("MIT OR Apache-2.0"),
         repository: Some("https://github.com/image-rs/jpeg-decoder"),
+        homepage: None,
+        crates_io: true,
+    },
+    CrateEntry {
+        name: "lofty",
+        version: "0.25.5",
+        license: Some("MIT OR Apache-2.0"),
+        repository: Some("https://github.com/Serial-ATA/lofty-rs"),
         homepage: None,
         crates_io: true,
     },
@@ -461,6 +469,14 @@ pub static TRANSITIVE: &[CrateEntry] = &[
         crates_io: true,
     },
     CrateEntry {
+        name: "data-encoding",
+        version: "2.11.1",
+        license: Some("MIT"),
+        repository: Some("https://github.com/ia0/data-encoding"),
+        homepage: None,
+        crates_io: true,
+    },
+    CrateEntry {
         name: "data-url",
         version: "0.3.2",
         license: Some("MIT OR Apache-2.0"),
@@ -837,6 +853,14 @@ pub static TRANSITIVE: &[CrateEntry] = &[
         crates_io: true,
     },
     CrateEntry {
+        name: "lofty",
+        version: "0.25.5",
+        license: Some("MIT OR Apache-2.0"),
+        repository: Some("https://github.com/Serial-ATA/lofty-rs"),
+        homepage: None,
+        crates_io: true,
+    },
+    CrateEntry {
         name: "log",
         version: "0.4.35",
         license: Some("MIT OR Apache-2.0"),
@@ -910,6 +934,14 @@ pub static TRANSITIVE: &[CrateEntry] = &[
         license: Some("MIT OR Apache-2.0"),
         repository: Some("https://github.com/rust-num/num-traits"),
         homepage: Some("https://github.com/rust-num/num-traits"),
+        crates_io: true,
+    },
+    CrateEntry {
+        name: "ogg_pager",
+        version: "0.8.0",
+        license: Some("MIT OR Apache-2.0"),
+        repository: Some("https://github.com/Serial-ATA/lofty-rs"),
+        homepage: None,
         crates_io: true,
     },
     CrateEntry {

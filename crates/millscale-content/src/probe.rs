@@ -26,6 +26,7 @@ pub enum Format {
     Bmp,
     Tiff,
     Svg,
+    Audio,
     Unknown,
 }
 
@@ -39,6 +40,7 @@ impl Format {
             Format::Bmp => "bmp",
             Format::Tiff => "tiff",
             Format::Svg => "svg",
+            Format::Audio => "audio",
             Format::Unknown => "?",
         }
     }
@@ -93,6 +95,17 @@ pub fn probe_path(path: &Path) -> std::io::Result<Probe> {
             format: Format::Svg,
             width,
             height,
+            orientation: 1,
+            exif_thumb: None,
+        });
+    }
+    if crate::audio::is_audio_extension(path)
+        && let Ok(info) = crate::audio::probe(path)
+    {
+        return Ok(Probe {
+            format: Format::Audio,
+            width: info.cover_width,
+            height: info.cover_height,
             orientation: 1,
             exif_thumb: None,
         });

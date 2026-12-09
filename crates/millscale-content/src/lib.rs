@@ -14,6 +14,7 @@
 //! * [`engine`] — a bounded queue, pool and memory budget with cooperative
 //!   abandonment of obsolete work.
 
+pub mod audio;
 pub mod cache;
 pub mod decode;
 pub mod engine;

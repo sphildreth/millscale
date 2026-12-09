@@ -22,6 +22,12 @@ No native image library, codec helper or thumbnailer executable is used. Images
 larger than 64 megapixels or allocations above the decoder budget are rejected with
 a visible reason. EXIF orientation is applied before display.
 
+## Audio (embedded cover art)
+
+| Format | Extensions | Notes |
+|---|---|---|
+| MP3, FLAC, Ogg/Opus, MP4 audio, AAC, WAV, WavPack, APE, MPC, AIFF | `.mp3`, `.flac`, `.ogg`, `.oga`, `.opus`, `.m4a`, `.aac`, `.wav`, `.wv`, `.ape`, `.mpc`, `.aiff`, `.aif` | Tag metadata is read with `lofty`; an embedded cover image is decoded as the thumbnail/preview. No audio is decoded or played, and a file without cover art reports that instead of a retry loop. Covers are capped at 8 MiB and 64 MP. |
+
 ## Video (one representative still)
 
 | Container / codec | Status |

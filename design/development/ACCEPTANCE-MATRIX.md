@@ -58,6 +58,8 @@ each row names its own tests and commands.
 
 | IMG-SVG | SVG stills render as bounded thumbnails/previews | VERIFIED | `millscale-content/src/svg.rs` caps the source at 8 MiB, parses with `usvg` (no network/resource fetch), rasterises with `resvg` into the requested box, and returns straight-alpha ARGB. `probe_path` detects `.svg` and reports intrinsic dimensions. Tests: `svg::tests::probes_and_renders_a_bounded_svg_thumbnail` (32×32 red/green fixture, alpha and colors), `oversized_and_malformed_svg_are_errors_not_panics`. Docs: `docs/supported-formats.md`; dependency notice in `THIRD_PARTY.md`. | af21bb3 |
 
+| AUDIO-1 | Common audio files expose embedded cover art and tag metadata | VERIFIED for MP3 fixture; other tag formats untested | `millscale-content/src/audio.rs` reads tags with `lofty`, extracts the first embedded cover (8 MiB cap), decodes it through the image limits and returns the same ARGB thumbnail shape; `probe_path` recognises the audio extensions and reports cover dimensions. `audio::tests::{probes_embedded_cover_and_metadata, decodes_cover_to_a_bounded_argb_thumbnail}` use a synthetic FFmpeg-generated MP3 with a 64×64 cover. Docs: `docs/supported-formats.md`. Not verified: FLAC/Ogg/Opus/M4A/WAV/APE/MPC/AIFF covers, audio without cover, and metadata display outside the thumbnail. | this change |
+
 | ID | Requirement | Status | Evidence | Commit(s) |
 |---|---|---|---|---|
 | F-A10 | File-op fidelity: mode, owner where permitted, times, xattrs, ACLs, hardlinks, symlinks, sparse, source preservation | VERIFIED | `ops.rs` tests: metadata round-trip, hardlinks, sparse, symlink, cross-device failure, ENOSPC/read-only; `security/OPERATIONS-AUDIT-2026-11-29.md` | earlier sessions + `e655622` |
