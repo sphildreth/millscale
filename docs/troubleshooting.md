@@ -188,6 +188,17 @@ effective on a Millscale-owned cache.
   under `/run/user/$UID/gvfs`; a manual `/mnt` mount is unmounted with the OS
   tools that created it.
 
+## An administrator change is not authorized
+
+- The administrator mode/owner commands run a fixed system tool through
+  `pkexec`, so the desktop PolicyKit agent must be available and the user must
+  authorize the prompt. Dismissing it changes nothing.
+- The mode accepts only three octal digits (000–777); setuid/setgid/sticky are
+  deliberately not offered. The owner field is `user` or `user:group`.
+- These commands target exactly one item. The ordinary journaled
+  **Change permissions…** path remains the default for files you own.
+- No password is read by Millscale; the PolicyKit agent owns authentication.
+
 ## No desktop notification appears
 
 - Notifications are on by default; check **Settings → General → Desktop

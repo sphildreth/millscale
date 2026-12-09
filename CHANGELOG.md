@@ -12,6 +12,11 @@ in [`design/PACKAGING.md`](design/PACKAGING.md).
 
 ### Added
 
+- **Administrator mode/owner changes.** **Change permissions as
+  administrator…** and **Change owner as administrator…** run fixed
+  `/usr/bin/chmod`/`/usr/bin/chown` commands through PolicyKit for one selected
+  item, with validated arguments and no shell.
+
 - **Operation notifications and crash reporting.** Long or failed file
   operations can post a desktop notification (on by default, configurable), and
   a durable in-flight marker reports an operation interrupted by a kill/restart

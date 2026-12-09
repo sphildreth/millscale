@@ -73,6 +73,12 @@ pub enum Msg {
     /// request is not preemptible (a blocked kernel call cannot be cancelled),
     /// but the UI reports the condition instead of waiting silently forever.
     WorkerStalled { pool: &'static str, seconds: u64 },
+    /// Completion of one PolicyKit-authorized file operation.
+    Admin {
+        id: u64,
+        label: String,
+        result: Result<String, String>,
+    },
     /// Completion of one bounded removable-device operation.
     Device {
         id: u64,
@@ -121,6 +127,10 @@ enum AuxReq {
         op: crate::devices::Op,
         device: String,
         mount_point: Option<PathBuf>,
+    },
+    Admin {
+        id: u64,
+        request: crate::admin::Request,
     },
 }
 
@@ -655,6 +665,13 @@ impl Work {
                                         return;
                                     }
                                 }
+                                AuxReq::Admin { id, request } => {
+                                    let label = request.label.clone();
+                                    let result = crate::admin::run(&request);
+                                    if tx.send(Msg::Admin { id, label, result }).is_err() {
+                                        return;
+                                    }
+                                }
                                 AuxReq::Device {
                                     id,
                                     op,
@@ -776,6 +793,11 @@ impl Work {
     /// Rebuild the sidebar without touching the UI thread. At most one build
     /// is in flight; a slow mount therefore delays only the sidebar contents,
     /// never input or first paint.
+    /// Submit one PolicyKit-authorized operation. The caller enforces one-at-a-time.
+    pub fn admin(&self, id: u64, request: crate::admin::Request) -> bool {
+        self.aux_tx.send(AuxReq::Admin { id, request }).is_ok()
+    }
+
     /// Submit one removable-device operation. The caller enforces one-at-a-time.
     pub fn device(
         &self,

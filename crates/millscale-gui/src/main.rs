@@ -6,6 +6,7 @@
 
 mod about;
 mod actions;
+mod admin;
 mod app;
 mod brand;
 mod commands;

@@ -115,7 +115,11 @@ names unreadable subtrees. The walk does not follow symbolic links. For a
 file, press `c` in Properties to compute its SHA-256 on a worker. Ownership
 shows resolved user/group names when available. **Change permissions…** in the
 palette prompts for an octal mode (000–777); it is unprivileged, journaled and
-never grants setuid/setgid.
+never grants setuid/setgid. **Change permissions as administrator…** and
+**Change owner as administrator…** target exactly one selected item and run a
+fixed `/usr/bin/chmod`/`/usr/bin/chown` through PolicyKit (`pkexec`); the
+desktop authentication agent decides whether to authorize the change. No shell
+is involved.
 
 ## Open With
 

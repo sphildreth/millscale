@@ -2387,7 +2387,7 @@ fn command_icon(cmd: commands::Cmd) -> Icon {
         NewFile => Icon::File,
         Duplicate => Icon::Copy,
         Symlink => Icon::Link,
-        Chmod => Icon::Edit,
+        Chmod | AdminChmod | AdminChown => Icon::Edit,
     }
 }
 

@@ -1141,6 +1141,8 @@ pub enum EditTarget {
     NewFile,
     Symlink,
     Mode,
+    AdminChmod,
+    AdminChown,
     CompressZip,
     CompressTarGz,
     CompressTarZst,
@@ -1911,6 +1913,9 @@ pub struct App {
     device_busy: bool,
     device_id: u64,
     device_pending: Option<(u64, crate::devices::Op, String, Option<PathBuf>)>,
+    admin_busy: bool,
+    admin_id: u64,
+    admin_pending: Option<(u64, String)>,
     foreign_paste_pending: bool,
     /// A `Ctrl+V` in a text field is waiting for the system clipboard owner to
     /// deliver plain text. The reply arrives as a SelectionNotify (X11) or
@@ -2221,6 +2226,9 @@ impl App {
             device_busy: false,
             device_id: 0,
             device_pending: None,
+            admin_busy: false,
+            admin_id: 0,
+            admin_pending: None,
             foreign_paste_pending: false,
             text_paste_pending: false,
             op_tx,
@@ -3126,6 +3134,15 @@ impl App {
             | Cmd::ToggleDiagnostics
             | Cmd::Quit
             | Cmd::Dismiss => None,
+            Cmd::AdminChmod | Cmd::AdminChown => {
+                if self.admin_busy {
+                    Some("An administrator operation is already running")
+                } else if self.operation_paths().len() != 1 {
+                    Some("Select exactly one item for an administrator change")
+                } else {
+                    None
+                }
+            }
         }
     }
 
@@ -3167,6 +3184,24 @@ impl App {
             Cmd::NewFile => self.start_edit_with_text(EditTarget::NewFile, String::new()),
             Cmd::Duplicate => self.duplicate_selection(),
             Cmd::Symlink => self.start_edit_with_text(EditTarget::Symlink, String::new()),
+            Cmd::AdminChmod => {
+                let mode = self
+                    .active_tab()
+                    .filter(|t| t.len() > 0)
+                    .and_then(|t| t.meta.get(t.sel.min(t.len() - 1)).filter(|m| m.loaded))
+                    .map(|m| format!("{:03o}", m.mode & 0o777))
+                    .unwrap_or_else(|| "644".into());
+                self.start_edit_with_text(EditTarget::AdminChmod, mode);
+            }
+            Cmd::AdminChown => {
+                let owner = self
+                    .active_tab()
+                    .filter(|t| t.len() > 0)
+                    .and_then(|t| t.meta.get(t.sel.min(t.len() - 1)).filter(|m| m.loaded))
+                    .map(|m| format!("{}:{}", m.uid, m.gid))
+                    .unwrap_or_default();
+                self.start_edit_with_text(EditTarget::AdminChown, owner);
+            }
             Cmd::Chmod => {
                 let mode = self
                     .active_tab()
@@ -4318,7 +4353,9 @@ impl App {
             EditTarget::WorkspaceSave
             | EditTarget::WorkspaceRestore
             | EditTarget::WorkspaceRename
-            | EditTarget::WorkspaceDelete => String::new(),
+            | EditTarget::WorkspaceDelete
+            | EditTarget::AdminChmod
+            | EditTarget::AdminChown => String::new(),
         };
         self.edit = Some(Edit {
             target,
@@ -4616,6 +4653,42 @@ impl App {
                     "Create",
                 );
             }
+            EditTarget::AdminChmod => {
+                let paths = self.operation_paths();
+                if paths.len() != 1 {
+                    self.set_msg(
+                        "Select exactly one item for an administrator mode change",
+                        true,
+                    );
+                    self.invalidate_all();
+                    return;
+                }
+                match crate::admin::chmod(&paths[0], &edit.text) {
+                    Ok(request) => self.start_admin(request),
+                    Err(e) => {
+                        self.set_msg(&e, true);
+                        self.invalidate_all();
+                    }
+                }
+            }
+            EditTarget::AdminChown => {
+                let paths = self.operation_paths();
+                if paths.len() != 1 {
+                    self.set_msg(
+                        "Select exactly one item for an administrator owner change",
+                        true,
+                    );
+                    self.invalidate_all();
+                    return;
+                }
+                match crate::admin::chown(&paths[0], &edit.text) {
+                    Ok(request) => self.start_admin(request),
+                    Err(e) => {
+                        self.set_msg(&e, true);
+                        self.invalidate_all();
+                    }
+                }
+            }
             EditTarget::Mode => {
                 let text = edit.text.trim().trim_start_matches("0o");
                 let Ok(mode) = u32::from_str_radix(text, 8) else {
@@ -4909,6 +4982,24 @@ impl App {
             self.set_msg(&format!("Connecting to {uri}…"), false);
         } else {
             self.gvfs_pending = None;
+            self.set_msg("Background worker queue is busy; try again", true);
+        }
+    }
+
+    fn start_admin(&mut self, request: crate::admin::Request) {
+        if self.admin_busy {
+            self.set_msg("An administrator operation is already running", true);
+            return;
+        }
+        self.admin_id = self.admin_id.wrapping_add(1);
+        let id = self.admin_id;
+        let label = request.label.clone();
+        self.admin_pending = Some((id, label));
+        if self.work.admin(id, request) {
+            self.admin_busy = true;
+            self.set_msg("Waiting for administrator authorization…", false);
+        } else {
+            self.admin_pending = None;
             self.set_msg("Background worker queue is busy; try again", true);
         }
     }
@@ -11347,7 +11438,9 @@ impl App {
             | EditTarget::WorkspaceSave
             | EditTarget::WorkspaceRestore
             | EditTarget::WorkspaceRename
-            | EditTarget::WorkspaceDelete => {}
+            | EditTarget::WorkspaceDelete
+            | EditTarget::AdminChmod
+            | EditTarget::AdminChown => {}
         }
     }
 
@@ -14717,6 +14810,25 @@ impl App {
                     self.fs_dirty.entry(p).or_insert_with(Instant::now);
                 }
             }
+            Msg::Admin { id, label, result } => {
+                if self.admin_pending.as_ref().map(|p| p.0) != Some(id) {
+                    return;
+                }
+                self.admin_pending = None;
+                self.admin_busy = false;
+                match result {
+                    Ok(detail) => {
+                        self.refresh_all();
+                        let suffix = if detail.is_empty() {
+                            String::new()
+                        } else {
+                            format!(": {detail}")
+                        };
+                        self.set_msg(&format!("{label}{suffix}"), false);
+                    }
+                    Err(e) => self.set_msg(&format!("{label}: {e}"), true),
+                }
+            }
             Msg::Device { id, op, result } => {
                 if self.device_pending.as_ref().map(|p| p.0) != Some(id) {
                     return;
@@ -16843,6 +16955,31 @@ mod tests {
     }
 
     #[test]
+    fn admin_mode_command_prefills_and_requires_one_selection() {
+        let mut app = test_app(800, 600);
+        assert!(
+            app.command_reason(Cmd::AdminChmod)
+                .is_some_and(|r| r.contains("exactly one"))
+        );
+        install_many_entries(&mut app, 1);
+        app.run_command(Cmd::AdminChmod);
+        let edit = app.edit.take().expect("mode prompt");
+        assert_eq!(edit.target, EditTarget::AdminChmod);
+        assert_eq!(edit.text, "644");
+    }
+
+    #[test]
+    fn admin_operation_is_rejected_while_another_runs() {
+        let mut app = test_app(800, 600);
+        app.admin_busy = true;
+        app.start_admin(crate::admin::chmod(std::path::Path::new("/tmp/x"), "600").unwrap());
+        let (text, _, error) = app.msg.expect("status message");
+        assert!(error);
+        assert!(text.contains("already running"), "{text}");
+        assert!(app.admin_pending.is_none());
+    }
+
+    #[test]
     fn device_commands_track_the_selected_sidebar_device() {
         let mut app = test_app(800, 600);
         assert!(
@@ -17299,6 +17436,9 @@ mod tests {
             device_busy: false,
             device_id: 0,
             device_pending: None,
+            admin_busy: false,
+            admin_id: 0,
+            admin_pending: None,
             foreign_paste_pending: false,
             text_paste_pending: false,
             op_tx,

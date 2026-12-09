@@ -1,0 +1,233 @@
+//! Privileged file operations through PolicyKit (MS-34).
+//!
+//! Millscale never implements its own setuid helper. For an explicit admin
+//! action it runs a fixed system tool through `pkexec`, which asks the desktop
+//! PolicyKit agent for authorization. Arguments are built as an argv vector
+//! (never a shell), paths must be absolute and the mode/owner syntax is
+//! validated before anything is spawned.
+//!
+//! This module currently covers mode and owner changes. Privileged rename/
+//! delete and ACL/xattr editing are separate slices; nothing here silently
+//! escalates a normal operation.
+
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+pub const MAX_OUTPUT: usize = 16 * 1024;
+pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(90);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Request {
+    pub label: String,
+    pub program: PathBuf,
+    pub args: Vec<String>,
+}
+
+impl Request {
+    /// The executable PolicyKit will authorize. The real system tool, not a
+    /// shell, so no quoting/interpolation is possible.
+    pub fn pkexec(&self) -> Request {
+        let mut args = Vec::with_capacity(self.args.len() + 1);
+        args.push(self.program.display().to_string());
+        args.extend(self.args.iter().cloned());
+        Request {
+            label: self.label.clone(),
+            program: PathBuf::from("/usr/bin/pkexec"),
+            args,
+        }
+    }
+}
+
+/// Validate an absolute path for a privileged operation.
+pub fn validate_path(path: &Path) -> Result<(), String> {
+    if !path.is_absolute() {
+        return Err("Administrator operations require an absolute path".into());
+    }
+    if path.as_os_str().as_encoded_bytes().contains(&0) {
+        return Err("The path contains a NUL byte".into());
+    }
+    Ok(())
+}
+
+/// `000`-`777` only. Setuid/setgid/sticky are deliberately not offered.
+pub fn validate_mode(text: &str) -> Result<u32, String> {
+    let text = text.trim();
+    if text.len() != 3 || !text.bytes().all(|b| (b'0'..=b'7').contains(&b)) {
+        return Err("Enter a three-digit octal mode between 000 and 777".into());
+    }
+    u32::from_str_radix(text, 8).map_err(|_| "Invalid mode".into())
+}
+
+/// `user` or `user:group`; names/ids only, no spaces, no leading dash.
+pub fn validate_owner(text: &str) -> Result<String, String> {
+    let text = text.trim();
+    if text.is_empty() || text.len() > 128 || text.starts_with('-') {
+        return Err("Enter owner or owner:group".into());
+    }
+    if !text
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b':' | b'@'))
+    {
+        return Err("Owner/group contains unsupported characters".into());
+    }
+    if text.matches(':').count() > 1 {
+        return Err("Use owner:group with at most one colon".into());
+    }
+    Ok(text.to_string())
+}
+
+pub fn chmod(path: &Path, mode: &str) -> Result<Request, String> {
+    validate_path(path)?;
+    let mode = validate_mode(mode)?;
+    Ok(Request {
+        label: format!("Change mode of {}", path.display()),
+        program: PathBuf::from("/usr/bin/chmod"),
+        args: vec![
+            format!("{mode:03o}"),
+            "--".into(),
+            path.display().to_string(),
+        ],
+    })
+}
+
+pub fn chown(path: &Path, owner: &str) -> Result<Request, String> {
+    validate_path(path)?;
+    let owner = validate_owner(owner)?;
+    Ok(Request {
+        label: format!("Change owner of {}", path.display()),
+        program: PathBuf::from("/usr/bin/chown"),
+        args: vec![owner, "--".into(), path.display().to_string()],
+    })
+}
+
+/// Run one admin request through pkexec. Blocking; call only on a worker.
+pub fn run(request: &Request) -> Result<String, String> {
+    let escalated = request.pkexec();
+    run_with(&escalated.program, &escalated.args, DEFAULT_TIMEOUT)
+}
+
+fn run_with(program: &Path, args: &[String], timeout: Duration) -> Result<String, String> {
+    let mut child = Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                "PolicyKit (pkexec) is not installed".to_string()
+            } else {
+                format!("Could not start {}: {e}", program.display())
+            }
+        })?;
+    let stdout = drain(child.stdout.take());
+    let stderr = drain(child.stderr.take());
+    let deadline = Instant::now() + timeout;
+    let mut timed_out = false;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Some(status),
+            Ok(None) if Instant::now() >= deadline => {
+                let _ = child.kill();
+                timed_out = true;
+                break None;
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(50)),
+            Err(_) => {
+                let _ = child.kill();
+                break None;
+            }
+        }
+    };
+    let _ = child.wait();
+    let out = stdout.and_then(|h| h.join().ok()).unwrap_or_default();
+    let err = stderr.and_then(|h| h.join().ok()).unwrap_or_default();
+    if timed_out {
+        return Err("The administrator operation timed out".into());
+    }
+    match status {
+        Some(s) if s.success() => Ok(String::from_utf8_lossy(&out).trim().to_string()),
+        _ => {
+            let message = String::from_utf8_lossy(&err).trim().to_string();
+            Err(if message.is_empty() {
+                "The administrator operation failed".into()
+            } else {
+                message
+            })
+        }
+    }
+}
+
+fn drain<R: Read + Send + 'static>(pipe: Option<R>) -> Option<std::thread::JoinHandle<Vec<u8>>> {
+    pipe.map(|mut pipe| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let mut chunk = [0u8; 4096];
+            loop {
+                match pipe.read(&mut chunk) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        if buf.len() < MAX_OUTPUT {
+                            let room = MAX_OUTPUT - buf.len();
+                            buf.extend_from_slice(&chunk[..n.min(room)]);
+                        }
+                    }
+                }
+            }
+            buf
+        })
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validation_rejects_non_octal_modes_and_bad_owners() {
+        assert_eq!(validate_mode("755").unwrap(), 0o755);
+        assert!(validate_mode("888").is_err());
+        assert!(validate_mode("7").is_err());
+        assert!(validate_mode("4755").is_err());
+        assert_eq!(validate_owner("alice").unwrap(), "alice");
+        assert_eq!(validate_owner("1000:1000").unwrap(), "1000:1000");
+        assert!(validate_owner("-root").is_err());
+        assert!(validate_owner("a b").is_err());
+        assert!(validate_owner("a:b:c").is_err());
+    }
+
+    #[test]
+    fn requests_use_fixed_system_tools_and_absolute_paths() {
+        let req = chmod(Path::new("/tmp/x"), "640").unwrap();
+        assert_eq!(req.program, PathBuf::from("/usr/bin/chmod"));
+        assert_eq!(req.args, vec!["640", "--", "/tmp/x"]);
+        let escalated = req.pkexec();
+        assert_eq!(escalated.program, PathBuf::from("/usr/bin/pkexec"));
+        assert_eq!(
+            escalated.args,
+            vec!["/usr/bin/chmod", "640", "--", "/tmp/x"]
+        );
+        let req = chown(Path::new("/tmp/x"), "alice:users").unwrap();
+        assert_eq!(req.args, vec!["alice:users", "--", "/tmp/x"]);
+        assert!(chmod(Path::new("relative"), "600").is_err());
+    }
+
+    #[test]
+    fn fake_pkexec_success_and_error_are_bounded() {
+        run_with(
+            Path::new("/bin/true"),
+            &["ignored".into()],
+            Duration::from_secs(2),
+        )
+        .unwrap();
+        let err = run_with(
+            Path::new("/bin/sh"),
+            &["-c".into(), "echo 'Not authorized' >&2; exit 1".into()],
+            Duration::from_secs(2),
+        )
+        .unwrap_err();
+        assert!(err.contains("Not authorized"), "{err}");
+    }
+}

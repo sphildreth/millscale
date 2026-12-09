@@ -19,6 +19,8 @@
 pub mod about;
 #[path = "../../millscale-gui/src/actions.rs"]
 pub mod actions;
+#[path = "../../millscale-gui/src/admin.rs"]
+pub mod admin;
 #[path = "../../millscale-gui/src/app.rs"]
 pub mod app;
 #[path = "../../millscale-gui/src/brand.rs"]
