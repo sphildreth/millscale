@@ -27,6 +27,8 @@ pub mod brand;
 pub mod commands;
 #[path = "../../millscale-gui/src/config.rs"]
 pub mod config;
+#[path = "../../millscale-gui/src/devices.rs"]
+pub mod devices;
 #[path = "../../millscale-gui/src/discover.rs"]
 pub mod discover;
 #[path = "../../millscale-gui/src/geom.rs"]

@@ -10,6 +10,7 @@ mod app;
 mod brand;
 mod commands;
 mod config;
+mod devices;
 mod discover;
 mod geom;
 mod gfx;

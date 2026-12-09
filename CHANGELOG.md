@@ -12,6 +12,12 @@ in [`design/PACKAGING.md`](design/PACKAGING.md).
 
 ### Added
 
+- **Removable devices, phones and cameras.** The Devices sidebar now includes
+  removable media and GVFS MTP/PTP volumes discovered from `lsblk` and
+  `gio mount -li`, with Mount/Unmount/Eject commands through udisks2 or GVFS.
+  Device work runs on the auxiliary worker with a 25-second deadline and
+  actionable errors; no device is auto-mounted or polled continuously.
+
 - **Connect to Server over GVFS.** SMB, SFTP, WebDAV and FTP locations can be
   mounted and disconnected from the path bar (`network.connect` /
   `network.disconnect`). GVFS and the desktop keyring handle credentials;

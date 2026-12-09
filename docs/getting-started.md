@@ -235,6 +235,29 @@ context menu and palette. **Extract archive** also handles `.tar.bz2` archives a
 plain `.bz2` files. Extraction rejects path traversal, links and unsafe entries
 and uses a temporary destination.
 
+## Removable devices, phones and cameras
+
+The **Devices** sidebar section lists mounted local filesystems plus removable
+media and GVFS phone/camera volumes. It is built on the auxiliary worker from
+`lsblk` and `gio mount -li`, so a slow USB device cannot delay the window.
+
+- Click a mounted device to browse it. Click an unmounted device to select it.
+- Use **Mount device**, **Unmount device** and **Eject device** from the command
+  palette or application menu. These run `udisksctl` (block devices) or GVFS
+  (MTP/PTP) on the auxiliary worker with a 25-second deadline; PolicyKit and
+  GVFS own privilege and authentication.
+- MTP/PTP devices (Android phones, many cameras) appear as GVFS volumes; after
+  mounting, browse them like any directory and copy with the normal operation
+  pipeline.
+- There is no automatic mount or continuous device polling. Reconnect the device
+  or use the command that triggers a sidebar rebuild if a newly plugged device
+  does not appear immediately.
+- Errors name the device and reason (busy, not authorized, no filesystem, missing
+  `udisksctl`/GVFS tooling) in the status line; nothing is mounted by guessing.
+
+The manual hardware matrix is in
+[`design/development/DEVICE-MATRIX.md`](../design/development/DEVICE-MATRIX.md).
+
 ## Network storage
 
 The Network sidebar lists already-mounted SMB/CIFS, NFS, SSHFS, rclone and GVFS

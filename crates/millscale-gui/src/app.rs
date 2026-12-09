@@ -1782,6 +1782,11 @@ pub struct SidebarItem {
     /// A recent-file entry: clicking opens the parent and selects the file
     /// instead of trying to browse the file itself.
     pub reveal: bool,
+    /// Removable-device target (`/dev/...` or a GVFS URI) and its current
+    /// mount point/eject capability. `None` for ordinary sidebar rows.
+    pub device: Option<String>,
+    pub device_mount: Option<PathBuf>,
+    pub device_eject: bool,
 }
 
 impl SidebarItem {
@@ -1796,6 +1801,9 @@ impl SidebarItem {
             action: None,
             network: None,
             reveal: false,
+            device: None,
+            device_mount: None,
+            device_eject: false,
         }
     }
 }
@@ -1897,6 +1905,12 @@ pub struct App {
     gvfs_busy: bool,
     gvfs_id: u64,
     gvfs_pending: Option<(u64, crate::gvfs::Op, String)>,
+    /// Last removable device selected in the sidebar, used by the mount,
+    /// unmount and eject commands.
+    device_sel: Option<SidebarItem>,
+    device_busy: bool,
+    device_id: u64,
+    device_pending: Option<(u64, crate::devices::Op, String, Option<PathBuf>)>,
     foreign_paste_pending: bool,
     /// A `Ctrl+V` in a text field is waiting for the system clipboard owner to
     /// deliver plain text. The reply arrives as a SelectionNotify (X11) or
@@ -2203,6 +2217,10 @@ impl App {
             gvfs_busy: false,
             gvfs_id: 0,
             gvfs_pending: None,
+            device_sel: None,
+            device_busy: false,
+            device_id: 0,
+            device_pending: None,
             foreign_paste_pending: false,
             text_paste_pending: false,
             op_tx,
@@ -2829,6 +2847,50 @@ impl App {
                     None
                 }
             }
+            Cmd::MountDevice => {
+                if self.device_busy {
+                    Some("A device operation is already running")
+                } else if self
+                    .device_sel
+                    .as_ref()
+                    .and_then(|d| d.device.as_ref())
+                    .is_none()
+                {
+                    Some("Select a removable device in the sidebar first")
+                } else if self
+                    .device_sel
+                    .as_ref()
+                    .and_then(|d| d.device_mount.as_ref())
+                    .is_some()
+                {
+                    Some("The selected device is already mounted")
+                } else {
+                    None
+                }
+            }
+            Cmd::UnmountDevice => {
+                if self.device_busy {
+                    Some("A device operation is already running")
+                } else if self
+                    .device_sel
+                    .as_ref()
+                    .and_then(|d| d.device_mount.as_ref())
+                    .is_none()
+                {
+                    Some("Select a mounted removable device first")
+                } else {
+                    None
+                }
+            }
+            Cmd::EjectDevice => {
+                if self.device_busy {
+                    Some("A device operation is already running")
+                } else if self.device_sel.as_ref().is_none_or(|d| !d.device_eject) {
+                    Some("Select an ejectable device first")
+                } else {
+                    None
+                }
+            }
             Cmd::ConnectServer => {
                 if self.gvfs_busy {
                     Some("A network connection attempt is already running")
@@ -3162,6 +3224,9 @@ impl App {
             }
             Cmd::ConnectServer => self.start_edit_with_text(EditTarget::Path, "smb://".to_string()),
             Cmd::DisconnectServer => self.disconnect_server(),
+            Cmd::MountDevice => self.device_op(crate::devices::Op::Mount),
+            Cmd::UnmountDevice => self.device_op(crate::devices::Op::Unmount),
+            Cmd::EjectDevice => self.device_op(crate::devices::Op::Eject),
             Cmd::RemoveNetworkLocation => self.remove_network_location(),
             Cmd::RestoreTrashTo => self.prompt_restore_to(),
             Cmd::EmptyTrash => self.empty_trash(),
@@ -4835,6 +4900,47 @@ impl App {
             self.set_msg(&format!("Connecting to {uri}…"), false);
         } else {
             self.gvfs_pending = None;
+            self.set_msg("Background worker queue is busy; try again", true);
+        }
+    }
+
+    fn device_op(&mut self, op: crate::devices::Op) {
+        if self.device_busy {
+            self.set_msg("A device operation is already running", true);
+            return;
+        }
+        let Some(sel) = self.device_sel.clone() else {
+            self.set_msg("Select a removable device in the sidebar first", true);
+            return;
+        };
+        let Some(device) = sel.device.clone() else {
+            self.set_msg("Select a removable device in the sidebar first", true);
+            return;
+        };
+        if op == crate::devices::Op::Mount && sel.device_mount.is_some() {
+            self.set_msg("The selected device is already mounted", false);
+            return;
+        }
+        if op == crate::devices::Op::Unmount && sel.device_mount.is_none() {
+            self.set_msg("The selected device is not mounted", false);
+            return;
+        }
+        self.device_id = self.device_id.wrapping_add(1);
+        let id = self.device_id;
+        self.device_pending = Some((id, op, device.clone(), sel.device_mount.clone()));
+        if self
+            .work
+            .device(id, op, device.clone(), sel.device_mount.clone())
+        {
+            self.device_busy = true;
+            let verb = match op {
+                crate::devices::Op::Mount => "Mounting",
+                crate::devices::Op::Unmount => "Unmounting",
+                crate::devices::Op::Eject => "Ejecting",
+            };
+            self.set_msg(&format!("{verb} {}…", sel.label), false);
+        } else {
+            self.device_pending = None;
             self.set_msg("Background worker queue is busy; try again", true);
         }
     }
@@ -9606,6 +9712,19 @@ impl App {
                 if !r.contains(x, y) || item.header {
                     continue;
                 }
+                if item.device.is_some() {
+                    let mounted = item.device_mount.clone();
+                    self.device_sel = Some(item);
+                    if let Some(path) = mounted {
+                        self.navigate(path);
+                    } else {
+                        self.set_msg(
+                            "Device is not mounted; use Mount device from the command palette",
+                            false,
+                        );
+                    }
+                    break;
+                }
                 if let Some(cmd) = item.action {
                     self.run_command(cmd);
                 } else if let Some(i) = item.network {
@@ -9821,6 +9940,14 @@ impl App {
             let items = self.sidebar_layout();
             for (r, item) in items {
                 if r.contains(x, y) && !item.header {
+                    if item.device.is_some() {
+                        let mounted = item.device_mount.clone();
+                        self.device_sel = Some(item);
+                        if let Some(path) = mounted {
+                            self.navigate(path);
+                        }
+                        return;
+                    }
                     if let Some(i) = item.bookmark {
                         self.bookmark_sel = Some(i);
                         self.bookmark_open_new_tab();
@@ -13584,6 +13711,9 @@ impl App {
                     action: None,
                     network: None,
                     reveal: false,
+                    device: None,
+                    device_mount: None,
+                    device_eject: false,
                 });
             for item in self
                 .places
@@ -13625,6 +13755,9 @@ impl App {
                     action: None,
                     network: None,
                     reveal: false,
+                    device: None,
+                    device_mount: None,
+                    device_eject: false,
                 },
                 &mut y,
             );
@@ -13640,6 +13773,9 @@ impl App {
                 action: Some(Cmd::AddBookmark),
                 network: None,
                 reveal: false,
+                device: None,
+                device_mount: None,
+                device_eject: false,
             },
             &mut y,
         );
@@ -13655,6 +13791,9 @@ impl App {
                     action: Some(Cmd::OpenTrash),
                     network: None,
                     reveal: false,
+                    device: None,
+                    device_mount: None,
+                    device_eject: false,
                 },
                 &mut y,
             );
@@ -14545,6 +14684,46 @@ impl App {
                     // Keep the earliest unhandled instant so a burst rescans
                     // once, after the debounce window, not once per event.
                     self.fs_dirty.entry(p).or_insert_with(Instant::now);
+                }
+            }
+            Msg::Device { id, op, result } => {
+                if self.device_pending.as_ref().map(|p| p.0) != Some(id) {
+                    return;
+                }
+                let old_mount = self.device_pending.as_ref().and_then(|p| p.3.clone());
+                self.device_pending = None;
+                self.device_busy = false;
+                match result {
+                    Ok(out) => {
+                        self.sidebar_refresh = true;
+                        self.sidebar_gen = self.sidebar_gen.wrapping_add(1);
+                        match op {
+                            crate::devices::Op::Mount => {
+                                if let Some(path) = out.mount_point {
+                                    self.navigate(path);
+                                }
+                                self.set_msg(&format!("Mounted {}", out.device), false);
+                            }
+                            crate::devices::Op::Unmount | crate::devices::Op::Eject => {
+                                let cwd = self.active_tab().map(|t| t.cwd.clone());
+                                if let (Some(old), Some(cwd)) = (old_mount, cwd)
+                                    && cwd.starts_with(&old)
+                                {
+                                    let home = std::env::var_os("HOME")
+                                        .map(PathBuf::from)
+                                        .unwrap_or_else(|| PathBuf::from("/"));
+                                    self.navigate(home);
+                                }
+                                let verb = if op == crate::devices::Op::Eject {
+                                    "Ejected"
+                                } else {
+                                    "Unmounted"
+                                };
+                                self.set_msg(&format!("{verb} {}", out.device), false);
+                            }
+                        }
+                    }
+                    Err(e) => self.set_msg(&e, true),
                 }
             }
             Msg::Gvfs { id, op, result } => {
@@ -16623,6 +16802,47 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    fn device_item(device: &str, mount: Option<&str>, eject: bool) -> SidebarItem {
+        let mut item = SidebarItem::header("USB stick", Icon::Drive);
+        item.header = false;
+        item.device = Some(device.into());
+        item.device_mount = mount.map(PathBuf::from);
+        item.device_eject = eject;
+        item
+    }
+
+    #[test]
+    fn device_commands_track_the_selected_sidebar_device() {
+        let mut app = test_app(800, 600);
+        assert!(
+            app.command_reason(Cmd::MountDevice)
+                .is_some_and(|r| r.contains("Select"))
+        );
+        app.device_sel = Some(device_item("/dev/sdb1", None, true));
+        assert!(app.command_reason(Cmd::MountDevice).is_none());
+        assert!(
+            app.command_reason(Cmd::UnmountDevice)
+                .is_some_and(|r| r.contains("mounted"))
+        );
+        app.device_sel = Some(device_item("/dev/sdb1", Some("/run/media/u/USB"), true));
+        assert!(app.command_reason(Cmd::UnmountDevice).is_none());
+        assert!(app.command_reason(Cmd::EjectDevice).is_none());
+        app.device_sel = Some(device_item("/dev/sdb1", None, false));
+        assert!(app.command_reason(Cmd::EjectDevice).is_some());
+    }
+
+    #[test]
+    fn a_device_operation_is_rejected_while_another_is_running() {
+        let mut app = test_app(800, 600);
+        app.device_sel = Some(device_item("/dev/sdb1", None, true));
+        app.device_busy = true;
+        app.device_op(crate::devices::Op::Mount);
+        let (text, _, error) = app.msg.expect("status message");
+        assert!(error);
+        assert!(text.contains("already running"), "{text}");
+        assert!(app.device_pending.is_none());
+    }
+
     #[test]
     fn connect_command_prefills_the_path_editor() {
         let mut app = test_app(800, 600);
@@ -17044,6 +17264,10 @@ mod tests {
             gvfs_busy: false,
             gvfs_id: 0,
             gvfs_pending: None,
+            device_sel: None,
+            device_busy: false,
+            device_id: 0,
+            device_pending: None,
             foreign_paste_pending: false,
             text_paste_pending: false,
             op_tx,
@@ -18202,6 +18426,9 @@ pub fn menu_items() -> &'static [(Cmd, &'static str)] {
         (Cmd::AddNetworkLocation, "Add network location…"),
         (Cmd::ConnectServer, "Connect to Server…"),
         (Cmd::DisconnectServer, "Disconnect from Server"),
+        (Cmd::MountDevice, "Mount device"),
+        (Cmd::UnmountDevice, "Unmount device"),
+        (Cmd::EjectDevice, "Eject device"),
         (Cmd::DiscoverShares, "Discover network shares…"),
         (Cmd::WorkspaceSave, "Save workspace…"),
         (Cmd::WorkspaceRestore, "Restore workspace…"),
@@ -18298,9 +18525,33 @@ pub(crate) fn build_sidebar(
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("/"));
+    let mut devices = build_devices();
+    for d in crate::devices::list() {
+        if devices.iter().any(|e| {
+            e.device.as_deref() == Some(d.device.as_str())
+                || e.path == d.mount_point.clone().unwrap_or_default()
+        }) {
+            continue;
+        }
+        devices.push(SidebarItem {
+            label: d.label,
+            path: d.mount_point.clone().unwrap_or_default(),
+            icon: Icon::Drive,
+            header: false,
+            exists: d.mount_point.is_some(),
+            bookmark: None,
+            action: None,
+            network: None,
+            reveal: false,
+            device: Some(d.device),
+            device_mount: d.mount_point,
+            device_eject: d.ejectable,
+        });
+    }
+    devices.truncate(20);
     (
         build_places(&home),
-        build_devices(),
+        devices,
         build_networks(&network_paths, build_network_mounts()),
     )
 }
@@ -18319,6 +18570,9 @@ fn build_places(home: &Path) -> Vec<SidebarItem> {
             action: None,
             network: None,
             reveal: false,
+            device: None,
+            device_mount: None,
+            device_eject: false,
         });
     };
     add("Home", home.to_path_buf(), Icon::Home);
@@ -18347,6 +18601,9 @@ fn build_places(home: &Path) -> Vec<SidebarItem> {
                 action: None,
                 network: None,
                 reveal: !is_dir,
+                device: None,
+                device_mount: None,
+                device_eject: false,
             });
         }
     }
@@ -18377,6 +18634,9 @@ fn build_networks(network_paths: &[String], mount_items: Vec<SidebarItem>) -> Ve
             action: None,
             network: Some(i),
             reveal: false,
+            device: None,
+            device_mount: None,
+            device_eject: false,
         });
     }
     for item in mount_items {
@@ -18422,6 +18682,9 @@ fn build_network_mounts() -> Vec<SidebarItem> {
             action: None,
             network: None,
             reveal: false,
+            device: None,
+            device_mount: None,
+            device_eject: false,
         });
         if out.len() >= 8 {
             break;
@@ -18447,6 +18710,9 @@ fn build_network_mounts() -> Vec<SidebarItem> {
                         action: None,
                         network: None,
                         reveal: false,
+                        device: None,
+                        device_mount: None,
+                        device_eject: false,
                     });
                 }
             }
@@ -18495,6 +18761,9 @@ fn build_devices() -> Vec<SidebarItem> {
             action: None,
             network: None,
             reveal: false,
+            device: None,
+            device_mount: None,
+            device_eject: false,
         });
         if out.len() >= 8 {
             break;

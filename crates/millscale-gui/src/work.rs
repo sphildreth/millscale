@@ -73,6 +73,12 @@ pub enum Msg {
     /// request is not preemptible (a blocked kernel call cannot be cancelled),
     /// but the UI reports the condition instead of waiting silently forever.
     WorkerStalled { pool: &'static str, seconds: u64 },
+    /// Completion of one bounded removable-device operation.
+    Device {
+        id: u64,
+        op: crate::devices::Op,
+        result: Result<crate::devices::Outcome, String>,
+    },
     /// Completion of one bounded GVFS connect/disconnect operation.
     Gvfs {
         id: u64,
@@ -109,6 +115,12 @@ enum AuxReq {
         id: u64,
         op: crate::gvfs::Op,
         target: String,
+    },
+    Device {
+        id: u64,
+        op: crate::devices::Op,
+        device: String,
+        mount_point: Option<PathBuf>,
     },
 }
 
@@ -643,6 +655,18 @@ impl Work {
                                         return;
                                     }
                                 }
+                                AuxReq::Device {
+                                    id,
+                                    op,
+                                    device,
+                                    mount_point,
+                                } => {
+                                    let result =
+                                        crate::devices::run(op, &device, mount_point.as_deref());
+                                    if tx.send(Msg::Device { id, op, result }).is_err() {
+                                        return;
+                                    }
+                                }
                             }
                         }
                     }));
@@ -752,6 +776,24 @@ impl Work {
     /// Rebuild the sidebar without touching the UI thread. At most one build
     /// is in flight; a slow mount therefore delays only the sidebar contents,
     /// never input or first paint.
+    /// Submit one removable-device operation. The caller enforces one-at-a-time.
+    pub fn device(
+        &self,
+        id: u64,
+        op: crate::devices::Op,
+        device: String,
+        mount_point: Option<PathBuf>,
+    ) -> bool {
+        self.aux_tx
+            .send(AuxReq::Device {
+                id,
+                op,
+                device,
+                mount_point,
+            })
+            .is_ok()
+    }
+
     /// Submit one GVFS operation. The caller enforces one-at-a-time.
     pub fn gvfs(&self, id: u64, op: crate::gvfs::Op, target: String) -> bool {
         self.aux_tx.send(AuxReq::Gvfs { id, op, target }).is_ok()

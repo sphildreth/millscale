@@ -157,6 +157,20 @@ effective on a Millscale-owned cache.
   If your terminal ignores its inherited working directory, use the configured
   override or report the terminal name and version.
 
+## A removable device does not appear or will not mount
+
+- The Devices section is a snapshot from `lsblk`/GVFS; reconnect the device or
+  invoke a device command to rebuild the sidebar. There is no continuous poll.
+- **Mount device** reports a missing `udisksctl`/GVFS helper or the PolicyKit
+  error. Install `udisks2` and the matching GVFS backend; authentication is
+  handled by the desktop, not by Millscale.
+- "Device is busy" means a process still has files open. Close it and retry;
+  Millscale never force-unmounts or powers off a busy device.
+- Phones/cameras need their MTP/PTP mode enabled and the GVFS MTP backend
+  installed. Unlocking the device is often required before it appears.
+- A mount that cannot complete within 25 seconds is cancelled and reported as a
+  timeout; the worker is not left running.
+
 ## Connect to Server fails or hangs
 
 - The status line reports the GVFS error when authentication, DNS or the server
