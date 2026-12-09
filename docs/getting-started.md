@@ -10,7 +10,7 @@ selection to the `TARGET →` pane.
 | Region | What it does |
 |---|---|
 | Toolbar | Back/forward/up/home, breadcrumb/path, filter, list/grid, layout, palette, settings, menu |
-| Sidebar | Places, labelled bookmarks and mounted local devices; collapse with `Ctrl+B` |
+| Sidebar | Places, labelled bookmarks and mounted local devices; discovery and availability are probed on a worker, so a slow mount cannot freeze the window; collapse with `Ctrl+B` |
 | Pane tab strip | Independent tabs per pane; `+` creates a tab; `×` closes one |
 | Pane breadcrumb | Click a segment to navigate; click the current segment or empty tail for path entry |
 | Pane footer | Item count, filter state, selected count/size, current thumbnail size |

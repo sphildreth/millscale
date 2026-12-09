@@ -73,6 +73,14 @@ pub enum Msg {
     /// request is not preemptible (a blocked kernel call cannot be cancelled),
     /// but the UI reports the condition instead of waiting silently forever.
     WorkerStalled { pool: &'static str, seconds: u64 },
+    /// Rebuilt sidebar sections. Building them reads `/proc/self/mounts` and
+    /// probes mount paths, so it runs here rather than in `App::new`.
+    Sidebar {
+        generation: u64,
+        places: Vec<crate::app::SidebarItem>,
+        devices: Vec<crate::app::SidebarItem>,
+        networks: Vec<crate::app::SidebarItem>,
+    },
 }
 
 enum AuxReq {
@@ -86,6 +94,10 @@ enum AuxReq {
     Terminal {
         dir: PathBuf,
         program: Option<PathBuf>,
+    },
+    BuildSidebar {
+        generation: u64,
+        network_paths: Vec<String>,
     },
 }
 
@@ -290,6 +302,7 @@ pub struct Work {
     pending_meta: Arc<AtomicUsize>,
     pending_text: Arc<AtomicUsize>,
     pending_probe: Arc<AtomicUsize>,
+    pending_sidebar: Arc<AtomicUsize>,
     shutdown: Arc<AtomicBool>,
     pub scan_cap: usize,
     pub meta_cap: usize,
@@ -532,6 +545,7 @@ impl Work {
         }
 
         let pending_probe = Arc::new(AtomicUsize::new(0));
+        let pending_sidebar = Arc::new(AtomicUsize::new(0));
         let (aux_tx, aux_rx) = mpsc::channel::<AuxReq>();
         let aux_rx = Arc::new(Mutex::new(aux_rx));
         let aux_monitor = Arc::new(PoolMonitor::new(
@@ -581,6 +595,24 @@ impl Work {
                                         return;
                                     }
                                 }
+                                AuxReq::BuildSidebar {
+                                    generation,
+                                    network_paths,
+                                } => {
+                                    let (places, devices, networks) =
+                                        crate::app::build_sidebar(network_paths);
+                                    if tx
+                                        .send(Msg::Sidebar {
+                                            generation,
+                                            places,
+                                            devices,
+                                            networks,
+                                        })
+                                        .is_err()
+                                    {
+                                        return;
+                                    }
+                                }
                                 AuxReq::Terminal { dir, program } => {
                                     let result =
                                         crate::terminal::spawn_in(&dir, program.as_deref());
@@ -616,6 +648,7 @@ impl Work {
                 pending_meta,
                 pending_text,
                 pending_probe,
+                pending_sidebar,
                 shutdown,
                 scan_cap,
                 meta_cap,
@@ -691,6 +724,35 @@ impl Work {
 
     pub fn mark_probe_done(&self) {
         self.pending_probe.fetch_sub(1, Ordering::Relaxed);
+    }
+
+    /// Rebuild the sidebar without touching the UI thread. At most one build
+    /// is in flight; a slow mount therefore delays only the sidebar contents,
+    /// never input or first paint.
+    pub fn build_sidebar(&self, generation: u64, network_paths: Vec<String>) -> bool {
+        if self.pending_sidebar.load(Ordering::Relaxed) > 0 {
+            return false;
+        }
+        self.pending_sidebar.fetch_add(1, Ordering::Relaxed);
+        if self
+            .aux_tx
+            .send(AuxReq::BuildSidebar {
+                generation,
+                network_paths,
+            })
+            .is_err()
+        {
+            self.pending_sidebar.fetch_sub(1, Ordering::Relaxed);
+            return false;
+        }
+        true
+    }
+
+    pub fn mark_sidebar_done(&self) {
+        // A synthetic or already-failed request must not wrap the counter.
+        let _ = self
+            .pending_sidebar
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1));
     }
 
     pub fn import_bookmarks(&self, generation: u64) -> bool {

@@ -1721,6 +1721,8 @@ pub struct App {
     pub devices: Vec<SidebarItem>,
     pub networks: Vec<SidebarItem>,
     pub places: Vec<SidebarItem>,
+    sidebar_gen: u64,
+    sidebar_refresh: bool,
     /// Availability aligned with `cfg.bookmarks`; `None` while probing.
     pub bookmark_avail: Vec<Option<bool>>,
     pub workspaces: crate::workspaces::WorkspaceStore,
@@ -1973,6 +1975,8 @@ impl App {
             devices: Vec::new(),
             networks: Vec::new(),
             places: Vec::new(),
+            sidebar_gen: 1,
+            sidebar_refresh: true,
             bookmark_avail: Vec::new(),
             workspaces: if isolated {
                 crate::workspaces::WorkspaceStore::default()
@@ -2025,9 +2029,9 @@ impl App {
             scripted_done: false,
         };
 
-        app.places = build_places(&home);
-        app.devices = build_devices();
-        app.networks = build_networks(&app.cfg, build_network_mounts());
+        // The sidebar reads mount tables and probes mount paths. That work is
+        // scheduled onto the auxiliary pool below, so a hung network mount
+        // cannot delay first paint or the first input.
         app.bookmark_avail = vec![None; app.cfg.bookmarks.len()];
         app.bookmark_refresh = !app.cfg.bookmarks.is_empty();
         if let Some(c) = &app.cache
@@ -5382,7 +5386,8 @@ impl App {
         if let Err(e) = self.cfg.save() {
             self.set_msg(&format!("could not save configuration: {e}"), true);
         }
-        self.networks = build_networks(&self.cfg, build_network_mounts());
+        self.sidebar_gen = self.sidebar_gen.wrapping_add(1);
+        self.sidebar_refresh = true;
         self.invalidate_all();
         self.set_msg(&format!("Added {text} to Network"), false);
     }
@@ -5401,7 +5406,8 @@ impl App {
         if let Err(e) = self.cfg.save() {
             self.set_msg(&format!("could not save configuration: {e}"), true);
         }
-        self.networks = build_networks(&self.cfg, build_network_mounts());
+        self.sidebar_gen = self.sidebar_gen.wrapping_add(1);
+        self.sidebar_refresh = true;
         self.invalidate_all();
         self.set_msg(&format!("Removed {removed} from Network"), false);
     }
@@ -12779,6 +12785,16 @@ impl App {
                 }
             }
         }
+        // The sidebar is built on the aux pool; a dead mount delays only the
+        // section contents, never the window.
+        if self.sidebar_refresh
+            && self
+                .work
+                .build_sidebar(self.sidebar_gen, self.cfg.network_paths.clone())
+        {
+            self.sidebar_refresh = false;
+            did = true;
+        }
         // Bookmark availability is a cached, bounded probe. It runs here so a
         // dead network mount occupies a worker instead of the UI thread.
         if self.bookmark_refresh && !self.cfg.bookmarks.is_empty() {
@@ -13157,6 +13173,20 @@ impl App {
                     // Keep the earliest unhandled instant so a burst rescans
                     // once, after the debounce window, not once per event.
                     self.fs_dirty.entry(p).or_insert_with(Instant::now);
+                }
+            }
+            Msg::Sidebar {
+                generation,
+                places,
+                devices,
+                networks,
+            } => {
+                self.work.mark_sidebar_done();
+                if generation == self.sidebar_gen {
+                    self.places = places;
+                    self.devices = devices;
+                    self.networks = networks;
+                    self.invalidate_all();
                 }
             }
             Msg::WorkerFailed { pool, detail } => {
@@ -14913,6 +14943,33 @@ mod tests {
     }
 
     #[test]
+    fn sidebar_message_populates_sections_and_ignores_stale_generations() {
+        let mut app = test_app(1200, 800);
+        let item = SidebarItem::header("Test", Icon::Folder);
+        let generation = app.sidebar_gen;
+        app.handle_msg(Msg::Sidebar {
+            generation,
+            places: vec![item],
+            devices: Vec::new(),
+            networks: Vec::new(),
+        });
+        assert_eq!(app.places.len(), 1);
+        assert!(app.places[0].header);
+
+        app.handle_msg(Msg::Sidebar {
+            generation: generation.wrapping_sub(1),
+            places: Vec::new(),
+            devices: Vec::new(),
+            networks: Vec::new(),
+        });
+        assert_eq!(
+            app.places.len(),
+            1,
+            "a stale build must not clear the sidebar"
+        );
+    }
+
+    #[test]
     fn settled_thumbs_and_quick_look_compute_infinite_wait_timeout() {
         let mut app = test_app(900, 700);
         install_test_entries(&mut app, &["a.jpg", "b.jpg"]);
@@ -15131,6 +15188,8 @@ mod tests {
             devices: Vec::new(),
             networks: Vec::new(),
             places: Vec::new(),
+            sidebar_gen: 1,
+            sidebar_refresh: false,
             bookmark_avail: Vec::new(),
             workspaces: crate::workspaces::WorkspaceStore::default(),
             bookmark_sel: None,
@@ -16343,6 +16402,21 @@ pub struct Chrome {
 
 // ---------------------------------------------------------------- places
 
+/// Build every sidebar section off the UI thread. This is the only caller of
+/// the mount-table parser and the mount-path probes on the startup path.
+pub(crate) fn build_sidebar(
+    network_paths: Vec<String>,
+) -> (Vec<SidebarItem>, Vec<SidebarItem>, Vec<SidebarItem>) {
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/"));
+    (
+        build_places(&home),
+        build_devices(),
+        build_networks(&network_paths, build_network_mounts()),
+    )
+}
+
 fn build_places(home: &Path) -> Vec<SidebarItem> {
     let mut out = Vec::new();
     let mut add = |label: &str, path: PathBuf, icon: Icon| {
@@ -16385,11 +16459,11 @@ fn current_uid() -> Option<std::ffi::OsString> {
     line.split_whitespace().nth(1).map(std::ffi::OsString::from)
 }
 
-fn build_networks(cfg: &crate::config::Config, mount_items: Vec<SidebarItem>) -> Vec<SidebarItem> {
+fn build_networks(network_paths: &[String], mount_items: Vec<SidebarItem>) -> Vec<SidebarItem> {
     // Manual locations ship first and are the ones the user can remove;
     // discovered mounts and GVFS entries stay read-only.
     let mut out: Vec<SidebarItem> = Vec::new();
-    for (i, raw) in cfg.network_paths.iter().enumerate() {
+    for (i, raw) in network_paths.iter().enumerate() {
         let path = PathBuf::from(raw);
         if !path.is_absolute() {
             continue;
