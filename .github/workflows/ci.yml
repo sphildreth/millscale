@@ -40,7 +40,7 @@ jobs:
       - name: Install build dependencies
         run: |
           dnf install -y gcc gcc-c++ make pkgconf-pkg-config wayland-devel \
-            libxkbcommon-devel openssl-devel git curl python3
+            libxkbcommon-devel openssl-devel git curl python3 diffutils
       - name: Install stable Rust with clippy and rustfmt
         run: |
           curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
