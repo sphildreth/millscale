@@ -4191,6 +4191,11 @@ mod tests {
 
     #[test]
     fn failed_copy_does_not_remove_the_move_source() {
+        // root bypasses mode bits; these fixtures need a permission failure.
+        if millscale_io::fs::geteuid() == 0 {
+            eprintln!("skipping read-only destination test as root");
+            return;
+        }
         use std::os::unix::fs::PermissionsExt;
         let root = temp("readonly");
         let src = root.join("src.txt");
@@ -4976,6 +4981,11 @@ mod tests {
 
     #[test]
     fn failed_copy_leaves_no_partial_temporary_at_the_destination() {
+        // root bypasses mode bits; these fixtures need a permission failure.
+        if millscale_io::fs::geteuid() == 0 {
+            eprintln!("skipping read-only destination test as root");
+            return;
+        }
         use std::os::unix::fs::PermissionsExt;
         let root = temp("no-temp");
         let src = root.join("src");
@@ -5016,6 +5026,11 @@ mod tests {
     /// source, and a failure must leave the source byte-identical.
     #[test]
     fn cross_filesystem_move_preserves_source_on_failure_and_metadata_on_success() {
+        // root bypasses mode bits; these fixtures need a permission failure.
+        if millscale_io::fs::geteuid() == 0 {
+            eprintln!("skipping read-only destination test as root");
+            return;
+        }
         use std::os::unix::fs::MetadataExt;
         let here = std::env::temp_dir();
         let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
