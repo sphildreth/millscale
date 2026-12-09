@@ -413,16 +413,18 @@ pub enum ThemeId {
     BreezeDark,
     CommanderClassic,
     Nordic,
+    HighContrast,
 }
 
 impl ThemeId {
-    pub const ALL: [ThemeId; 6] = [
+    pub const ALL: [ThemeId; 7] = [
         ThemeId::Graphite,
         ThemeId::Light,
         ThemeId::MidnightCommander,
         ThemeId::BreezeDark,
         ThemeId::CommanderClassic,
         ThemeId::Nordic,
+        ThemeId::HighContrast,
     ];
 
     pub fn key(self) -> &'static str {
@@ -433,6 +435,7 @@ impl ThemeId {
             ThemeId::BreezeDark => "breeze-dark",
             ThemeId::CommanderClassic => "commander-classic",
             ThemeId::Nordic => "nordic",
+            ThemeId::HighContrast => "high-contrast",
         }
     }
 
@@ -444,6 +447,7 @@ impl ThemeId {
             ThemeId::BreezeDark => "Breeze-inspired Dark",
             ThemeId::CommanderClassic => "Commander Classic",
             ThemeId::Nordic => "Nordic",
+            ThemeId::HighContrast => "High Contrast",
         }
     }
 
@@ -455,6 +459,7 @@ impl ThemeId {
             "breeze-dark" | "breeze" => Some(ThemeId::BreezeDark),
             "commander-classic" | "commander" => Some(ThemeId::CommanderClassic),
             "nordic" | "nord" => Some(ThemeId::Nordic),
+            "high-contrast" | "highcontrast" | "hc" => Some(ThemeId::HighContrast),
             _ => None,
         }
     }
@@ -467,6 +472,7 @@ impl ThemeId {
             ThemeId::BreezeDark => Palette::breeze_dark(),
             ThemeId::CommanderClassic => Palette::commander(),
             ThemeId::Nordic => Palette::nordic(),
+            ThemeId::HighContrast => Palette::high_contrast(),
         }
     }
 }
@@ -680,6 +686,41 @@ impl Palette {
             c_archive: rgb(0xff, 0xd7, 0x00),
             c_doc: rgb(0xdc, 0xdc, 0xdc),
             c_link: rgb(0x00, 0xff, 0xff),
+        }
+    }
+    fn high_contrast() -> Self {
+        Self {
+            window: rgb(0x00, 0x00, 0x00),
+            logo_plate: rgb(0x00, 0x00, 0x00),
+            pane: rgb(0x00, 0x00, 0x00),
+            pane_alt: rgb(0x0a, 0x0a, 0x0a),
+            elevated: rgb(0x1a, 0x1a, 0x1a),
+            hover: rgb(0x33, 0x33, 0x33),
+            border: rgb(0xff, 0xff, 0xff),
+            border_strong: rgb(0xff, 0xff, 0xff),
+            text: rgb(0xff, 0xff, 0xff),
+            brand_silver: rgb(0xff, 0xff, 0xff),
+            text_dim: rgb(0xff, 0xff, 0xff),
+            text_faint: rgb(0xff, 0xff, 0xff),
+            orange: rgb(0xff, 0xff, 0x00),
+            orange_hover: rgb(0xff, 0xff, 0x66),
+            orange_soft: rgb(0x33, 0x33, 0x00),
+            orange_text: rgb(0xff, 0xff, 0x66),
+            focus: rgb(0xff, 0xff, 0x00),
+            sel_row: rgb(0x00, 0x00, 0xaa),
+            sel_text: rgb(0xff, 0xff, 0xff),
+            sel_muted: rgb(0x00, 0x00, 0x55),
+            sel_muted_text: rgb(0xff, 0xff, 0xff),
+            err: rgb(0xff, 0x55, 0x55),
+            warn: rgb(0xff, 0xff, 0x00),
+            ok: rgb(0x00, 0xff, 0x88),
+            c_dir: rgb(0xff, 0xff, 0x00),
+            c_image: rgb(0x66, 0xcc, 0xff),
+            c_video: rgb(0xff, 0x99, 0xff),
+            c_audio: rgb(0x00, 0xff, 0x88),
+            c_archive: rgb(0xff, 0xcc, 0x66),
+            c_doc: rgb(0xff, 0xff, 0xff),
+            c_link: rgb(0x66, 0xff, 0xff),
         }
     }
     fn nordic() -> Self {

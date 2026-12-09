@@ -1790,7 +1790,14 @@ impl App {
         };
         let mut cfg = cfg;
         let mut warns = warns;
-        crate::theme::set_theme(cfg.theme);
+        let theme = if cfg.contrast == crate::config::Contrast::High
+            || (cfg.contrast == crate::config::Contrast::Auto && desktop_high_contrast())
+        {
+            crate::theme::ThemeId::HighContrast
+        } else {
+            cfg.theme
+        };
+        crate::theme::set_theme(theme);
         if let Some(scale) = args.ui_scale {
             cfg.ui_scale = Some(scale.clamp(1.0, 2.5));
         }
@@ -14520,6 +14527,26 @@ fn path_text(p: &Path) -> String {
     bytes_text(p.as_os_str().as_bytes())
 }
 
+/// Whether the desktop or an explicit environment override asks for a
+/// high-contrast presentation. GTK exposes the theme name; a forced-colours
+/// desktop without that name can set `MILLSCALE_HIGH_CONTRAST=1`.
+fn desktop_high_contrast() -> bool {
+    let forced = std::env::var_os("MILLSCALE_HIGH_CONTRAST")
+        .map(|v| {
+            let v = v.to_string_lossy().to_ascii_lowercase();
+            !v.is_empty() && v != "0" && v != "false" && v != "no"
+        })
+        .unwrap_or(false);
+    desktop_high_contrast_from(std::env::var("GTK_THEME").ok().as_deref(), forced)
+}
+
+fn desktop_high_contrast_from(gtk_theme: Option<&str>, forced: bool) -> bool {
+    forced
+        || gtk_theme
+            .map(|v| v.to_ascii_lowercase().contains("highcontrast"))
+            .unwrap_or(false)
+}
+
 fn app_show_metrics(cfg: &Config) -> bool {
     cfg.diagnostics
 }
@@ -15192,6 +15219,14 @@ mod tests {
             0,
             "Type sorting depends on filename extension, not statx"
         );
+    }
+
+    #[test]
+    fn high_contrast_is_detected_from_the_desktop_or_an_override() {
+        assert!(desktop_high_contrast_from(Some("HighContrast"), false));
+        assert!(desktop_high_contrast_from(Some("Adwaita:dark"), true));
+        assert!(!desktop_high_contrast_from(Some("Adwaita:dark"), false));
+        assert!(!desktop_high_contrast_from(None, false));
     }
 
     #[test]

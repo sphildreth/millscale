@@ -1,6 +1,6 @@
 # Themes
 
-Millscale ships six semantic palettes. A theme changes colours only; layout,
+Millscale ships seven semantic palettes. A theme changes colours only; layout,
 typography and icon geometry are identical.
 
 | Theme | Config value | Character |
@@ -11,6 +11,7 @@ typography and icon geometry are identical.
 | Breeze-inspired Dark | `breeze-dark` | Neutral dark surfaces with a blue accent |
 | Commander Classic | `commander-classic` | Black/charcoal panels with a cyan/yellow commander accent |
 | Nordic | `nordic` | Nord-style blue-grey surfaces with a cool cyan accent |
+| High Contrast | `high-contrast` | Black surfaces, white text, yellow focus/accent and blue selection; selected automatically when the desktop reports a high-contrast theme |
 
 ## Switching
 
@@ -37,5 +38,7 @@ stays legible on Light as well as the dark themes.
 Selection, focus, warning, error and success states have dedicated palette
 entries. An automated WCAG-AA check covers body/dim/accent/category text on all
 semantic surfaces, faint/disabled text, focus indicators and selected text for
-all six themes. Desktop high-contrast/forced-colours integration is not
-implemented or tested; see `design/ACCESSIBILITY.md`.
+all seven themes. The High Contrast palette is selected when
+`contrast = high` is configured, `MILLSCALE_HIGH_CONTRAST` is set, or
+`GTK_THEME` contains `HighContrast` under the default `contrast = auto`.
+See `design/ACCESSIBILITY.md`.

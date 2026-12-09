@@ -171,6 +171,33 @@ impl WindowPlacement {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Contrast {
+    /// Follow the desktop's high-contrast preference when it can be detected.
+    #[default]
+    Auto,
+    Normal,
+    High,
+}
+
+impl Contrast {
+    pub fn key(self) -> &'static str {
+        match self {
+            Contrast::Auto => "auto",
+            Contrast::Normal => "normal",
+            Contrast::High => "high",
+        }
+    }
+    pub fn from_key(v: &str) -> Option<Self> {
+        match v {
+            "auto" => Some(Contrast::Auto),
+            "normal" => Some(Contrast::Normal),
+            "high" => Some(Contrast::High),
+            _ => None,
+        }
+    }
+}
+
 /// What Millscale does with its own files after an *outgoing* drag-and-drop
 /// gesture that the destination negotiated as a **move**. The destination has
 /// already taken its copy by the time Millscale learns the gesture succeeded,
@@ -293,6 +320,7 @@ pub struct Config {
     pub text_scale: TextScale,
     /// Runtime semantic palette; defaults to Graphite.
     pub theme: ThemeId,
+    pub contrast: Contrast,
     pub thumb_size: ThumbSize,
     /// Editable logical image boxes for the five presets.
     pub thumb_presets: [[i32; 2]; 5],
@@ -406,6 +434,7 @@ impl Default for Config {
             density: Density::Normal,
             text_scale: TextScale::Normal,
             theme: ThemeId::Graphite,
+            contrast: Contrast::Auto,
             thumb_size: ThumbSize::Medium,
             thumb_presets: [[112, 84], [150, 112], [186, 140], [221, 166], [320, 240]],
             ui_scale: None,
@@ -551,6 +580,10 @@ impl Config {
                 }
                 "theme" => match ThemeId::from_key(v) {
                     Some(t) => cfg.theme = t,
+                    None => bad(&mut warnings),
+                },
+                "contrast" => match Contrast::from_key(v) {
+                    Some(c) => cfg.contrast = c,
                     None => bad(&mut warnings),
                 },
                 "text_scale" => {
@@ -800,6 +833,7 @@ impl Config {
             }
         ));
         s.push_str(&format!("theme = {}\n", self.theme.key()));
+        s.push_str(&format!("contrast = {}\n", self.contrast.key()));
         s.push_str(&format!(
             "text_scale = {}\n",
             match self.text_scale {
@@ -1368,6 +1402,31 @@ mod tests {
                 PathBuf::from("/tmp")
             )]
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn contrast_round_trips_and_rejects_unknown_values() {
+        let dir = std::env::temp_dir().join(format!("ms-cfg-contrast-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config");
+        let mut cfg = Config {
+            contrast: Contrast::High,
+            ..Config::default()
+        };
+        cfg.save_to(&path).unwrap();
+        let (got, warns) = Config::load_from(&path);
+        assert!(warns.is_empty(), "{warns:?}");
+        assert_eq!(got.contrast, Contrast::High);
+        cfg.contrast = Contrast::Auto;
+        cfg.save_to(&path).unwrap();
+        let (got, _) = Config::load_from(&path);
+        assert_eq!(got.contrast, Contrast::Auto);
+        std::fs::write(&path, "version = 3\ncontrast = sideways\n").unwrap();
+        let (got, warns) = Config::load_from(&path);
+        assert_eq!(got.contrast, Contrast::Auto);
+        assert!(!warns.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

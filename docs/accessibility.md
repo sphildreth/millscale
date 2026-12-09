@@ -35,10 +35,13 @@ what is not.
   support.
 - **IME and complex text input:** text fields accept Latin keysyms; candidate
   windows, dead-key composition and bidirectional text are not implemented.
-- **Theme/high-contrast:** six semantic themes are available (see
+- **Theme/high-contrast:** seven semantic themes are available (see
   [themes.md](themes.md)); automated WCAG-AA semantic-pair contrast checks pass
-  for all palettes. Desktop high-contrast and reduced-motion preferences are not
-  read and forced-colours integration remains untested.
+  for all palettes. A High Contrast palette is selected automatically when
+  `GTK_THEME` reports `HighContrast` (or `MILLSCALE_HIGH_CONTRAST` is set), and
+  can be forced with `contrast = high`. Reduced-motion is satisfied by the
+  absence of animations; desktop forced-colours beyond the GTK theme name is
+  still untested.
 
 These limitations are tracked in `design/ACCESSIBILITY.md`; they are not silently
 treated as complete.

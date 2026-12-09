@@ -46,7 +46,7 @@ thumbnailer is used at runtime.
 The supported media matrix, core file operations, Trash, archive
 compression/extraction, mounted-network browsing, native X11/Wayland backends,
 external file drag-and-drop, live change notifications, text/Markdown/JSON
-viewers and six semantic themes are implemented. Browsing, previews, thumbnails,
+viewers and seven semantic themes are implemented. Browsing, previews, thumbnails,
 selection, panes, tabs, bookmarks, independent sorting, continuous thumbnail
 sizing, URI and path clipboard commands, window placement, terminal launch and the
 keyboard/customization system are enabled. File operations are conflict-aware,
@@ -88,9 +88,11 @@ qualification evidence and remaining gaps are tracked in
   render Markdown (including offline Mermaid diagrams), JSON tree/pretty/raw,
   JSONL, highlighted source and bounded plain text, with exact-source copy.
   A read-only Properties dialog is available on `Ctrl+I`.
-- **Six semantic themes.** Graphite, Light, Midnight Commander Classic,
-  Breeze-inspired Dark, Commander Classic and Nordic, switchable live in Settings
-  and persisted in `config`.
+- **Seven semantic themes.** Graphite, Light, Midnight Commander Classic,
+  Breeze-inspired Dark, Commander Classic, Nordic and High Contrast, switchable
+  live in Settings and persisted in `config`. High Contrast is selected
+  automatically when the desktop reports a high-contrast theme, or explicitly
+  with `contrast = high`.
 - **One command system.** Keyboard, F-key strip, menus, context menu and command
   palette (`Ctrl+K`) share one registry, with Millscale, Classic Commander, Linux
   Desktop and Custom profiles, editable bindings, conflict resolution and

@@ -29,6 +29,7 @@ The file is a small `key = value` format. Escape sequences in bookmark paths use
 version = 3
 activation = system
 theme = graphite
+contrast = auto
 start_location = last-session
 restore_session = true
 show_hidden = false
@@ -104,7 +105,10 @@ outgoing drags negotiate Copy only, so this setting has no effect there.
 defaults are 8 and 9. Wayland maps Linux `BTN_SIDE`/`BTN_EXTRA` (0x113/0x114) to
 the same 8/9 defaults, and Settings captures either backend's button numbers. A
 duplicate pair is corrected to forward=9 with a warning.
-`terminal` and `editor` are absolute executable paths. Preset dimensions are `WIDTHxHEIGHT` in logical
+`contrast` is `auto`, `normal` or `high`. `auto` selects the High Contrast
+palette when `GTK_THEME` contains `HighContrast` or `MILLSCALE_HIGH_CONTRAST`
+is set; `normal` never overrides the selected theme. `terminal` and `editor`
+are absolute executable paths. Preset dimensions are `WIDTHxHEIGHT` in logical
 pixels, each 48–512. The final empty override deliberately leaves Diagnostics
 unassigned. Inline comments are not supported; lines beginning with `#` are
 ignored.
