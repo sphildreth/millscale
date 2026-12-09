@@ -2610,6 +2610,7 @@ impl App {
             Cmd::Rename => self.prompt_rename(),
             Cmd::BatchRename => self.prompt_batch_rename(),
             Cmd::NewFolder => self.start_edit_with_text(EditTarget::NewFolder, String::new()),
+            Cmd::CleanTemp => self.clean_temp(),
             Cmd::Copy => self.prompt_transfer(false),
             Cmd::Move => self.prompt_transfer(true),
             Cmd::PasteFiles => self.paste_clipboard(),
@@ -5603,6 +5604,26 @@ impl App {
         }
     }
 
+    fn clean_temp(&mut self) {
+        let Some(tab) = self.active_tab() else {
+            return;
+        };
+        if tab.cwd.as_os_str().is_empty() {
+            self.set_msg("No directory to scan", true);
+            return;
+        }
+        let dir = tab.cwd.clone();
+        let handle = crate::ops::start_temp_scan(dir, self.op_tx.clone(), self.work.notify());
+        self.progress = Some(OpProgress {
+            done: 0,
+            total: 1,
+            current: "Scanning for stale temporary files…".into(),
+            handle,
+        });
+        self.overlay = Overlay::Operation;
+        self.invalidate_all();
+    }
+
     fn start_plan(&mut self, plan: crate::ops::Plan) {
         let waker = self.x.waker();
         let notify: Option<crate::platform::Notify> = Some(Arc::new(move || waker.wake()));
@@ -5788,6 +5809,39 @@ impl App {
                 completed,
                 error,
             } => self.handle_journal_done(direction, entry, completed, error),
+            crate::ops::Msg::TempCandidates { dir, files, error } => {
+                self.progress = None;
+                self.overlay = Overlay::None;
+                if let Some(error) = error {
+                    self.set_msg(&format!("cannot scan for temporary files: {error}"), true);
+                    self.invalidate_all();
+                    return;
+                }
+                if files.is_empty() {
+                    self.set_msg(
+                        &format!("No stale temporary files in {}", dir.display()),
+                        false,
+                    );
+                    self.invalidate_all();
+                    return;
+                }
+                let count = files.len();
+                let bytes: u64 = files.iter().map(|(_, size)| size).sum();
+                let paths: Vec<PathBuf> = files.into_iter().map(|(path, _)| path).collect();
+                self.confirm = Some(ConfirmState {
+                    title: "Delete stale temporary files".into(),
+                    detail: format!(
+                        "{count} file(s), {bytes} bytes left by an interrupted Millscale operation in {}. Deleting them is permanent.",
+                        dir.display()
+                    ),
+                    confirm_label: "Delete",
+                    plan: Some(crate::ops::Plan::delete(paths)),
+                    empty_trash: false,
+                    delete_trash: false,
+                });
+                self.overlay = Overlay::Confirm;
+                self.invalidate_all();
+            }
         }
     }
 
@@ -14940,6 +14994,21 @@ mod tests {
         let (text, error) = app.status_text().expect("stall status");
         assert!(text.contains("metadata") && text.contains("301"), "{text}");
         assert!(error);
+    }
+
+    #[test]
+    fn temp_candidates_open_a_permanent_delete_confirmation() {
+        let mut app = test_app(1200, 800);
+        app.handle_op_msg(crate::ops::Msg::TempCandidates {
+            dir: PathBuf::from("/tmp"),
+            files: vec![(PathBuf::from("/tmp/.a.millscale-1-0.tmp"), 12)],
+            error: None,
+        });
+        assert!(matches!(app.overlay, Overlay::Confirm));
+        let confirm = app.confirm.as_ref().expect("confirmation state");
+        assert_eq!(confirm.confirm_label, "Delete");
+        assert!(confirm.detail.contains("12 bytes"), "{}", confirm.detail);
+        assert!(confirm.plan.is_some());
     }
 
     #[test]

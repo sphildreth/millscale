@@ -172,6 +172,15 @@ effective on a Millscale-owned cache.
 - The F-key strip, diagnostics sampling and sidebar devices do not poll the
   filesystem continuously; there is no background indexer.
 
+## Stale temporary files
+
+An interrupted copy, archive write or batch rename can leave a hidden
+`.name.millscale-PID-N.tmp` or `.millscale-rename-PID-...` sibling. Run
+**Clean temporary files…** from the command palette or the File menu on the
+affected folder. Millscale only considers regular files owned by you, older
+than an hour, whose recorded process is gone; it never follows symlinks, scans
+one directory at a time, and always asks before the permanent delete.
+
 ## A background worker failed
 
 Directory scans, metadata batches, previews and file operations run on

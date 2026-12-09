@@ -18,8 +18,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
 
-#[cfg(test)]
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use flate2::Compression;
 use flate2::write::GzEncoder;
@@ -461,6 +460,13 @@ pub enum Msg {
         token: u64,
         index: u64,
         result: Result<ArchivePreview, String>,
+    },
+    /// Stale Millscale temporary files found in one directory. The UI always
+    /// confirms before deleting them.
+    TempCandidates {
+        dir: PathBuf,
+        files: Vec<(PathBuf, u64)>,
+        error: Option<String>,
     },
 }
 
@@ -1949,6 +1955,86 @@ fn ensure_trash_layout(root: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// A temporary file is only considered stale after an hour. A live PID or the
+/// current process is never included, and the scan is one directory deep.
+const TEMP_STALE_AFTER: Duration = Duration::from_secs(3600);
+
+/// Scan `dir` for Millscale's own abandoned temporary files.
+///
+/// Two shapes exist: `.{name}.millscale-{pid}-{n}.tmp` from copy/archive writes
+/// and `.millscale-rename-{pid}-{index}-{attempt}` from batch rename. Only
+/// regular files owned by the current user, older than [`TEMP_STALE_AFTER`],
+/// whose recorded process is gone are returned. Symlinks are never followed.
+fn stale_temp_candidates(dir: &Path) -> Result<Vec<(PathBuf, u64)>, String> {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let uid = millscale_io::fs::geteuid();
+    let current = std::process::id();
+    let mut out = Vec::new();
+    let entries = fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(pid) = temp_owner_pid(&name.to_string_lossy()) else {
+            continue;
+        };
+        if pid == current || Path::new("/proc").join(pid.to_string()).exists() {
+            continue;
+        }
+        let path = entry.path();
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if !meta.file_type().is_file() || meta.uid() != uid {
+            continue;
+        }
+        let age = now.saturating_sub(meta.mtime());
+        if age < TEMP_STALE_AFTER.as_secs() as i64 {
+            continue;
+        }
+        out.push((path, meta.len()));
+    }
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(out)
+}
+
+/// The PID encoded in one of Millscale's temporary names, if it is one.
+fn temp_owner_pid(name: &str) -> Option<u32> {
+    let rest = if let Some(rest) = name.strip_prefix(".millscale-rename-") {
+        rest
+    } else if name.ends_with(".tmp") {
+        let at = name.rfind(".millscale-")?;
+        &name[at + ".millscale-".len()..]
+    } else {
+        return None;
+    };
+    let pid = rest.split('-').next()?.parse::<u32>().ok()?;
+    (pid > 0).then_some(pid)
+}
+
+/// Scan on an operation worker and report candidates; the command itself never
+/// deletes anything without the explicit confirmation dialog.
+pub fn start_temp_scan(
+    dir: PathBuf,
+    tx: Sender<Msg>,
+    notify: Option<crate::platform::Notify>,
+) -> Handle {
+    let cancel = Arc::new(AtomicBool::new(false));
+    let c = cancel.clone();
+    spawn_op("ms-temp-scan", tx.clone(), notify, move || {
+        if c.load(Ordering::Relaxed) {
+            return;
+        }
+        let (files, error) = match stale_temp_candidates(&dir) {
+            Ok(files) => (files, None),
+            Err(error) => (Vec::new(), Some(error)),
+        };
+        let _ = tx.send(Msg::TempCandidates { dir, files, error });
+    });
+    Handle { cancel }
+}
+
 /// Move one source into an explicit freedesktop Trash root and record the
 /// reversal. Takes the root as an argument (like `empty_trash_contents`) so the
 /// recoverability contract is testable without ever touching the operator's
@@ -3308,6 +3394,7 @@ mod tests {
                 Msg::ArchiveListing { .. } => panic!("unexpected archive listing"),
                 Msg::JournalDone { .. } => panic!("unexpected journal result"),
                 Msg::ArchivePreview { .. } => panic!("unexpected archive preview"),
+                Msg::TempCandidates { .. } => panic!("unexpected temp candidates"),
             }
         }
     }
@@ -3329,6 +3416,53 @@ mod tests {
         // Home Trash records are user-owned and may legitimately point anywhere
         // absolute and clean.
         assert!(validate_restore_path(Path::new("/home/u/doc.txt"), None).is_ok());
+    }
+
+    #[test]
+    fn stale_temp_scan_finds_only_dead_owner_regular_files() {
+        use std::os::unix::ffi::OsStrExt;
+        let root = temp("temp-scan");
+        let old = root.join(".a.bin.millscale-4294967294-0.tmp");
+        fs::write(&old, b"partial").unwrap();
+        let old_rename = root.join(".millscale-rename-4294967294-0-1");
+        fs::write(&old_rename, b"staged").unwrap();
+        let fresh = root.join(".b.bin.millscale-4294967294-1.tmp");
+        fs::write(&fresh, b"fresh").unwrap();
+        let alive = root.join(format!(".c.bin.millscale-{}-0.tmp", std::process::id()));
+        fs::write(&alive, b"active").unwrap();
+        let plain = root.join("plain.tmp");
+        fs::write(&plain, b"not ours").unwrap();
+        let link = root.join(".d.bin.millscale-4294967294-0.tmp");
+        symlink("/etc/passwd", &link).unwrap();
+
+        let old_time = millscale_io::fs::Timespec {
+            tv_sec: SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_secs() as i64
+                - 7200,
+            tv_nsec: 0,
+        };
+        for path in [&old, &old_rename, &alive, &plain] {
+            let c = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+            unsafe {
+                millscale_io::fs::utimensat(
+                    millscale_io::consts::AT_FDCWD,
+                    c.as_ptr() as *const u8,
+                    &[old_time, old_time],
+                    millscale_io::consts::AT_SYMLINK_NOFOLLOW,
+                )
+                .unwrap();
+            }
+        }
+
+        let got: Vec<PathBuf> = stale_temp_candidates(&root)
+            .unwrap()
+            .into_iter()
+            .map(|(path, _)| path)
+            .collect();
+        assert_eq!(got, vec![old, old_rename]);
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -4485,6 +4619,7 @@ mod tests {
                 Msg::ArchiveListing { .. } => panic!("unexpected archive listing"),
                 Msg::JournalDone { .. } => panic!("unexpected journal result"),
                 Msg::ArchivePreview { .. } => panic!("unexpected archive preview"),
+                Msg::TempCandidates { .. } => panic!("unexpected temp candidates"),
             }
         }
     }

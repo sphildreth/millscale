@@ -2364,6 +2364,7 @@ fn command_icon(cmd: commands::Cmd) -> Icon {
         NextTab | PrevTab | ReopenTab | NewWindow => Icon::Plus,
         ContextMenu => Icon::Menu,
         Quit => Icon::Close,
+        CleanTemp => Icon::Trash,
     }
 }
 
