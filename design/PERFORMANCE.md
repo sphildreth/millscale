@@ -1,5 +1,9 @@
 # Performance contract
 
+Latest dated evidence: [`development/PERF-2026-12-09.md`](development/PERF-2026-12-09.md).
+The fast regression guard is `scripts/check-performance.sh`, run by CI after the
+main gate.
+
 ## Reported PoC baseline (not independently reproduced)
 
 The development machine was reported as Ryzen 9 3900X, NVMe, Btrfs zstd:1,

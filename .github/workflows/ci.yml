@@ -26,6 +26,8 @@ jobs:
           rustup component add clippy rustfmt
       - name: Format, clippy, locked tests and build
         run: bash scripts/check.sh
+      - name: Performance regression smoke
+        run: bash scripts/check-performance.sh
 
   fedora:
     runs-on: ubuntu-24.04
