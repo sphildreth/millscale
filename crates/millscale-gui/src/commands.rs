@@ -124,6 +124,115 @@ pub enum Cmd {
     Quit,
     Dismiss,
 }
+#[cfg(test)]
+impl Cmd {
+    /// Every variant, in declaration order. Used by the registry-coverage test;
+    /// a new variant must be added here as well as to `COMMANDS`.
+    pub const ALL: &'static [Cmd] = &[
+        Cmd::Help,
+        Cmd::About,
+        Cmd::Open,
+        Cmd::Parent,
+        Cmd::Back,
+        Cmd::Forward,
+        Cmd::Home,
+        Cmd::NextPane,
+        Cmd::PrevPane,
+        Cmd::PathEdit,
+        Cmd::Filter,
+        Cmd::FindFiles,
+        Cmd::Refresh,
+        Cmd::AddBookmark,
+        Cmd::BookmarkSelection,
+        Cmd::BookmarkRename,
+        Cmd::BookmarkRemove,
+        Cmd::BookmarkMoveUp,
+        Cmd::BookmarkMoveDown,
+        Cmd::BookmarkOpenTab,
+        Cmd::BookmarkImport,
+        Cmd::OpenTrash,
+        Cmd::RestoreTrashTo,
+        Cmd::EmptyTrash,
+        Cmd::AddNetworkLocation,
+        Cmd::RemoveNetworkLocation,
+        Cmd::DiscoverShares,
+        Cmd::Rename,
+        Cmd::BatchRename,
+        Cmd::NewFolder,
+        Cmd::NewFile,
+        Cmd::Duplicate,
+        Cmd::Symlink,
+        Cmd::CleanTemp,
+        Cmd::Copy,
+        Cmd::Move,
+        Cmd::Trash,
+        Cmd::PermanentDelete,
+        Cmd::CompressZip,
+        Cmd::CompressTarGz,
+        Cmd::CompressTarZst,
+        Cmd::ExtractArchive,
+        Cmd::ListArchive,
+        Cmd::RunCustomAction,
+        Cmd::Edit,
+        Cmd::Viewer,
+        Cmd::QuickLook,
+        Cmd::Properties,
+        Cmd::OpenExternal,
+        Cmd::OpenWith,
+        Cmd::Undo,
+        Cmd::Redo,
+        Cmd::CopyFiles,
+        Cmd::CutFiles,
+        Cmd::PasteFiles,
+        Cmd::CopyPath,
+        Cmd::CopyFilename,
+        Cmd::CopyParent,
+        Cmd::CopyDirectory,
+        Cmd::SelectAll,
+        Cmd::ToggleSelection,
+        Cmd::InvertSelection,
+        Cmd::ViewList,
+        Cmd::ViewGrid,
+        Cmd::ToggleHidden,
+        Cmd::ToggleSidebar,
+        Cmd::ZoomIn,
+        Cmd::ZoomOut,
+        Cmd::ZoomReset,
+        Cmd::SortName,
+        Cmd::SortSize,
+        Cmd::SortDate,
+        Cmd::SortType,
+        Cmd::ToggleSortDirection,
+        Cmd::ToggleFoldersFirst,
+        Cmd::ToggleFkeys,
+        Cmd::LayoutSingle,
+        Cmd::LayoutDualH,
+        Cmd::LayoutDualV,
+        Cmd::LayoutTriple,
+        Cmd::LayoutQuad,
+        Cmd::WorkspaceSave,
+        Cmd::WorkspaceRestore,
+        Cmd::WorkspaceRename,
+        Cmd::WorkspaceDelete,
+        Cmd::SwapPanes,
+        Cmd::SyncDir,
+        Cmd::NextDestination,
+        Cmd::NewTab,
+        Cmd::CloseTab,
+        Cmd::NextTab,
+        Cmd::PrevTab,
+        Cmd::ReopenTab,
+        Cmd::NewWindow,
+        Cmd::Terminal,
+        Cmd::Palette,
+        Cmd::Settings,
+        Cmd::Menu,
+        Cmd::ContextMenu,
+        Cmd::ToggleDiagnostics,
+        Cmd::Quit,
+        Cmd::Dismiss,
+    ];
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Category {
@@ -1697,6 +1806,17 @@ pub fn category_commands(cat: Category) -> impl Iterator<Item = &'static Command
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_command_variant_has_a_registry_row() {
+        assert_eq!(Cmd::ALL.len(), COMMANDS.len());
+        for &id in Cmd::ALL {
+            assert!(
+                COMMANDS.iter().any(|command| command.id == id),
+                "no COMMANDS row for {id:?}"
+            );
+        }
+    }
     use std::collections::HashSet;
 
     #[test]

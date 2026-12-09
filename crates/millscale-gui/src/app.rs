@@ -2583,7 +2583,61 @@ impl App {
                     None
                 }
             }
-            _ => None,
+            // Always available: these commands either have no operand or report
+            // their own empty-selection reason in the dispatcher.
+            Cmd::Help
+            | Cmd::About
+            | Cmd::Open
+            | Cmd::Parent
+            | Cmd::Back
+            | Cmd::Forward
+            | Cmd::Home
+            | Cmd::NextPane
+            | Cmd::PrevPane
+            | Cmd::PathEdit
+            | Cmd::Filter
+            | Cmd::FindFiles
+            | Cmd::Refresh
+            | Cmd::AddBookmark
+            | Cmd::BookmarkImport
+            | Cmd::OpenTrash
+            | Cmd::NewFile
+            | Cmd::Duplicate
+            | Cmd::Symlink
+            | Cmd::CleanTemp
+            | Cmd::CopyPath
+            | Cmd::CopyDirectory
+            | Cmd::SelectAll
+            | Cmd::ViewList
+            | Cmd::ViewGrid
+            | Cmd::ToggleHidden
+            | Cmd::ToggleSidebar
+            | Cmd::SortName
+            | Cmd::SortSize
+            | Cmd::SortDate
+            | Cmd::SortType
+            | Cmd::ToggleSortDirection
+            | Cmd::ToggleFoldersFirst
+            | Cmd::ToggleFkeys
+            | Cmd::LayoutSingle
+            | Cmd::LayoutDualH
+            | Cmd::LayoutDualV
+            | Cmd::LayoutTriple
+            | Cmd::LayoutQuad
+            | Cmd::WorkspaceSave
+            | Cmd::WorkspaceRestore
+            | Cmd::WorkspaceRename
+            | Cmd::WorkspaceDelete
+            | Cmd::NewTab
+            | Cmd::CloseTab
+            | Cmd::NewWindow
+            | Cmd::Palette
+            | Cmd::Settings
+            | Cmd::Menu
+            | Cmd::ContextMenu
+            | Cmd::ToggleDiagnostics
+            | Cmd::Quit
+            | Cmd::Dismiss => None,
         }
     }
 
