@@ -45,6 +45,28 @@ pub fn find_terminal(override_path: Option<&Path>) -> Option<PathBuf> {
     None
 }
 
+/// Resolve a configured program name without a shell. An absolute path is
+/// used as written; a bare name is searched on `PATH`. Names containing a
+/// slash but not absolute are rejected rather than resolved against the
+/// process's current directory.
+pub fn find_executable(name: &str) -> Option<PathBuf> {
+    let path = Path::new(name);
+    if path.is_absolute() {
+        return is_executable(path).then(|| path.to_path_buf());
+    }
+    if name.is_empty() || name.contains('/') {
+        return None;
+    }
+    let search = std::env::var_os("PATH")?;
+    for dir in std::env::split_paths(&search) {
+        let candidate = dir.join(name);
+        if is_executable(&candidate) {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
 fn is_executable(path: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
     match std::fs::metadata(path) {

@@ -1788,10 +1788,10 @@ impl App {
             cfg.ui_scale = Some(scale.clamp(1.0, 2.5));
         }
         if let Some(mb) = args.cache_mb {
-            cfg.cache_mb = mb as u32;
+            cfg.cache_mb = crate::config::clamp_cache_mb(u32::try_from(mb).unwrap_or(u32::MAX));
         }
         if let Some(mb) = args.worker_mem_mb {
-            cfg.worker_mem_mb = mb.clamp(128, 8192);
+            cfg.worker_mem_mb = crate::config::clamp_worker_mem_mb(mb);
         }
         let isolated = std::env::var_os("MILLSCALE_NO_CONFIG").is_some();
         let saved_window = if isolated {
@@ -1854,8 +1854,13 @@ impl App {
                 // The persisted setting is the normal source; the CLI exists
                 // for scripted runs and overrides it for this process.
                 workers: content_worker_count(&args, &cfg),
-                queue_max: args.content_queue.max(8),
-                mem_max: (args.content_mem_mb as u64) << 20,
+                queue_max: crate::config::clamp_queue(
+                    u32::try_from(args.content_queue).unwrap_or(u32::MAX),
+                ),
+                mem_max: (crate::config::clamp_content_mem_mb(
+                    u32::try_from(args.content_mem_mb).unwrap_or(u32::MAX),
+                ) as u64)
+                    << 20,
                 worker_aggregate_mb: cfg.worker_mem_mb as u64,
                 ..Default::default()
             },
@@ -2624,7 +2629,7 @@ impl App {
             Cmd::RunCustomAction => self.open_action_pick(),
             Cmd::Undo => self.undo_last(),
             Cmd::Redo => self.redo_last(),
-            Cmd::Edit => self.open_external(),
+            Cmd::Edit => self.open_editor(),
             Cmd::CopyPath => self.copy_paths_text(CopyKind::Full),
             Cmd::CopyFilename => self.copy_paths_text(CopyKind::Filename),
             Cmd::CopyParent => self.copy_paths_text(CopyKind::Parent),
@@ -6989,6 +6994,83 @@ impl App {
         (0..max_rows)
             .map(|i| Rect::new(r.x + 12, top + i as i32 * row_h, r.w - 24, row_h - 2))
             .collect()
+    }
+
+    /// Resolve the editor without a shell. A configured value must be an
+    /// absolute executable; otherwise `$VISUAL`, then `$EDITOR`, then the
+    /// desktop default is used.
+    fn choose_editor(
+        configured: Option<&Path>,
+        visual: Option<&std::ffi::OsStr>,
+        editor: Option<&std::ffi::OsStr>,
+    ) -> Result<Option<PathBuf>, String> {
+        if let Some(path) = configured {
+            if !path.is_absolute() {
+                return Err("The configured editor must be an absolute path".into());
+            }
+            return crate::terminal::find_executable(&path.to_string_lossy())
+                .map(Some)
+                .ok_or_else(|| {
+                    format!(
+                        "The configured editor is not executable: {}",
+                        path.display()
+                    )
+                });
+        }
+        for candidate in [visual, editor] {
+            let Some(value) = candidate else { continue };
+            if let Some(path) = crate::terminal::find_executable(&value.to_string_lossy()) {
+                return Ok(Some(path));
+            }
+        }
+        Ok(None)
+    }
+
+    fn open_editor(&mut self) {
+        let Some(tab) = self.active_tab() else { return };
+        if tab.len() == 0 {
+            self.set_msg("Nothing is selected", false);
+            return;
+        }
+        let item = tab.sel.min(tab.len() - 1);
+        if tab.is_dir(item) {
+            self.set_msg("Edit is available for files only", false);
+            return;
+        }
+        let path = tab.path(item);
+        let visual = std::env::var_os("VISUAL");
+        let editor = std::env::var_os("EDITOR");
+        let chosen = Self::choose_editor(
+            self.cfg.editor.as_deref(),
+            visual.as_deref(),
+            editor.as_deref(),
+        );
+        let program = match chosen {
+            Ok(Some(program)) => program,
+            Ok(None) => {
+                self.open_external();
+                return;
+            }
+            Err(reason) => {
+                self.set_msg(&reason, true);
+                return;
+            }
+        };
+        let mut cmd = std::process::Command::new(&program);
+        cmd.arg(&path);
+        cmd.stdin(std::process::Stdio::null());
+        cmd.stdout(std::process::Stdio::null());
+        cmd.stderr(std::process::Stdio::null());
+        match cmd.spawn() {
+            Ok(_) => {
+                let name = program
+                    .file_name()
+                    .map(|s| s.to_string_lossy().to_string())
+                    .unwrap_or_else(|| program.display().to_string());
+                self.set_msg(&format!("Opened {} in {name}", tab.name(item)), false);
+            }
+            Err(e) => self.set_msg(&format!("cannot start {}: {e}", program.display()), true),
+        }
     }
 
     fn open_external(&mut self) {
@@ -14324,7 +14406,8 @@ fn app_show_metrics(cfg: &Config) -> bool {
 /// Resolve the content worker pool: the persisted setting is the normal source,
 /// and an explicit `--content-workers` value overrides it for scripted runs.
 fn content_worker_count(args: &Args, cfg: &Config) -> usize {
-    args.content_workers.unwrap_or(cfg.workers as usize).max(1)
+    let requested = args.content_workers.unwrap_or(cfg.workers as usize);
+    crate::config::clamp_workers(u32::try_from(requested).unwrap_or(u32::MAX)) as usize
 }
 
 #[cfg(test)]
@@ -14561,6 +14644,16 @@ mod tests {
         assert_eq!(content_worker_count(&args, &cfg), 2);
         args.content_workers = Some(0);
         assert_eq!(content_worker_count(&args, &cfg), 1);
+        args.content_workers = Some(5_000);
+        assert_eq!(content_worker_count(&args, &cfg), 8);
+
+        assert_eq!(crate::config::clamp_cache_mb(0), 16);
+        assert_eq!(crate::config::clamp_cache_mb(u32::MAX), 4096);
+        assert_eq!(crate::config::clamp_worker_mem_mb(0), 128);
+        assert_eq!(crate::config::clamp_worker_mem_mb(u32::MAX), 8192);
+        assert_eq!(crate::config::clamp_content_mem_mb(0), 16);
+        assert_eq!(crate::config::clamp_queue(0), 8);
+        assert_eq!(crate::config::clamp_queue(u32::MAX), 4096);
     }
 
     #[test]
@@ -14994,6 +15087,24 @@ mod tests {
         let (text, error) = app.status_text().expect("stall status");
         assert!(text.contains("metadata") && text.contains("301"), "{text}");
         assert!(error);
+    }
+
+    #[test]
+    fn editor_resolution_is_absolute_and_argv_safe() {
+        assert_eq!(
+            App::choose_editor(Some(Path::new("/bin/sh")), None, None).unwrap(),
+            Some(PathBuf::from("/bin/sh"))
+        );
+        assert!(
+            App::choose_editor(Some(Path::new("vim")), None, None).is_err(),
+            "a configured editor must be absolute"
+        );
+        assert!(
+            App::choose_editor(None, Some(std::ffi::OsStr::new("/bin/sh")), None)
+                .unwrap()
+                .is_some()
+        );
+        assert_eq!(App::choose_editor(None, None, None).unwrap(), None);
     }
 
     #[test]

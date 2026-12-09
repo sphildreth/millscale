@@ -295,8 +295,9 @@ session** and “Restore session” is enabled. See [workspaces.md](workspaces.m
   permits it, and `security.*`/`trusted.*` xattrs are never copied. The
   completion status names anything it could not preserve. Archive extraction
   skips links and refuses traversal.
-- Open in Terminal is enabled but never modifies files. External editor opens the
-  file with the desktop default application.
+- Open in Terminal is enabled but never modifies files. F4 opens the configured
+  `editor`, then `$VISUAL`, then `$EDITOR`, and finally the desktop default
+  application. It never evaluates shell syntax.
 - The thumbnail cache is application-owned; a foreign or unwritable cache directory
   is never cleared and browsing continues without it.
 - Malformed media returns a bounded error. Every decode runs in an isolated worker

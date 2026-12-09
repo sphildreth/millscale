@@ -53,6 +53,7 @@ window_placement = restore
 mouse_back_button = 8
 mouse_forward_button = 9
 terminal = /usr/bin/kitty
+editor = /usr/bin/vim
 default_layout = dual-h
 image_thumbnails = true
 video_thumbnails = true
@@ -103,7 +104,7 @@ outgoing drags negotiate Copy only, so this setting has no effect there.
 defaults are 8 and 9. Wayland maps Linux `BTN_SIDE`/`BTN_EXTRA` (0x113/0x114) to
 the same 8/9 defaults, and Settings captures either backend's button numbers. A
 duplicate pair is corrected to forward=9 with a warning.
-`terminal` is an absolute executable path. Preset dimensions are `WIDTHxHEIGHT` in logical
+`terminal` and `editor` are absolute executable paths. Preset dimensions are `WIDTHxHEIGHT` in logical
 pixels, each 48–512. The final empty override deliberately leaves Diagnostics
 unassigned. Inline comments are not supported; lines beginning with `#` are
 ignored.
@@ -284,10 +285,16 @@ file. Paste remains M3-gated and is disabled with that reason. External clipboar
 interoperability was checked with `xclip`; drag-and-drop from other applications is
 not implemented in this build.
 
-## Window and terminal
+## Window, terminal and editor
 
 The terminal is detected from `xdg-terminal-exec`, then common desktop terminals.
 If `terminal` is set, that absolute executable is used. The directory is passed as
 the child process's working directory; no shell command is constructed, and the
 terminal starts the system-configured login shell. Missing executables and
 unavailable directories are reported in the status bar.
+
+F4 uses `editor` when it is set. Otherwise it resolves `$VISUAL`, then
+`$EDITOR`, then the desktop default application. The configured value and both
+environment variables are argv-safe executable names; Millscale never evaluates
+shell syntax. A configured editor that is not absolute or not executable is
+reported instead of silently launching something else.

@@ -326,6 +326,9 @@ pub struct Config {
     pub mouse_back_button: u8,
     pub mouse_forward_button: u8,
     pub terminal: Option<PathBuf>,
+    /// Absolute path to the editor used by F4. When unset, `$VISUAL` and then
+    /// `$EDITOR` are resolved, and the desktop default is the final fallback.
+    pub editor: Option<PathBuf>,
     /// Manually added network/mount locations for the Network sidebar section
     /// (MS-208). Absolute paths; manual mounts are always accepted.
     pub network_paths: Vec<String>,
@@ -337,6 +340,58 @@ pub struct Config {
     pub keyboard_profile: Profile,
     pub keyboard_base: Builtin,
     pub keyboard_overrides: std::collections::BTreeMap<Cmd, Vec<Chord>>,
+}
+
+/// Shared clamps for settings and their CLI overrides. The CLI must not be a
+/// way to bypass the resource contract.
+pub const fn clamp_workers(value: u32) -> u8 {
+    if value < 1 {
+        1
+    } else if value > 8 {
+        8
+    } else {
+        value as u8
+    }
+}
+
+pub const fn clamp_cache_mb(value: u32) -> u32 {
+    if value < 16 {
+        16
+    } else if value > 4096 {
+        4096
+    } else {
+        value
+    }
+}
+
+pub const fn clamp_worker_mem_mb(value: u32) -> u32 {
+    if value < 128 {
+        128
+    } else if value > 8192 {
+        8192
+    } else {
+        value
+    }
+}
+
+pub const fn clamp_content_mem_mb(value: u32) -> u32 {
+    if value < 16 {
+        16
+    } else if value > 8192 {
+        8192
+    } else {
+        value
+    }
+}
+
+pub const fn clamp_queue(value: u32) -> usize {
+    if value < 8 {
+        8
+    } else if value > 4096 {
+        4096
+    } else {
+        value as usize
+    }
 }
 
 impl Default for Config {
@@ -374,6 +429,7 @@ impl Default for Config {
             mouse_back_button: 8,
             mouse_forward_button: 9,
             terminal: None,
+            editor: None,
             network_paths: Vec::new(),
             actions: Vec::new(),
             bookmarks: Vec::new(),
@@ -536,7 +592,7 @@ impl Config {
                     Err(_) => bad(&mut warnings),
                 },
                 "workers" => match v.parse::<u8>() {
-                    Ok(n) => cfg.workers = n.clamp(1, 8),
+                    Ok(n) => cfg.workers = clamp_workers(n as u32),
                     Err(_) => bad(&mut warnings),
                 },
                 "meta_workers" => match v.parse::<u8>() {
@@ -544,11 +600,11 @@ impl Config {
                     Err(_) => bad(&mut warnings),
                 },
                 "worker_mem_mb" => match v.parse::<u32>() {
-                    Ok(n) => cfg.worker_mem_mb = n.clamp(128, 8192),
+                    Ok(n) => cfg.worker_mem_mb = clamp_worker_mem_mb(n),
                     Err(_) => bad(&mut warnings),
                 },
                 "cache_mb" => match v.parse::<u32>() {
-                    Ok(n) => cfg.cache_mb = n.clamp(16, 4096),
+                    Ok(n) => cfg.cache_mb = clamp_cache_mb(n),
                     Err(_) => bad(&mut warnings),
                 },
                 "diagnostics" => cfg.diagnostics = v == "true" || v == "1",
@@ -609,6 +665,10 @@ impl Config {
                 },
                 "terminal" => match unescape_path(v) {
                     Some(p) if p.is_absolute() => cfg.terminal = Some(p),
+                    _ => bad(&mut warnings),
+                },
+                "editor" => match unescape_path(v) {
+                    Some(p) if p.is_absolute() => cfg.editor = Some(p),
                     _ => bad(&mut warnings),
                 },
                 "network_path" => match unescape_path(v) {
@@ -785,6 +845,9 @@ impl Config {
         ));
         if let Some(t) = &self.terminal {
             s.push_str(&format!("terminal = {}\n", escape_path(t)));
+        }
+        if let Some(e) = &self.editor {
+            s.push_str(&format!("editor = {}\n", escape_path(e)));
         }
         for np in &self.network_paths {
             let p = PathBuf::from(np);
@@ -1283,6 +1346,7 @@ mod tests {
             density: Density::Compact,
             thumb_size: ThumbSize::Large,
             cache_mb: 512,
+            editor: Some(PathBuf::from("/usr/bin/vim")),
             ..Config::default()
         };
         c.bookmarks.push(Bookmark::new(
@@ -1295,6 +1359,7 @@ mod tests {
         assert_eq!(got.density, Density::Compact);
         assert_eq!(got.thumb_size, ThumbSize::Large);
         assert_eq!(got.cache_mb, 512);
+        assert_eq!(got.editor, Some(PathBuf::from("/usr/bin/vim")));
         assert_eq!(got.worker_mem_mb, Config::default().worker_mem_mb);
         assert_eq!(
             got.bookmarks,

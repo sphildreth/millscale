@@ -776,7 +776,7 @@ pub const COMMANDS: &[Command] = &[
         id: Cmd::Edit,
         key: "file.edit",
         label: "Edit",
-        desc: "Open the selection in the configured editor",
+        desc: "Open the selection in the configured editor, $VISUAL, $EDITOR or the desktop default",
         category: Category::FileOperations,
         fkey: Some(4),
         shortcuts: [&["F4"], &["F4"], &["F4"]],
