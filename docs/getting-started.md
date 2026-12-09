@@ -97,6 +97,13 @@ remembered per tab.
   command in the command palette. It uses the desktop default application and is
   never used to generate previews.
 
+### Properties
+
+`Ctrl+I` opens a read-only Properties dialog. For a folder, the size and entry
+counts are computed on demand on a worker; the dialog shows `calculating…`
+until the walk returns, and a partial result names unreadable subtrees. The walk
+does not follow symbolic links.
+
 ## Open With
 
 - Select one or more files and choose `Open with…` from the context menu or the

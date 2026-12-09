@@ -3647,7 +3647,11 @@ fn draw_props(app: &App, p: &mut Pen) {
     let rows: Vec<(&str, String)> = vec![
         (
             "Size",
-            if m.loaded {
+            if tab.is_dir(pos) {
+                app.props_size
+                    .map(|s| fmt_size(s.bytes))
+                    .unwrap_or_else(|| "calculating…".into())
+            } else if m.loaded {
                 fmt_size(m.size)
             } else {
                 "…".into()
@@ -3715,7 +3719,17 @@ fn draw_props(app: &App, p: &mut Pen) {
         (
             "Entries",
             if tab.is_dir(pos) {
-                "not counted automatically".into()
+                app.props_size
+                    .map(|s| {
+                        let mut text = format!("{} files, {} folders", s.files, s.dirs);
+                        if s.cancelled {
+                            text.push_str(", cancelled");
+                        } else if s.errors > 0 {
+                            text.push_str(&format!(", {} unreadable", s.errors));
+                        }
+                        text
+                    })
+                    .unwrap_or_else(|| "calculating…".into())
             } else {
                 "—".into()
             },

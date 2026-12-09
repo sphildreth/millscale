@@ -540,6 +540,16 @@ pub enum Msg {
         files: Vec<(PathBuf, u64)>,
         error: Option<String>,
     },
+    /// On-demand recursive size for the Properties dialog.
+    DirSize {
+        path: PathBuf,
+        bytes: u64,
+        files: u64,
+        dirs: u64,
+        errors: u64,
+        cancelled: bool,
+        error: Option<String>,
+    },
 }
 
 /// One bounded content line from an archive listing. Entries carry no handles
@@ -2226,6 +2236,57 @@ pub fn start_temp_scan(
     Handle { cancel }
 }
 
+/// Compute a directory's logical size on an operation worker. Symlinks are not
+/// followed; unreadable subtrees are counted and the caller can show a partial
+/// result.
+pub fn start_dir_size(
+    path: PathBuf,
+    tx: Sender<Msg>,
+    notify: Option<crate::platform::Notify>,
+) -> Handle {
+    let cancel = Arc::new(AtomicBool::new(false));
+    let c = cancel.clone();
+    spawn_op("ms-dir-size", tx.clone(), notify, move || {
+        use millscale_io::{consts::*, fs, walk};
+        let mut bytes = path.as_os_str().as_encoded_bytes().to_vec();
+        bytes.push(0);
+        let fd = unsafe {
+            fs::openat(
+                AT_FDCWD,
+                bytes.as_ptr(),
+                O_RDONLY | O_DIRECTORY | O_CLOEXEC,
+                0,
+            )
+        };
+        let msg = match fd {
+            Ok(fd) => {
+                let size = walk::walk_size(fd, &c);
+                let _ = fs::close(fd);
+                Msg::DirSize {
+                    path,
+                    bytes: size.bytes,
+                    files: size.stats.files,
+                    dirs: size.stats.dirs,
+                    errors: size.stats.errors,
+                    cancelled: size.cancelled,
+                    error: None,
+                }
+            }
+            Err(e) => Msg::DirSize {
+                path,
+                bytes: 0,
+                files: 0,
+                dirs: 0,
+                errors: 0,
+                cancelled: false,
+                error: Some(e.to_string()),
+            },
+        };
+        let _ = tx.send(msg);
+    });
+    Handle { cancel }
+}
+
 /// Move one source into an explicit freedesktop Trash root and record the
 /// reversal. Takes the root as an argument (like `empty_trash_contents`) so the
 /// recoverability contract is testable without ever touching the operator's
@@ -3537,6 +3598,7 @@ mod tests {
                 Msg::JournalDone { .. } => panic!("unexpected journal result"),
                 Msg::ArchivePreview { .. } => panic!("unexpected archive preview"),
                 Msg::TempCandidates { .. } => panic!("unexpected temp candidates"),
+                Msg::DirSize { .. } => panic!("unexpected directory size"),
                 Msg::Item { .. } => {}
             }
         }
@@ -3602,7 +3664,8 @@ mod tests {
                 Msg::Cancelled { .. } => panic!("cancelled"),
                 Msg::Progress { .. } => {}
                 Msg::TrashEntries { .. } | Msg::ArchiveListing { .. } => {}
-                Msg::ArchivePreview { .. } | Msg::TempCandidates { .. } => {}
+                Msg::ArchivePreview { .. } | Msg::TempCandidates { .. } | Msg::DirSize { .. } => {}
+
                 Msg::JournalDone { .. } => panic!("unexpected journal result"),
             }
         }
@@ -3651,7 +3714,8 @@ mod tests {
                 Msg::Cancelled { .. } => panic!("cancelled"),
                 Msg::Progress { .. } | Msg::NeedPolicy { .. } => {}
                 Msg::TrashEntries { .. } | Msg::ArchiveListing { .. } => {}
-                Msg::ArchivePreview { .. } | Msg::TempCandidates { .. } => {}
+                Msg::ArchivePreview { .. } | Msg::TempCandidates { .. } | Msg::DirSize { .. } => {}
+
                 Msg::JournalDone { .. } => panic!("unexpected journal result"),
             }
         }
@@ -3697,6 +3761,34 @@ mod tests {
                 .is_symlink()
         );
         assert_eq!(fs::read_link(&link).unwrap(), src);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn dir_size_reports_bytes_and_counts_on_a_worker() {
+        let root = temp("dir-size");
+        fs::create_dir_all(root.join("sub")).unwrap();
+        fs::write(root.join("a"), b"12345").unwrap();
+        fs::write(root.join("sub/b"), b"1234567").unwrap();
+        let (tx, rx) = mpsc::channel();
+        let _h = start_dir_size(root.clone(), tx, None);
+        match rx.recv_timeout(Duration::from_secs(5)).unwrap() {
+            Msg::DirSize {
+                bytes,
+                files,
+                dirs,
+                errors,
+                error,
+                ..
+            } => {
+                assert_eq!(bytes, 12);
+                assert_eq!(files, 2);
+                assert_eq!(dirs, 1);
+                assert_eq!(errors, 0);
+                assert!(error.is_none());
+            }
+            _ => panic!("expected a directory-size result"),
+        }
         let _ = fs::remove_dir_all(&root);
     }
 
@@ -4961,6 +5053,7 @@ mod tests {
                 Msg::JournalDone { .. } => panic!("unexpected journal result"),
                 Msg::ArchivePreview { .. } => panic!("unexpected archive preview"),
                 Msg::TempCandidates { .. } => panic!("unexpected temp candidates"),
+                Msg::DirSize { .. } => panic!("unexpected directory size"),
                 Msg::Item { .. } => {}
             }
         }

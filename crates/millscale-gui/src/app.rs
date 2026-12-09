@@ -1215,6 +1215,15 @@ pub struct PropsState {
     pub entry: u32,
 }
 
+#[derive(Clone, Copy, Default)]
+pub struct DirSizeState {
+    pub bytes: u64,
+    pub files: u64,
+    pub dirs: u64,
+    pub errors: u64,
+    pub cancelled: bool,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum MenuKind {
     #[default]
@@ -1676,6 +1685,9 @@ pub struct App {
     pub settings_ui: SettingsUi,
     pub quick: Option<QuickState>,
     pub props: Option<PropsState>,
+    pub props_size: Option<DirSizeState>,
+    props_size_entry: Option<(TabId, u32)>,
+    props_size_handle: Option<crate::ops::Handle>,
     pub about: Option<AboutState>,
     /// Lazy, embedded About mark at the current logical target size.
     pub about_logo: Option<BrandMark>,
@@ -1967,6 +1979,9 @@ impl App {
             settings_ui: SettingsUi::default(),
             quick: None,
             props: None,
+            props_size: None,
+            props_size_entry: None,
+            props_size_handle: None,
             about: None,
             about_logo: None,
             about_logo_px: 0,
@@ -3353,10 +3368,22 @@ impl App {
         let item = t.sel.min(t.len() - 1);
         let key = t.key;
         let entry = t.entry(item);
+        let entry_is_dir = t.is_dir(item);
+        let path = t.path(item);
         self.props = Some(PropsState {
             tab_key: key,
             entry,
         });
+        self.props_size = None;
+        self.props_size_entry = Some((key, entry));
+        self.props_size_handle = None;
+        if entry_is_dir {
+            self.props_size_handle = Some(crate::ops::start_dir_size(
+                path,
+                self.op_tx.clone(),
+                self.work.notify(),
+            ));
+        }
         self.overlay = Overlay::Props;
         self.request_props_preview();
         self.invalidate_all();
@@ -6055,6 +6082,45 @@ impl App {
                 self.refresh_all();
                 self.set_msg("File operation cancelled", false);
                 self.start_next_queued();
+            }
+            crate::ops::Msg::DirSize {
+                path,
+                bytes,
+                files,
+                dirs,
+                errors,
+                cancelled,
+                error,
+            } => {
+                if self.props_size_entry
+                    != Some((
+                        self.props.as_ref().map(|p| p.tab_key).unwrap_or(0),
+                        u32::MAX,
+                    ))
+                    && let Some(props) = &self.props
+                    && self.props_size_entry == Some((props.tab_key, props.entry))
+                    && let Some(tab) = self.tab_by_key(props.tab_key)
+                {
+                    let pos = tab
+                        .view
+                        .iter()
+                        .position(|&e| e == props.entry)
+                        .unwrap_or(tab.sel);
+                    if tab.path(pos) == path {
+                        self.props_size = Some(DirSizeState {
+                            bytes,
+                            files,
+                            dirs,
+                            errors,
+                            cancelled,
+                        });
+                        self.props_size_handle = None;
+                        if let Some(error) = error {
+                            self.set_msg(&format!("cannot size {}: {error}", path.display()), true);
+                        }
+                        self.invalidate_all();
+                    }
+                }
             }
             crate::ops::Msg::JournalDone {
                 direction,
@@ -15884,6 +15950,9 @@ mod tests {
             settings_ui: SettingsUi::default(),
             quick: None,
             props: None,
+            props_size: None,
+            props_size_entry: None,
+            props_size_handle: None,
             about: None,
             about_logo: None,
             about_logo_px: 0,
