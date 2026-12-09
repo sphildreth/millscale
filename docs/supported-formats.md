@@ -16,6 +16,7 @@ decoder path and tests exist.
 | TIFF | `.tif`, `.tiff` | Bounded |
 | SVG | `.svg` | Pure-Rust `usvg`/`resvg` parse and rasterise; source capped at 8 MiB, external fonts/images are not fetched, output clipped to the thumbnail box |
 | JPEG XL | `.jxl` | Pure-Rust `jxl-oxide`; one still keyframe, bounded to 64 MP, sRGB output |
+| AVIF | `.avif` | Pure-Rust `avif-rust`; still image, bounded to 64 MP, RGBA8. Some AV1 encoder bitstreams are rejected with a terminal reason rather than a corrupt image |
 
 PNG, WebP, GIF, TIFF and SVG keep straight alpha (`0xAARRGGBB`, cache version 9) and
 composite live over the active theme surface instead of a baked background.

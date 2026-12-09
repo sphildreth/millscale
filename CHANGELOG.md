@@ -18,6 +18,9 @@ in [`design/PACKAGING.md`](design/PACKAGING.md).
   live pyatspi client verified the application, pane rows and selection. Orca
   end-to-end testing remains open.
 
+- **AVIF thumbnails.** `.avif` stills decode through the pure-Rust `avif-rust`
+  decoder, bounded to 64 MP and converted to ARGB.
+
 - **JPEG XL thumbnails.** `.jxl` stills decode through the pure-Rust
   `jxl-oxide` decoder, bounded to 64 MP and rendered as sRGB ARGB.
 

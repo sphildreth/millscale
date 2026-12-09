@@ -15,6 +15,7 @@
 //!   abandonment of obsolete work.
 
 pub mod audio;
+pub mod avif;
 pub mod cache;
 pub mod decode;
 pub mod engine;

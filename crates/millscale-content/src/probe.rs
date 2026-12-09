@@ -28,6 +28,7 @@ pub enum Format {
     Svg,
     Audio,
     Jxl,
+    Avif,
     Unknown,
 }
 
@@ -43,6 +44,7 @@ impl Format {
             Format::Svg => "svg",
             Format::Audio => "audio",
             Format::Jxl => "jxl",
+            Format::Avif => "avif",
             Format::Unknown => "?",
         }
     }
@@ -95,6 +97,19 @@ pub fn probe_path(path: &Path) -> std::io::Result<Probe> {
     {
         return Ok(Probe {
             format: Format::Svg,
+            width,
+            height,
+            orientation: 1,
+            exif_thumb: None,
+        });
+    }
+    if path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("avif"))
+        && let Some((width, height)) = crate::avif::probe(path)
+    {
+        return Ok(Probe {
+            format: Format::Avif,
             width,
             height,
             orientation: 1,

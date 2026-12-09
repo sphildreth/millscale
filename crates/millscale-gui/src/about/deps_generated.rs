@@ -11,7 +11,7 @@
 pub const FORMAT_VERSION: u32 = 1;
 pub const TARGETS: &[&str] = &["aarch64-unknown-linux-gnu", "x86_64-unknown-linux-gnu"];
 pub const ROOT_VERSION: &str = "2026.12.9";
-pub const LOCK_DIGEST: &str = "6a7b7a6c353a1ed1";
+pub const LOCK_DIGEST: &str = "4e39902680c3a7ff";
 
 /// One third-party Rust crate in the resolved runtime graph.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -33,6 +33,14 @@ pub static DIRECT: &[CrateEntry] = &[
         version: "0.25.2",
         license: Some("MIT OR Apache-2.0"),
         repository: Some("https://github.com/AccessKit/accesskit"),
+        homepage: None,
+        crates_io: true,
+    },
+    CrateEntry {
+        name: "avif-rust",
+        version: "0.3.0",
+        license: Some("MIT"),
+        repository: Some("https://github.com/mith-mmk/avif-rust.git"),
         homepage: None,
         crates_io: true,
     },
@@ -357,10 +365,34 @@ pub static TRANSITIVE: &[CrateEntry] = &[
         crates_io: true,
     },
     CrateEntry {
+        name: "avif-image-buffer",
+        version: "0.1.0",
+        license: Some("MIT"),
+        repository: Some("https://github.com/mith-mmk/avif-rust"),
+        homepage: None,
+        crates_io: true,
+    },
+    CrateEntry {
+        name: "avif-rust",
+        version: "0.3.0",
+        license: Some("MIT"),
+        repository: Some("https://github.com/mith-mmk/avif-rust.git"),
+        homepage: None,
+        crates_io: true,
+    },
+    CrateEntry {
         name: "base64",
         version: "0.23.1",
         license: Some("MIT OR Apache-2.0"),
         repository: Some("https://github.com/marshallpierce/rust-base64"),
+        homepage: None,
+        crates_io: true,
+    },
+    CrateEntry {
+        name: "bin-rs",
+        version: "0.1.0",
+        license: Some("MIT"),
+        repository: Some("https://github.com/mith-mmk/bin-rs"),
         homepage: None,
         crates_io: true,
     },
