@@ -91,7 +91,9 @@ cancelled move does not delete a source that has not been committed.
   first rename instead of being partly trashed. A writable mount without a usable
   Trash root is reported with that root and the OS error, again with no partial
   move; `Shift+Delete` is the explicit permanent action when it is appropriate.
-- Trash records include the original path and deletion timestamp. Millscale
+- Trash records include the original path and a deletion timestamp in local
+  wall-clock time (`YYYY-MM-DDThh:mm:ss`), and the Trash view displays and
+  sorts that local date. Millscale
   refuses to treat a foreign directory as its Trash. **Empty Trash clears the
   home Trash only**; mounted Trash entries are browsable and must be deleted
   individually. Emptying removes each item together with its `.trashinfo`

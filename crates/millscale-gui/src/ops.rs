@@ -16,7 +16,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+#[cfg(test)]
+use std::time::Duration;
 
 use flate2::Compression;
 use flate2::write::GzEncoder;
@@ -1920,7 +1922,7 @@ fn trash_one(source: &Path, root: &Path, journal: &mut Journal) -> Result<bool, 
     let body = format!(
         "[Trash Info]\nPath={}\nDeletionDate={}\n",
         percent_encode_path(source),
-        utc_timestamp()
+        crate::localtime::now_local()
     );
     let temp_info = info.join(format!(".{name}.{}.tmp", std::process::id()));
     fs::write(&temp_info, body).map_err(|e| {
@@ -2181,22 +2183,6 @@ fn percent_encode_path(path: &Path) -> String {
     out
 }
 
-fn utc_timestamp() -> String {
-    let secs = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or(Duration::ZERO)
-        .as_secs() as i64;
-    let days = secs.div_euclid(86_400);
-    let sod = secs.rem_euclid(86_400);
-    let (y, m, d) = civil_from_days(days);
-    format!(
-        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}",
-        sod / 3600,
-        (sod % 3600) / 60,
-        sod % 60
-    )
-}
-
 /// Howard Hinnant's civil-from-days algorithm.
 fn civil_from_days(z: i64) -> (i64, u32, u32) {
     let z = z + 719_468;
@@ -2241,7 +2227,7 @@ pub fn start_trash_list(tx: Sender<Msg>) -> Handle {
                             .and_then(|t| {
                                 t.lines()
                                     .find(|l| l.starts_with("DeletionDate="))
-                                    .map(|l| l[13..].to_string())
+                                    .map(|l| normalize_trash_date(&l[13..]))
                             })
                             .unwrap_or_default();
                         let size = fs::symlink_metadata(entry.path())
@@ -2259,7 +2245,11 @@ pub fn start_trash_list(tx: Sender<Msg>) -> Handle {
                         });
                     }
                 }
-                out.sort_by(|a, b| b.date.cmp(&a.date).then_with(|| a.name.cmp(&b.name)));
+                out.sort_by(|a, b| {
+                    trash_date_key(&b.date)
+                        .cmp(&trash_date_key(&a.date))
+                        .then_with(|| a.name.cmp(&b.name))
+                });
                 Ok((out, malformed))
             };
             let (entries, error) = match result {
@@ -2928,6 +2918,53 @@ fn format_date_ymd(y: u64, m: u64, d: u64) -> String {
     format!("{y:04}-{m:02}-{d:02}")
 }
 
+/// Normalise a freedesktop `DeletionDate` for display.
+///
+/// Current records are written as `YYYY-MM-DDThh:mm:ss`; records written before
+/// the local-time fix are also `...T...`. Older or foreign managers may use a
+/// space. Everything that is not a complete timestamp is passed through so a
+/// malformed record is visible rather than silently discarded.
+fn normalize_trash_date(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    if bytes.len() >= 19
+        && bytes[4] == b'-'
+        && bytes[7] == b'-'
+        && (bytes[10] == b'T' || bytes[10] == b' ')
+        && bytes[13] == b':'
+        && bytes[16] == b':'
+        && let (Some(date), Some(time)) = (raw.get(..10), raw.get(11..19))
+    {
+        return format!("{date} {time}");
+    }
+    raw.to_string()
+}
+
+/// Sort key for a normalised Trash date. A foreign or malformed date sorts
+/// after every valid record instead of jumping to the top on a string compare.
+fn trash_date_key(display: &str) -> Option<(i32, u8, u8, u8, u8, u8)> {
+    let bytes = display.as_bytes();
+    if bytes.len() < 19
+        || bytes[4] != b'-'
+        || bytes[7] != b'-'
+        || !matches!(bytes[10], b' ' | b'T')
+        || bytes[13] != b':'
+        || bytes[16] != b':'
+    {
+        return None;
+    }
+    let number = |range: std::ops::Range<usize>| display.get(range)?.parse::<u32>().ok();
+    let year = number(0..4)? as i32;
+    let month = number(5..7)? as u8;
+    let day = number(8..10)? as u8;
+    let hour = number(11..13)? as u8;
+    let minute = number(14..16)? as u8;
+    let second = number(17..19)? as u8;
+    (1..=12).contains(&month).then_some(())?;
+    (1..=31).contains(&day).then_some(())?;
+    (hour < 24 && minute < 60 && second < 60).then_some(())?;
+    Some((year, month, day, hour, minute, second))
+}
+
 /// Start an undo or redo worker for one journal group.
 ///
 /// Undo walks `entry.undo` in reverse; redo walks `entry.redo` forward. The
@@ -3261,6 +3298,32 @@ mod tests {
         // Home Trash records are user-owned and may legitimately point anywhere
         // absolute and clean.
         assert!(validate_restore_path(Path::new("/home/u/doc.txt"), None).is_ok());
+    }
+
+    #[test]
+    fn trash_dates_are_normalized_and_sorted_by_components() {
+        assert_eq!(
+            normalize_trash_date("2026-12-08T20:15:30"),
+            "2026-12-08 20:15:30"
+        );
+        assert_eq!(
+            normalize_trash_date("2026-12-08 20:15:30"),
+            "2026-12-08 20:15:30"
+        );
+        assert_eq!(normalize_trash_date("not-a-date"), "not-a-date");
+        assert!(
+            trash_date_key("2026-12-08 20:15:30") > trash_date_key("2026-12-07 23:59:59"),
+            "later dates compare greater"
+        );
+        assert!(trash_date_key("2026-13-40 99:99:99").is_none());
+        assert!(trash_date_key("not a date").is_none());
+
+        let mut dates = vec!["2026-01-01 00:00:00", "not a date", "2025-12-31 23:59:59"];
+        dates.sort_by_key(|date| std::cmp::Reverse(trash_date_key(date)));
+        assert_eq!(
+            dates,
+            vec!["2026-01-01 00:00:00", "2025-12-31 23:59:59", "not a date"]
+        );
     }
 
     #[test]
@@ -4353,6 +4416,13 @@ mod tests {
         assert!(!src.exists());
         assert!(home.join("Trash/files/src/nested/a.txt").exists());
         assert!(home.join("Trash/info/src.trashinfo").exists());
+        let record = fs::read_to_string(home.join("Trash/info/src.trashinfo")).unwrap();
+        let date = record
+            .lines()
+            .find_map(|line| line.strip_prefix("DeletionDate="))
+            .expect("record carries a deletion date");
+        assert_eq!(date.len(), 19, "local timestamp is complete: {date}");
+        assert!(trash_date_key(&normalize_trash_date(date)).is_some());
         assert!(matches!(journal.undo[0], Undo::Restore { .. }));
         let _ = fs::remove_dir_all(&root);
     }

@@ -15,6 +15,7 @@ mod geom;
 mod gfx;
 mod icons;
 mod keymap;
+mod localtime;
 mod model;
 mod openwith;
 mod ops;
