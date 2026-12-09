@@ -11,6 +11,7 @@ use std::time::Instant;
 
 use crate::geom::Rect;
 
+#[path = "about/deps_generated.rs"]
 pub mod deps_generated;
 
 pub use deps_generated::CrateEntry;

@@ -5018,7 +5018,11 @@ mod tests {
     fn cross_filesystem_move_preserves_source_on_failure_and_metadata_on_success() {
         use std::os::unix::fs::MetadataExt;
         let here = std::env::temp_dir();
-        let other = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target");
+        let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let other = [manifest.join("target"), manifest.join("../../target")]
+            .into_iter()
+            .find(|p| p.is_dir())
+            .unwrap_or_else(std::env::temp_dir);
         if fs::metadata(&here).unwrap().dev() == fs::metadata(&other).unwrap().dev() {
             eprintln!("skipping cross-filesystem test: one device on this host");
             return;

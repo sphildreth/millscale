@@ -113,8 +113,8 @@ qualification evidence and remaining gaps are tracked in
   the shared scheduler estimates.
 - **About and attribution.** **Help → About Millscale** shows the approved logo
   and tagline, package-derived version, MIT license and copyright, GitHub and
-  license links, and a generated **Built with Rust** list of direct (21) or
-  resolved (112) third-party runtime crates with exact versions and SPDX
+  license links, and a generated **Built with Rust** list of direct (22) or
+  resolved (114) third-party runtime crates with exact versions and SPDX
   expressions. **Copy Info** copies a privacy-safe diagnostic summary; the crate
   list scrolls independently and respects every theme and UI scale.
 - **Built for containment and measurement.** Decoder workers run with kernel

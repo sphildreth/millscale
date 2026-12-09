@@ -692,6 +692,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "millscale-gui-lib"
+version = "0.0.1"
+dependencies = [
+ "bzip2",
+ "fast_image_resize",
+ "flate2",
+ "fontdue",
+ "image",
+ "jpeg-decoder",
+ "mermaid-text",
+ "millscale",
+ "millscale-archive",
+ "millscale-index",
+ "millscale-io",
+ "millscale-media",
+ "millscale-sys",
+ "ruzstd",
+ "serde_json",
+ "smithay-client-toolkit",
+ "tar",
+ "wayland-client",
+ "x11rb",
+ "zip",
+]
+
+[[package]]
 name = "millscale-index"
 version = "0.0.1"
 dependencies = [
