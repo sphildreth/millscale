@@ -99,10 +99,10 @@ remembered per tab.
 
 ### Properties
 
-`Ctrl+I` opens a read-only Properties dialog. For a folder, the size and entry
-counts are computed on demand on a worker; the dialog shows `calculating…`
-until the walk returns, and a partial result names unreadable subtrees. The walk
-does not follow symbolic links.
+`Ctrl+I` opens a read-only Properties dialog. For a folder, the size, entry
+counts and containing-filesystem free space are computed on demand on a worker;
+the dialog shows `calculating…` until the walk returns, and a partial result
+names unreadable subtrees. The walk does not follow symbolic links.
 
 ## Open With
 

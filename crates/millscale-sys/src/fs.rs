@@ -474,3 +474,20 @@ pub fn geteuid() -> u32 {
     let r = unsafe { raw::syscall0(SYS_geteuid) };
     r as u32
 }
+
+/// `statfs(2)` for one path. Returns the raw structure; callers compute free
+/// bytes as `f_bavail * f_frsize` (falling back to `f_bsize`).
+///
+/// # Safety
+/// `path` must be a NUL-terminated byte string.
+pub fn statfs(path: &[u8]) -> SysResult<crate::stat::Statfs> {
+    let mut out = crate::stat::Statfs::default();
+    let r = unsafe {
+        raw::syscall2(
+            SYS_statfs,
+            path.as_ptr() as usize,
+            &mut out as *mut _ as usize,
+        )
+    };
+    check(r).map(|_| out)
+}

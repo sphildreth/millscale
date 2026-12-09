@@ -19,6 +19,7 @@ pub const SYS_ioctl: usize = 16;
 pub const SYS_pread64: usize = 17;
 pub const SYS_pwrite64: usize = 18;
 pub const SYS_fsync: usize = 74;
+pub const SYS_statfs: usize = 137;
 pub const SYS_ftruncate: usize = 77;
 pub const SYS_gettid: usize = 186;
 pub const SYS_getdents64: usize = 217;

@@ -548,6 +548,7 @@ pub enum Msg {
         dirs: u64,
         errors: u64,
         cancelled: bool,
+        free_bytes: Option<u64>,
         error: Option<String>,
     },
 }
@@ -2258,6 +2259,14 @@ pub fn start_dir_size(
                 0,
             )
         };
+        let free_bytes = fs::statfs(&bytes).ok().map(|s| {
+            let unit = if s.f_frsize > 0 {
+                s.f_frsize as u64
+            } else {
+                s.f_bsize.max(0) as u64
+            };
+            s.f_bavail.saturating_mul(unit)
+        });
         let msg = match fd {
             Ok(fd) => {
                 let size = walk::walk_size(fd, &c);
@@ -2269,6 +2278,7 @@ pub fn start_dir_size(
                     dirs: size.stats.dirs,
                     errors: size.stats.errors,
                     cancelled: size.cancelled,
+                    free_bytes,
                     error: None,
                 }
             }
@@ -2279,6 +2289,7 @@ pub fn start_dir_size(
                 dirs: 0,
                 errors: 0,
                 cancelled: false,
+                free_bytes,
                 error: Some(e.to_string()),
             },
         };

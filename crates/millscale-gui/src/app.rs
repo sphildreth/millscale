@@ -1222,6 +1222,7 @@ pub struct DirSizeState {
     pub dirs: u64,
     pub errors: u64,
     pub cancelled: bool,
+    pub free: Option<u64>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -6090,6 +6091,7 @@ impl App {
                 dirs,
                 errors,
                 cancelled,
+                free_bytes,
                 error,
             } => {
                 if self.props_size_entry
@@ -6113,6 +6115,7 @@ impl App {
                             dirs,
                             errors,
                             cancelled,
+                            free: free_bytes,
                         });
                         self.props_size_handle = None;
                         if let Some(error) = error {

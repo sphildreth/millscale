@@ -76,3 +76,22 @@ impl Statx {
         (self.stx_dev_major, self.stx_dev_minor)
     }
 }
+
+/// Linux x86_64 `struct statfs` (the `statfs(2)` layout). Only the fields
+/// Millscale reads are documented; the reserved words keep the ABI size.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Statfs {
+    pub f_type: i64,
+    pub f_bsize: i64,
+    pub f_blocks: u64,
+    pub f_bfree: u64,
+    pub f_bavail: u64,
+    pub f_files: u64,
+    pub f_ffree: u64,
+    pub f_fsid: [i32; 2],
+    pub f_namelen: i64,
+    pub f_frsize: i64,
+    pub f_flags: i64,
+    pub f_spare: [i64; 4],
+}

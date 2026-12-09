@@ -3658,6 +3658,13 @@ fn draw_props(app: &App, p: &mut Pen) {
             },
         ),
         (
+            "Free space",
+            app.props_size
+                .and_then(|s| s.free)
+                .map(fmt_size)
+                .unwrap_or_else(|| "—".into()),
+        ),
+        (
             "Modified",
             if m.loaded {
                 fmt_time(m.mtime)
