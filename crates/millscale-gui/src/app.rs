@@ -12511,7 +12511,7 @@ impl App {
     fn quick_text_line_at(&self, x: i32, y: i32) -> Option<usize> {
         let q = self.quick.as_ref()?;
         let r = self.quick_rect();
-        let footer = Rect::new(r.x + 16, r.bottom() - 52, r.w - 32, 36);
+        let footer = self.quick_footer_rect(r);
         let body = Rect::new(r.x + 16, r.y + 56, r.w - 32, footer.y - r.y - 68);
         let split = if q.viewer {
             body.w
@@ -12534,7 +12534,7 @@ impl App {
             return;
         }
         let r = self.quick_rect();
-        let footer = Rect::new(r.x + 16, r.bottom() - 52, r.w - 32, 36);
+        let footer = self.quick_footer_rect(r);
         let bw = (footer.w - 24) / 4;
         let buttons = [
             (Rect::new(footer.x, footer.y, bw, footer.h), 0u8),
@@ -13003,6 +13003,15 @@ impl App {
             Rect::new(r.x + 40 + w * 3, r.bottom() - 48, w, 30),
             Rect::new(r.x + 48 + w * 4, r.bottom() - 48, w, 30),
         ]
+    }
+
+    pub fn quick_footer_rect(&self, r: Rect) -> Rect {
+        Rect::new(r.x + 16, r.bottom() - 52, r.w - 32, 36)
+    }
+
+    pub fn quick_body_rect(&self, r: Rect) -> Rect {
+        let footer = self.quick_footer_rect(r);
+        Rect::new(r.x + 16, r.y + 56, r.w - 32, footer.y - r.y - 68)
     }
 
     pub fn quick_rect(&self) -> Rect {
@@ -16043,6 +16052,32 @@ mod tests {
                 .is_some()
         );
         assert_eq!(App::choose_editor(None, None, None).unwrap(), None);
+    }
+
+    #[test]
+    fn default_scene_paints_headlessly_without_a_display() {
+        let mut app = test_app(800, 600);
+        let mut canvas = crate::gfx::Canvas::new();
+        canvas.resize(app.x.w as u32, app.x.h as u32);
+        let background = *canvas.px.first().expect("canvas pixel");
+        let mut fonts = crate::gfx::Fonts::load().expect("test font");
+        {
+            let mut pen = crate::render::Pen {
+                cv: &mut canvas,
+                f: &mut fonts,
+                ox: 0,
+                oy: 0,
+                scale: 1.0,
+                m: app.metrics,
+            };
+            crate::render::scene(&app, &mut pen);
+        }
+        let painted = canvas.px.iter().filter(|px| **px != background).count();
+        assert!(
+            painted > 1_000,
+            "the default scene must paint a frame, painted {painted} pixels"
+        );
+        let _ = &mut app;
     }
 
     #[test]

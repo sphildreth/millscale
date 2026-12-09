@@ -3093,8 +3093,8 @@ fn draw_quick(app: &App, p: &mut Pen) {
         th::TEXT_FAINT,
     );
 
-    let footer = Rect::new(r.x + 16, r.bottom() - 52, r.w - 32, 36);
-    let body = Rect::new(r.x + 16, r.y + 56, r.w - 32, footer.y - r.y - 68);
+    let footer = app.quick_footer_rect(r);
+    let body = app.quick_body_rect(r);
     let split = if q.viewer {
         body.w
     } else {
