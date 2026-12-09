@@ -15,6 +15,7 @@ mod geom;
 mod gfx;
 mod icons;
 mod identity;
+mod ipc;
 mod keymap;
 mod localtime;
 mod model;
@@ -53,6 +54,14 @@ fn main() {
     let args = app::parse_args();
     if let Some(root) = args.search_bench.clone() {
         app::run_search_bench(&args, root);
+        return;
+    }
+    // A desktop open is forwarded to the one running instance before a window
+    // is created, so a second open does not flash a new window (ADR-0027).
+    if !args.new_window
+        && let Some(launch) = args.launch.as_ref()
+        && ipc::forward(launch)
+    {
         return;
     }
     match app::App::new(args) {

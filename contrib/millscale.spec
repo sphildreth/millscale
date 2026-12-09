@@ -13,6 +13,7 @@ Source0:        %{name}-%{version}.tar.gz
 BuildRequires:  cargo rust
 BuildRequires:  wayland-devel libxkbcommon-devel
 Requires:       hicolor-icon-theme
+Requires:       xdg-utils
 
 %description
 Millscale is a native Rust, X11 file manager with multi-pane browsing,
@@ -29,6 +30,8 @@ install -Dm755 target/release/millscale %{buildroot}%{_bindir}/millscale
 # The application re-execs itself as the decoder worker; no separate helper is
 # required in the packaged layout.
 install -Dm644 contrib/millscale.desktop %{buildroot}%{_datadir}/applications/millscale.desktop
+install -Dm644 contrib/org.millscale.Millscale.metainfo.xml \
+  %{buildroot}%{_datadir}/metainfo/org.millscale.Millscale.metainfo.xml
 # Install the approved application mark from the checked-in icon set.
 install -Dm644 assets/icons/png/06-app-orange/millscale-512.png \
   %{buildroot}%{_datadir}/icons/hicolor/512x512/apps/millscale.png
@@ -36,6 +39,7 @@ install -Dm644 assets/icons/png/06-app-orange/millscale-512.png \
 %files
 %{_bindir}/millscale
 %{_datadir}/applications/millscale.desktop
+%{_datadir}/metainfo/org.millscale.Millscale.metainfo.xml
 %{_datadir}/icons/hicolor/512x512/apps/millscale.png
 %license LICENSE
 %doc THIRD_PARTY.md vendor/wmv-decoder/LICENSE

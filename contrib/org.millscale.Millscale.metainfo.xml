@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>org.millscale.Millscale</id>
+  <metadata_license>MIT</metadata_license>
+  <project_license>MIT</project_license>
+  <name>Millscale</name>
+  <summary>Browse and manage files with native thumbnails</summary>
+  <description>
+    <p>
+      Millscale is a native, multi-pane file manager for X11 and Wayland with
+      in-process thumbnails, Quick Look, file operations, Trash, archive
+      browsing, bookmarks, a command palette and a keyboard-first interface.
+    </p>
+    <p>
+      File operations run on bounded workers and deletion is recoverable by
+      default through the freedesktop Trash.
+    </p>
+  </description>
+  <launchable type="desktop-id">millscale.desktop</launchable>
+  <url type="homepage">https://github.com/sphildreth/millscale</url>
+  <url type="bugtracker">https://github.com/sphildreth/millscale/issues</url>
+  <translation type="gettext">millscale</translation>
+  <developer id="io.github.sphildreth">
+    <name>Millscale maintainers</name>
+  </developer>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="2026.12.9" date="2026-12-09"/>
+  </releases>
+  <categories>
+    <category>System</category>
+    <category>FileManager</category>
+    <category>FileTools</category>
+  </categories>
+  <keywords>
+    <keyword>files</keyword>
+    <keyword>folders</keyword>
+    <keyword>browse</keyword>
+  </keywords>
+  <provides>
+    <binary>millscale</binary>
+    <mediatype>inode/directory</mediatype>
+  </provides>
+  <requires>
+    <display_length compare="ge">960</display_length>
+  </requires>
+</component>

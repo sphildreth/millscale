@@ -941,6 +941,43 @@ impl X11 {
         (v as f32 * self.scale).round() as i32
     }
 
+    /// Ask the window manager to activate this window. `_NET_ACTIVE_WINDOW`
+    /// is the EWMH request; the map/stack call is the fallback for a window
+    /// manager that ignores it.
+    pub fn raise(&self) {
+        let active = self
+            .conn
+            .intern_atom(false, b"_NET_ACTIVE_WINDOW")
+            .ok()
+            .and_then(|c| c.reply().ok())
+            .map(|r| r.atom)
+            .unwrap_or(x11rb::NONE);
+        if active != x11rb::NONE {
+            let event = x11rb::protocol::xproto::ClientMessageEvent {
+                response_type: x11rb::protocol::xproto::CLIENT_MESSAGE_EVENT,
+                format: 32,
+                sequence: 0,
+                window: self.win,
+                type_: active,
+                data: [1, x11rb::CURRENT_TIME, 0, 0, 0].into(),
+            };
+            let _ = self.conn.send_event(
+                false,
+                self.root,
+                EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY,
+                event,
+            );
+        }
+        let _ = self.conn.configure_window(
+            self.win,
+            &ConfigureWindowAux::new().stack_mode(StackMode::ABOVE),
+        );
+        let _ = self
+            .conn
+            .set_input_focus(InputFocus::PARENT, self.win, x11rb::CURRENT_TIME);
+        self.flush();
+    }
+
     pub fn set_title(&self, title: &str) {
         if let (Ok(name), Ok(utf8)) = (
             self.conn.intern_atom(false, b"_NET_WM_NAME"),

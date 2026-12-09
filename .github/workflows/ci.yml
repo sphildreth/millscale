@@ -53,6 +53,27 @@ jobs:
           . "$HOME/.cargo/env"
           bash scripts/check.sh
 
+  desktop-integration:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build and validation dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwayland-dev libxkbcommon-dev desktop-file-utils appstream dbus-x11
+      - name: Install stable Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+      - name: Validate desktop metadata
+        run: |
+          desktop-file-validate contrib/millscale.desktop
+          appstreamcli validate --no-net contrib/org.millscale.Millscale.metainfo.xml
+      - name: FileManager1 and activation service on a private bus
+        run: bash scripts/test-desktop-integration.sh
+
   dependency-policy:
     runs-on: ubuntu-24.04
     timeout-minutes: 20

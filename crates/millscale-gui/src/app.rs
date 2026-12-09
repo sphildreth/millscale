@@ -26,6 +26,7 @@ use crate::config::{
 };
 use crate::geom::Rect;
 use crate::icons::Icon;
+use crate::ipc::{self, Entry as LaunchEntry, Launch, LaunchArg as IpcArg};
 use crate::keymap::{self, Chord, Context, Keymap, Profile};
 use crate::platform::{BackendKind, Event as PlatformEvent};
 use crate::theme::{self, Metrics};
@@ -81,6 +82,15 @@ pub struct Args {
     pub workspace_rename: Option<(String, String)>,
     pub workspace_delete: Option<String>,
     pub open_trash_once: bool,
+    /// Decoded desktop launch targets (positional paths, file URIs, Trash).
+    pub launch: Option<Launch>,
+    /// Raw positional/--select arguments, before metadata classification.
+    pub open_args: Vec<IpcArg>,
+    pub select_arg: Option<IpcArg>,
+    /// Start a separate top-level window instead of forwarding the open.
+    pub new_window: bool,
+    /// True when this process was started to handle a desktop open.
+    pub handler: bool,
     /// Scripted input sequence for UI event-path verification (test harness).
     pub script: Vec<ScriptStep>,
     pub script_log: Option<PathBuf>,
@@ -176,6 +186,11 @@ impl Default for Args {
             workspace_rename: None,
             workspace_delete: None,
             open_trash_once: false,
+            launch: None,
+            open_args: Vec::new(),
+            select_arg: None,
+            new_window: false,
+            handler: false,
             script: Vec::new(),
             script_log: None,
             xdnd_drag: None,
@@ -329,11 +344,53 @@ pub fn parse_args() -> Args {
                     .unwrap_or_default()
             }
             "--no-session" => a.no_session = true,
+            "--select" => {
+                a.select_arg = val().map(|v| IpcArg::from_text(&v));
+            }
+            "--new-window" => a.new_window = true,
+            // Forwarding is the default for an external open. The flag is
+            // accepted so desktop Actions can be explicit.
+            "--new-tab" => {}
+            "--" => {
+                for rest in it.by_ref() {
+                    a.open_args.push(IpcArg::from_text(&rest));
+                }
+                break;
+            }
             "-h" | "--help" => {
                 print_help();
                 std::process::exit(0);
             }
-            _ => eprintln!("millscale: ignoring unknown argument {k}"),
+            _ if k.starts_with('-') => {
+                eprintln!("millscale: unknown option {k}");
+                std::process::exit(2);
+            }
+            _ => a.open_args.push(IpcArg::from_text(&k)),
+        }
+    }
+    if a.select_arg.is_some() || !a.open_args.is_empty() {
+        // This process was started to handle an external open. It must not
+        // restore or overwrite the user's saved session (ADR-0027).
+        a.no_session = true;
+        a.handler = true;
+        let startup_id = std::env::var("XDG_ACTIVATION_TOKEN")
+            .or_else(|_| std::env::var("DESKTOP_STARTUP_ID"))
+            .unwrap_or_default();
+        match ipc::launch_from_args(&a.open_args, a.select_arg.as_ref(), false, startup_id) {
+            Ok(l) => {
+                a.launch = l;
+                // A Trash-only launch still needs the overlay trigger.
+                if a.launch
+                    .as_ref()
+                    .is_some_and(|l| l.entries.iter().any(|e| matches!(e, LaunchEntry::Trash)))
+                {
+                    a.open_trash_once = true;
+                }
+            }
+            Err(e) => {
+                eprintln!("millscale: {e}");
+                std::process::exit(2);
+            }
         }
     }
     a
@@ -623,8 +680,13 @@ fn print_help() {
     println!(
         "Millscale — native file manager
 
-usage: millscale [options]
+usage: millscale [options] [PATH|URI]...
 
+  PATH|URI ...             open directories/files; local file:// and trash:// are supported
+  --select PATH            open the parent and select PATH
+  --new-window             start a separate window instead of forwarding
+  --new-tab                forward into a tab (default for a desktop open)
+  --                       end option parsing; the rest are paths
   --left DIR --right DIR   initial directories (overrides the saved session)
   --w N --h N              initial window size (default 1600x1000)
   --mode detailed|thumbs   initial view for new panes
@@ -1820,6 +1882,13 @@ pub struct App {
     /// A search result asked the active tab to select this raw file name after
     /// the directory scan completes.
     pending_reveal: Option<(TabId, PathBuf, Vec<u8>)>,
+    /// A Properties request that must wait for the parent scan to select the
+    /// requested entry.
+    pending_props: Option<TabId>,
+    /// Raise/focus the window once the first handler-launch paint is ready.
+    pending_activate: bool,
+    /// The desktop activation service, when this process owns the name.
+    pub ipc: Option<ipc::Ipc>,
     foreign_paste_pending: bool,
     /// A `Ctrl+V` in a text field is waiting for the system clipboard owner to
     /// deliver plain text. The reply arrives as a SelectionNotify (X11) or
@@ -1915,6 +1984,16 @@ pub struct App {
 
 impl App {
     pub fn new(args: Args) -> Result<Self, Box<dyn std::error::Error>> {
+        Self::new_with_ipc(args, None)
+    }
+
+    /// Construct the application with an optional pre-acquired desktop
+    /// service. `main` forwards a handler launch before constructing a window;
+    /// tests pass `None` and `new` acquires the service in-process.
+    pub fn new_with_ipc(
+        args: Args,
+        service: Option<ipc::Ipc>,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
         let (cfg, warns) = if std::env::var_os("MILLSCALE_NO_CONFIG").is_some() {
             (Config::default(), Vec::new())
         } else {
@@ -2110,6 +2189,9 @@ impl App {
             discovery: None,
             search: None,
             pending_reveal: None,
+            pending_props: None,
+            pending_activate: false,
+            ipc: None,
             foreign_paste_pending: false,
             text_paste_pending: false,
             op_tx,
@@ -2227,6 +2309,10 @@ impl App {
             (Some(s), false) => app.restore_session(s),
             _ => app.fresh_session(&left, &right),
         }
+        if let Some(launch) = app.args.launch.clone() {
+            app.apply_cold_launch(launch);
+            app.pending_activate = true;
+        }
         app.startup = Instant::now();
         app.nav_t0 = Some(Instant::now());
         app.navigate_all();
@@ -2270,7 +2356,147 @@ impl App {
                 Err(e) => eprintln!("millscale: cannot open script log {}: {e}", path.display()),
             }
         }
+        if service.is_some() {
+            app.ipc = service;
+        } else {
+            let waker = app.x.waker();
+            let notify: crate::platform::Notify = std::sync::Arc::new(move || waker.wake());
+            app.ipc = ipc::serve(notify);
+        }
+        if app.ipc.as_ref().is_some_and(|i| !i.owns_file_manager1()) {
+            app.set_msg(
+                "Another service owns org.freedesktop.FileManager1; \
+                 desktop \"Show in folder\" may still open it (see docs/desktop-integration.md)",
+                true,
+            );
+        }
         Ok(app)
+    }
+
+    /// Split an absolute entry path into its parent and raw file name.
+    fn split_entry(file: &Path) -> (PathBuf, Vec<u8>) {
+        let parent = file
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("/"))
+            .to_path_buf();
+        let name = file
+            .file_name()
+            .map(|n| n.as_bytes().to_vec())
+            .unwrap_or_default();
+        (parent, name)
+    }
+
+    /// Apply a cold handler launch to the tabs before the initial scan starts.
+    /// The first target occupies the existing active tab; further targets are
+    /// additional ephemeral tabs in the active pane.
+    fn apply_cold_launch(&mut self, launch: Launch) {
+        let mut first = true;
+        for entry in launch.entries {
+            match entry {
+                LaunchEntry::Trash => self.args.open_trash_once = true,
+                LaunchEntry::Dir(dir) => {
+                    if first {
+                        self.set_active_tab_dir(dir);
+                    } else {
+                        self.push_tab_before_scan(dir, None);
+                    }
+                    first = false;
+                }
+                LaunchEntry::File(file) => {
+                    let (parent, name) = App::split_entry(&file);
+                    if first {
+                        self.set_active_tab_dir(parent.clone());
+                        if let Some(key) = self.active_tab_key() {
+                            self.pending_reveal = Some((key, parent, name));
+                        }
+                    } else {
+                        self.push_tab_before_scan(parent, Some(name));
+                    }
+                    first = false;
+                }
+                LaunchEntry::Properties(file) => {
+                    let (parent, name) = App::split_entry(&file);
+                    if first {
+                        self.set_active_tab_dir(parent.clone());
+                        if let Some(key) = self.active_tab_key() {
+                            self.pending_reveal = Some((key, parent, name));
+                            self.pending_props = Some(key);
+                        }
+                    } else if let Some(key) = self.push_tab_before_scan(parent, Some(name)) {
+                        self.pending_props = Some(key);
+                    }
+                    first = false;
+                }
+            }
+        }
+    }
+
+    /// Apply an open request forwarded by the desktop service. Each target
+    /// opens in its own ephemeral tab; Properties waits for the parent scan.
+    fn apply_running_launch(&mut self, launch: Launch) {
+        for entry in launch.entries {
+            match entry {
+                LaunchEntry::Trash => self.open_trash(),
+                LaunchEntry::Dir(dir) => {
+                    self.open_external_tab(dir, None);
+                }
+                LaunchEntry::File(file) => {
+                    let (parent, name) = App::split_entry(&file);
+                    self.open_external_tab(parent, Some(name));
+                }
+                LaunchEntry::Properties(file) => {
+                    let (parent, name) = App::split_entry(&file);
+                    if let Some(key) = self.open_external_tab(parent, Some(name)) {
+                        self.pending_props = Some(key);
+                    }
+                }
+            }
+        }
+        self.pending_activate = true;
+        self.invalidate_all();
+    }
+
+    fn set_active_tab_dir(&mut self, dir: PathBuf) {
+        if let Some(key) = self.active_tab_key()
+            && let Some(tab) = self.tab_by_key_mut(key)
+        {
+            tab.cwd = dir;
+            tab.external = true;
+        }
+    }
+
+    fn push_tab_before_scan(&mut self, dir: PathBuf, select: Option<Vec<u8>>) -> Option<TabId> {
+        let pane_id = self
+            .visible_panes()
+            .iter()
+            .copied()
+            .find(|&id| id == self.active)
+            .or_else(|| self.panes.first().map(|p| p.id))?;
+        let tab = self.new_tab(pane_id, dir.clone());
+        let key = tab.key;
+        let mut tab = tab;
+        tab.external = true;
+        if let Some(p) = self.pane_mut(pane_id) {
+            p.tabs.push(tab);
+            p.active = p.tabs.len() - 1;
+        }
+        if let Some(name) = select {
+            self.pending_reveal = Some((key, dir, name));
+        }
+        Some(key)
+    }
+
+    fn open_external_tab(&mut self, dir: PathBuf, select: Option<Vec<u8>>) -> Option<TabId> {
+        let key = self.push_tab_before_scan(dir, select)?;
+        let tab_gen = self.work.gens.bump(key);
+        if let Some(t) = self.tab_by_key_mut(key) {
+            t.generation = tab_gen;
+            t.scanning = true;
+            let path = t.cwd.clone();
+            self.scan_now(key, tab_gen, path);
+        }
+        Some(key)
     }
 
     // ------------------------------------------------------------ session
@@ -14019,6 +14245,10 @@ impl App {
                 if revealed.is_some() {
                     self.pending_reveal = None;
                 }
+                if revealed == Some(true) && self.pending_props == Some(key) {
+                    self.pending_props = None;
+                    self.open_props();
+                }
                 self.invalidate_all();
                 if let Some(found) = revealed {
                     let name = reveal
@@ -15077,7 +15307,16 @@ impl App {
         for id in &leaves {
             let Some(p) = self.pane(*id) else { continue };
             let mut tabs = Vec::new();
-            for t in &p.tabs {
+            let mut active_tab = 0;
+            for (idx, t) in p.tabs.iter().enumerate() {
+                // Desktop-opened tabs are ephemeral; saving one would let an
+                // external "open folder" overwrite the user's layout.
+                if t.external {
+                    continue;
+                }
+                if idx == p.active {
+                    active_tab = tabs.len();
+                }
                 tabs.push(SessionTab {
                     path: t.cwd.clone(),
                     history: t.history.entries.clone(),
@@ -15098,10 +15337,32 @@ impl App {
                     ],
                 });
             }
-            panes.push(SessionPane {
-                tabs,
-                active_tab: p.active,
-            });
+            if tabs.is_empty() {
+                // Every tab in this pane was ephemeral. Keep the session
+                // shape valid with a neutral home tab rather than an empty
+                // pane that the loader cannot restore.
+                let home = std::env::var_os("HOME")
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| PathBuf::from("/"));
+                tabs.push(SessionTab {
+                    path: home.clone(),
+                    history: vec![home],
+                    hist_pos: 0,
+                    sort: SortKey::Name.as_u8(),
+                    desc: false,
+                    mode: Mode::Detailed.as_u8(),
+                    filter: String::new(),
+                    scroll: 0,
+                    thumb: self.cfg.thumb_size.as_u8(),
+                    thumb_box: None,
+                    folders_first: self.cfg.folders_first,
+                    name_w: 0,
+                    col_w: [0; 3],
+                });
+                active_tab = 0;
+            }
+            let active_tab = active_tab.min(tabs.len().saturating_sub(1));
+            panes.push(SessionPane { tabs, active_tab });
         }
         let mut ratios = Vec::new();
         self.layout.collect_ratios(&mut ratios);
@@ -15132,6 +15393,18 @@ impl App {
 
     pub fn run(mut self) {
         while self.running {
+            if self.pending_activate {
+                self.pending_activate = false;
+                self.x.raise();
+            }
+            let launches: Vec<ipc::Launch> = self
+                .ipc
+                .as_ref()
+                .map(|ipc| ipc.rx.try_iter().collect())
+                .unwrap_or_default();
+            for launch in launches {
+                self.apply_running_launch(launch);
+            }
             let mut busy = false;
             while let Some(ev) = self.x.poll_event() {
                 self.handle_event(ev);
@@ -16153,6 +16426,95 @@ mod tests {
         let _ = &mut app;
     }
 
+    fn launch_temp_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "ms-launch-{}-{}-{}",
+            std::process::id(),
+            tag,
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn cold_handler_launch_opens_the_directory_in_an_ephemeral_tab() {
+        let mut app = test_app(800, 600);
+        let dir = launch_temp_dir("cold-dir");
+        app.apply_cold_launch(Launch {
+            entries: vec![LaunchEntry::Dir(dir.clone())],
+            startup_id: String::new(),
+        });
+        let tab = app.active_tab().expect("active tab");
+        assert_eq!(tab.cwd, dir);
+        assert!(tab.external);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cold_file_launch_loads_the_parent_and_requests_the_entry() {
+        let mut app = test_app(800, 600);
+        let dir = launch_temp_dir("cold-file");
+        let file = dir.join("one two.txt");
+        std::fs::write(&file, b"x").unwrap();
+        app.apply_cold_launch(Launch {
+            entries: vec![LaunchEntry::File(file.clone())],
+            startup_id: String::new(),
+        });
+        let tab = app.active_tab().expect("active tab");
+        assert_eq!(tab.cwd, dir);
+        let (key, parent, name) = app.pending_reveal.clone().expect("reveal request");
+        assert_eq!(key, tab.key);
+        assert_eq!(parent, tab.cwd);
+        assert_eq!(name, b"one two.txt");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn forwarded_launch_adds_an_ephemeral_tab() {
+        let mut app = test_app(800, 600);
+        let dir = launch_temp_dir("forwarded");
+        let before = app.pane(1).map(|p| p.tabs.len()).unwrap_or(0);
+        app.apply_running_launch(Launch {
+            entries: vec![LaunchEntry::Dir(dir.clone())],
+            startup_id: "startup-1".into(),
+        });
+        let pane = app.pane(1).expect("pane");
+        assert_eq!(pane.tabs.len(), before + 1);
+        assert!(pane.tab().external);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn saved_session_does_not_include_ephemeral_tabs() {
+        let mut app = test_app(800, 600);
+        let dir = launch_temp_dir("session-filter");
+        app.push_tab_before_scan(dir.clone(), None);
+        let session = app.current_session();
+        assert_eq!(session.panes[0].tabs.len(), 1);
+        assert!(!session.panes[0].tabs[0].path.starts_with(&dir));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn launch_argument_keeps_paths_and_uris_distinct() {
+        assert_eq!(
+            IpcArg::from_text("/tmp/x"),
+            IpcArg::Path(PathBuf::from("/tmp/x"))
+        );
+        assert_eq!(
+            IpcArg::from_text("file:///tmp/x"),
+            IpcArg::Uri("file:///tmp/x".into())
+        );
+        assert_eq!(
+            IpcArg::from_text("trash://"),
+            IpcArg::Uri("trash://".into())
+        );
+    }
+
     #[test]
     fn saved_search_record_round_trips_query_fields() {
         let mut st = SearchState::new(PathBuf::from("/tmp"), false);
@@ -16495,6 +16857,9 @@ mod tests {
             discovery: None,
             search: None,
             pending_reveal: None,
+            pending_props: None,
+            pending_activate: false,
+            ipc: None,
             foreign_paste_pending: false,
             text_paste_pending: false,
             op_tx,

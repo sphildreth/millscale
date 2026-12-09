@@ -7,8 +7,9 @@ been published; local artifacts only.
 
 | Path | Purpose |
 |---|---|
-| `contrib/millscale.spec` | Fedora source-RPM definition. Builds with `cargo build --locked --release --bins`, installs the binary, desktop entry and 512 px icon. |
-| `contrib/millscale.desktop` | Desktop entry (`Categories=System;FileManager;FileTools;`, `StartupWMClass=Millscale`). |
+| `contrib/millscale.spec` | Fedora source-RPM definition. Builds with `cargo build --locked --release --bins`, installs the binary, desktop entry, AppStream metainfo and 512 px icon. |
+| `contrib/millscale.desktop` | Desktop entry (`Categories=System;FileManager;FileTools;`, `StartupWMClass=Millscale`, `%U`, New Window/New Tab Actions). |
+| `contrib/org.millscale.Millscale.metainfo.xml` | AppStream metadata with the `millscale.desktop` launchable. |
 | `assets/icons/png/06-app-orange/millscale-512.png` | Installed hicolor icon. |
 | `scripts/repro-rpm.sh` | Two-run reproducible local build from a `git archive` tarball. |
 | `scripts/cleanroom-rpm.sh` | Rootless clean-room Fedora root: bootstrap, build, install, desktop validation, `--help`, uninstall. |

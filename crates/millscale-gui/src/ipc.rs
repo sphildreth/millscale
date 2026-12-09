@@ -1,0 +1,576 @@
+//! Desktop launch and session-bus integration (ADR-0027).
+//!
+//! A desktop launch (`inode/directory`, `xdg-open`, a portal or
+//! `org.freedesktop.FileManager1`) is forwarded to the one process that owns
+//! `org.millscale.Millscale` for the user session. The service object only
+//! posts a [`Launch`] onto a channel; it never touches the UI or the
+//! filesystem underneath an open window unless it must classify an incoming
+//! URI, which happens on the bus thread, not the UI thread.
+//!
+//! The service is deliberately namespaced in `millscale-gui` and has no
+//! dependency on the window backend. Tests exercise the mapping directly and
+//! the private-bus integration test exercises the real wire protocol.
+
+use std::path::PathBuf;
+use std::sync::mpsc::{Receiver, Sender};
+use std::time::Duration;
+
+use zbus::fdo::{RequestNameFlags, RequestNameReply};
+use zbus::interface;
+
+use crate::platform::Notify;
+use crate::x11::{path_to_uri, uri_to_path};
+
+/// Millscale's own activation service.
+pub const SERVICE_NAME: &str = "org.millscale.Millscale";
+pub const SERVICE_PATH: &str = "/org/millscale/Millscale";
+/// The freedesktop file-manager service.
+pub const FILE_MANAGER1_NAME: &str = "org.freedesktop.FileManager1";
+pub const FILE_MANAGER1_PATH: &str = "/org/freedesktop/FileManager1";
+
+/// A raw launch argument: a filesystem path or a URI. Parsing stays lossless
+/// until the bus thread (or `main` before the window exists) classifies it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LaunchArg {
+    Path(PathBuf),
+    Uri(String),
+}
+
+impl LaunchArg {
+    pub fn from_text(text: &str) -> Self {
+        if text.contains("://") || text.starts_with("trash:") {
+            Self::Uri(text.to_string())
+        } else {
+            Self::Path(PathBuf::from(text))
+        }
+    }
+
+    /// Classify an `open` argument as a directory or file.
+    pub fn classify_open(&self) -> Result<Entry, String> {
+        match self {
+            Self::Uri(uri) => classify_uri(uri),
+            Self::Path(path) => classify_path(path),
+        }
+    }
+
+    /// Classify a `--select` argument: the caller has already decided this is
+    /// a reveal request, so a missing file is not rejected before the parent
+    /// can be scanned and the absence reported.
+    pub fn classify_select(&self) -> Result<Entry, String> {
+        if let Self::Uri(uri) = self
+            && (uri == "trash://" || uri == "trash:")
+        {
+            return Ok(Entry::Trash);
+        }
+        let path = match self {
+            Self::Uri(uri) => uri_to_path_checked(uri)?,
+            Self::Path(path) => path.clone(),
+        };
+        let path = std::path::absolute(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        Ok(Entry::File(path))
+    }
+}
+
+/// Build a launch from the parsed CLI surface. `startup_id` is the desktop's
+/// activation token/startup id, if the caller provided one.
+pub fn launch_from_args(
+    open: &[LaunchArg],
+    select: Option<&LaunchArg>,
+    open_trash: bool,
+    startup_id: String,
+) -> Result<Option<Launch>, String> {
+    let mut entries = Vec::new();
+    for arg in open {
+        entries.push(arg.classify_open()?);
+    }
+    if let Some(arg) = select {
+        entries.push(arg.classify_select()?);
+    }
+    if open_trash {
+        entries.push(Entry::Trash);
+    }
+    if entries.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(Launch {
+        entries,
+        startup_id,
+    }))
+}
+
+fn classify_path(path: &std::path::Path) -> Result<Entry, String> {
+    let path = std::path::absolute(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    match std::fs::metadata(&path) {
+        Ok(m) if m.is_dir() => Ok(Entry::Dir(path)),
+        Ok(_) => Ok(Entry::File(path)),
+        Err(e) => Err(format!("{}: {e}", path.display())),
+    }
+}
+
+/// One item a desktop launch asked to display.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Entry {
+    /// Open this directory.
+    Dir(PathBuf),
+    /// Open the parent directory and select this item.
+    File(PathBuf),
+    /// Open the existing Trash overlay.
+    Trash,
+    /// Open the parent, select the item and show Properties.
+    Properties(PathBuf),
+}
+
+/// A decoded desktop launch. The service thread performs the metadata
+/// classification, so the UI thread only applies paths.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Launch {
+    pub entries: Vec<Entry>,
+    pub startup_id: String,
+}
+
+impl Launch {
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// Decode the wire representation used by our own `Open` method and by
+    /// `org.freedesktop.FileManager1`. `open` entries are classified with one
+    /// bounded metadata call on the bus thread; `select` and `properties`
+    /// entries are explicitly files, so `ShowItems`/`ShowItemProperties` do
+    /// not need an extra stat.
+    pub fn from_payload(
+        open: Vec<String>,
+        select: Vec<String>,
+        properties: Vec<String>,
+        trash: bool,
+        startup_id: String,
+    ) -> Result<Self, String> {
+        let mut entries = Vec::new();
+        for uri in open {
+            entries.push(classify_uri(&uri)?);
+        }
+        for uri in select {
+            entries.push(Entry::File(uri_to_path_checked(&uri)?));
+        }
+        for uri in properties {
+            entries.push(Entry::Properties(uri_to_path_checked(&uri)?));
+        }
+        if trash {
+            entries.push(Entry::Trash);
+        }
+        if entries.is_empty() {
+            return Err("no path or URI to open".into());
+        }
+        Ok(Self {
+            entries,
+            startup_id,
+        })
+    }
+
+    /// Encode a launch for forwarding to the owning process. Paths become
+    /// RFC 3986 `file:` URIs, so spaces and non-UTF-8 names survive.
+    fn to_payload(&self) -> (Vec<String>, Vec<String>, Vec<String>, bool, String) {
+        let mut open = Vec::new();
+        let select = Vec::new();
+        let mut properties = Vec::new();
+        let mut trash = false;
+        for entry in &self.entries {
+            match entry {
+                Entry::Dir(p) | Entry::File(p) => open.push(path_to_uri(p)),
+                Entry::Trash => trash = true,
+                Entry::Properties(p) => properties.push(path_to_uri(p)),
+            }
+        }
+        (open, select, properties, trash, self.startup_id.clone())
+    }
+}
+
+/// Forward `launch` to the running Millscale owner. Returns false when no
+/// owner exists (or the session bus is unavailable); the caller then starts a
+/// normal process.
+pub fn forward(launch: &Launch) -> bool {
+    if launch.is_empty() {
+        return false;
+    }
+    // Do not autolaunch a bus in tests, SSH commands or a bare tty. Desktop
+    // sessions always export this; the environment is the authoritative
+    // availability signal.
+    if std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_none() {
+        return false;
+    }
+    let (open, select, properties, trash, startup_id) = launch.to_payload();
+    let reply = zbus::block_on(async {
+        let conn = zbus::Connection::session().await?;
+        conn.call_method(
+            Some(SERVICE_NAME),
+            SERVICE_PATH,
+            Some(SERVICE_NAME),
+            "Open",
+            &(open, select, properties, trash, startup_id),
+        )
+        .await
+    });
+    match reply {
+        Ok(_) => true,
+        Err(e) => {
+            if is_service_unknown(&e) {
+                return false;
+            }
+            eprintln!("millscale: could not forward the desktop open: {e}");
+            false
+        }
+    }
+}
+
+fn is_service_unknown(e: &zbus::Error) -> bool {
+    matches!(
+        e,
+        zbus::Error::MethodError(name, _, _)
+            if name.as_str() == "org.freedesktop.DBus.Error.ServiceUnknown"
+                || name.as_str() == "org.freedesktop.DBus.Error.NameHasNoOwner"
+    )
+}
+
+/// A running service. Dropping it releases the well-known names and stops the
+/// bus executor thread.
+pub struct Ipc {
+    pub rx: Receiver<Launch>,
+    _thread: std::thread::JoinHandle<()>,
+    pub file_manager1: bool,
+}
+
+impl Ipc {
+    /// The FD of the service is not exposed: the UI is woken through the
+    /// existing self-pipe, never by polling the bus.
+    pub fn owns_file_manager1(&self) -> bool {
+        self.file_manager1
+    }
+}
+
+/// Create the service and claim the names when they are free. Returns `None`
+/// when the session bus is unavailable or another Millscale process owns the
+/// activation name; the caller then runs as a normal (secondary) process.
+pub fn serve(notify: Notify) -> Option<Ipc> {
+    std::env::var_os("DBUS_SESSION_BUS_ADDRESS")?;
+    let (tx, rx) = std::sync::mpsc::channel();
+    let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel(1);
+    let service_notify = notify.clone();
+    let thread = std::thread::Builder::new()
+        .name("millscale-dbus".into())
+        .spawn(move || {
+            zbus::block_on(async move {
+                let service = Service {
+                    tx: tx.clone(),
+                    notify: service_notify.clone(),
+                };
+                let fm1 = FileManager1 {
+                    tx,
+                    notify: service_notify,
+                };
+                let conn = match zbus::connection::Builder::session()
+                    .serve_at(SERVICE_PATH, service)
+                    .serve_at(FILE_MANAGER1_PATH, fm1)
+                    .build()
+                    .await
+                {
+                    Ok(c) => c,
+                    Err(e) => {
+                        let _ = ready_tx.send(Err(e.to_string()));
+                        return;
+                    }
+                };
+                let flags = RequestNameFlags::DO_NOT_QUEUE;
+                match conn.request_name_with_flags(SERVICE_NAME, flags).await {
+                    Ok(RequestNameReply::PrimaryOwner) | Ok(RequestNameReply::AlreadyOwner) => {}
+                    Ok(_) => {
+                        let _ = ready_tx.send(Ok(None));
+                        return;
+                    }
+                    Err(e) => {
+                        let _ = ready_tx.send(Err(e.to_string()));
+                        return;
+                    }
+                }
+                let file_manager1 = match conn
+                    .request_name_with_flags(FILE_MANAGER1_NAME, flags)
+                    .await
+                {
+                    Ok(RequestNameReply::PrimaryOwner) | Ok(RequestNameReply::AlreadyOwner) => true,
+                    Ok(_) => {
+                        eprintln!(
+                            "millscale: {FILE_MANAGER1_NAME} is owned by another service; \
+                             Millscale serves its own activation name. Mask the other service file to let \
+                             Millscale own it (see docs/desktop-integration.md)."
+                        );
+                        false
+                    }
+                    Err(e) => {
+                        eprintln!("millscale: {FILE_MANAGER1_NAME} unavailable: {e}");
+                        false
+                    }
+                };
+                let _ = ready_tx.send(Ok(Some(file_manager1)));
+                // The object server runs on this runtime; keep the thread in
+                // `block_on` for the life of the process so calls are served.
+                std::future::pending::<()>().await;
+            });
+        })
+        .ok()?;
+    let ready = match ready_rx.recv_timeout(Duration::from_secs(5)) {
+        Ok(Ok(v)) => v,
+        Ok(Err(e)) => {
+            eprintln!("millscale: desktop activation unavailable: {e}");
+            return None;
+        }
+        Err(_) => {
+            eprintln!("millscale: desktop activation timed out");
+            return None;
+        }
+    };
+    let file_manager1 = ready?;
+    Some(Ipc {
+        rx,
+        _thread: thread,
+        file_manager1,
+    })
+}
+
+fn post(tx: &Sender<Launch>, notify: &Notify, launch: Launch) {
+    if tx.send(launch).is_ok() {
+        notify();
+    }
+}
+
+struct Service {
+    tx: Sender<Launch>,
+    notify: Notify,
+}
+
+#[interface(name = "org.millscale.Millscale")]
+impl Service {
+    /// Forward a desktop open. `select`, `properties` and `trash` are the
+    /// explicit `--select`, FileManager1 properties and Trash cases; `uris`
+    /// are classified as a directory or file on this bus thread.
+    fn open(
+        &self,
+        uris: Vec<String>,
+        select: Vec<String>,
+        properties: Vec<String>,
+        trash: bool,
+        startup_id: String,
+    ) -> zbus::fdo::Result<u32> {
+        let launch = Launch::from_payload(uris, select, properties, trash, startup_id)
+            .map_err(zbus::fdo::Error::InvalidArgs)?;
+        post(&self.tx, &self.notify, launch);
+        Ok(1)
+    }
+}
+
+struct FileManager1 {
+    tx: Sender<Launch>,
+    notify: Notify,
+}
+
+#[interface(name = "org.freedesktop.FileManager1")]
+impl FileManager1 {
+    fn show_folders(&self, uris: Vec<String>, startup_id: String) {
+        let entries = uris
+            .iter()
+            .filter_map(|uri| uri_to_path_checked(uri).ok())
+            .map(Entry::Dir)
+            .collect::<Vec<_>>();
+        if !entries.is_empty() {
+            post(
+                &self.tx,
+                &self.notify,
+                Launch {
+                    entries,
+                    startup_id,
+                },
+            );
+        }
+    }
+
+    fn show_items(&self, uris: Vec<String>, startup_id: String) {
+        let entries = uris
+            .iter()
+            .filter_map(|uri| uri_to_path_checked(uri).ok())
+            .map(Entry::File)
+            .collect::<Vec<_>>();
+        if !entries.is_empty() {
+            post(
+                &self.tx,
+                &self.notify,
+                Launch {
+                    entries,
+                    startup_id,
+                },
+            );
+        }
+    }
+
+    fn show_item_properties(&self, uris: Vec<String>, startup_id: String) {
+        let entries = uris
+            .iter()
+            .filter_map(|uri| uri_to_path_checked(uri).ok())
+            .map(Entry::Properties)
+            .collect::<Vec<_>>();
+        if !entries.is_empty() {
+            post(
+                &self.tx,
+                &self.notify,
+                Launch {
+                    entries,
+                    startup_id,
+                },
+            );
+        }
+    }
+}
+
+fn uri_to_path_checked(uri: &str) -> Result<PathBuf, String> {
+    if uri == "trash://" || uri == "trash:" {
+        return Err("trash is a separate request".into());
+    }
+    if uri.starts_with("file://") {
+        return uri_to_path(uri).ok_or_else(|| format!("unsupported or malformed file URI: {uri}"));
+    }
+    if uri.contains("://") {
+        return Err(format!(
+            "unsupported URI scheme: {uri}; mount the location first or pass an absolute path"
+        ));
+    }
+    Ok(PathBuf::from(uri))
+}
+
+/// Classify one `open` argument. This is the only metadata read in the launch
+/// path; the caller is the bus thread or `main` before the window exists.
+fn classify_uri(uri: &str) -> Result<Entry, String> {
+    if uri == "trash://" || uri == "trash:" {
+        return Ok(Entry::Trash);
+    }
+    let path = uri_to_path_checked(uri)?;
+    let path = std::path::absolute(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    match std::fs::metadata(&path) {
+        Ok(m) if m.is_dir() => Ok(Entry::Dir(path)),
+        Ok(_) => Ok(Entry::File(path)),
+        Err(e) => Err(format!("{}: {e}", path.display())),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn path_entry(entries: &[Entry], i: usize) -> &PathBuf {
+        match &entries[i] {
+            Entry::Dir(p) | Entry::File(p) | Entry::Properties(p) => p,
+            Entry::Trash => panic!("expected a path"),
+        }
+    }
+
+    #[test]
+    fn payload_classifies_directories_files_and_trash() {
+        let dir = tempfile_dir();
+        let file = dir.join("a file.txt");
+        std::fs::write(&file, b"x").unwrap();
+        let launch = Launch::from_payload(
+            vec![path_to_uri(&dir), path_to_uri(&file)],
+            vec![],
+            vec![],
+            true,
+            "startup-1".into(),
+        )
+        .unwrap();
+        assert!(matches!(launch.entries[0], Entry::Dir(_)));
+        assert!(matches!(launch.entries[1], Entry::File(_)));
+        assert_eq!(launch.entries[2], Entry::Trash);
+        assert_eq!(launch.startup_id, "startup-1");
+        assert_eq!(path_entry(&launch.entries, 1), &file);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn remote_and_unknown_schemes_are_rejected() {
+        assert!(
+            Launch::from_payload(
+                vec!["file://host/a".into()],
+                vec![],
+                vec![],
+                false,
+                String::new()
+            )
+            .is_err()
+        );
+        assert!(
+            Launch::from_payload(
+                vec!["sftp://host/a".into()],
+                vec![],
+                vec![],
+                false,
+                String::new()
+            )
+            .is_err()
+        );
+        assert!(Launch::from_payload(vec![], vec![], vec![], false, String::new()).is_err());
+    }
+
+    #[test]
+    fn file_manager1_show_items_preselects_without_a_stat() {
+        let launch = Launch::from_payload(
+            vec![],
+            vec!["file:///tmp/one%20two".into()],
+            vec![],
+            false,
+            String::new(),
+        )
+        .unwrap();
+        assert_eq!(
+            launch.entries,
+            vec![Entry::File(PathBuf::from("/tmp/one two"))]
+        );
+    }
+
+    #[test]
+    fn selecting_a_missing_file_is_still_a_reveal_request() {
+        // FileManager1 may ask to reveal a path that vanished; the UI reports
+        // it after the parent scan instead of dropping the request silently.
+        let launch = Launch::from_payload(
+            vec![],
+            vec!["file:///tmp/does-not-exist-xyz".into()],
+            vec![],
+            false,
+            String::new(),
+        )
+        .unwrap();
+        assert!(matches!(launch.entries[0], Entry::File(_)));
+    }
+
+    #[test]
+    fn payload_round_trips_non_utf8_and_spaces() {
+        use std::os::unix::ffi::OsStringExt;
+        let path = PathBuf::from(std::ffi::OsString::from_vec(
+            b"/tmp/ms-ipc-\xff space".to_vec(),
+        ));
+        let launch = Launch {
+            entries: vec![Entry::File(path.clone())],
+            startup_id: String::new(),
+        };
+        let (open, _, _, _, _) = launch.to_payload();
+        let decoded = uri_to_path_checked(&open[0]).unwrap();
+        assert_eq!(decoded, path);
+    }
+
+    fn tempfile_dir() -> PathBuf {
+        let base = std::env::temp_dir().join(format!(
+            "millscale-ipc-{}",
+            std::process::id() as u64
+                + std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_nanos() as u64)
+                    .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&base).unwrap();
+        base
+    }
+}

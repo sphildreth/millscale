@@ -289,6 +289,19 @@ impl Window {
             Backend::Headless => {}
         }
     }
+    /// Raise and focus the window for a forwarded desktop open. The X11
+    /// backend asks the window manager through `_NET_ACTIVE_WINDOW`; a
+    /// Wayland client cannot raise itself without a compositor activation
+    /// token, so the Wayland backend is a documented no-op.
+    pub fn raise(&mut self) {
+        match &mut self.backend {
+            Backend::X11(x) => x.raise(),
+            Backend::Wayland(w) => w.raise(),
+            #[cfg(test)]
+            Backend::Headless => {}
+        }
+    }
+
     pub fn set_title(&self, title: &str) {
         match &self.backend {
             Backend::X11(x) => x.set_title(title),

@@ -238,6 +238,9 @@ pub struct Tab {
     /// directory. That scan selects the first sorted row; later watcher rescans
     /// preserve the user's cursor and multi-selection.
     pub fresh_load: bool,
+    /// Opened by a desktop/activation request. Ephemeral tabs are not written
+    /// to the saved session (ADR-0027).
+    pub external: bool,
 }
 
 impl Tab {
@@ -285,6 +288,7 @@ impl Tab {
             last_meta_tick: Instant::now() - std::time::Duration::from_secs(1),
             last_thumb_w: 0,
             fresh_load: false,
+            external: false,
         }
     }
 

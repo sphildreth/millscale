@@ -3,9 +3,21 @@ Type=Application
 Name=Millscale
 GenericName=File Manager
 Comment=Browse and manage files with native thumbnails
-Exec=millscale %F
+Exec=millscale %U
+TryExec=millscale
 Icon=millscale
 Terminal=false
 Categories=System;FileManager;FileTools;
 MimeType=inode/directory;x-scheme-handler/file;
+Keywords=files;folders;browse;manage;
 StartupNotify=true
+StartupWMClass=Millscale
+Actions=new-window;new-tab;
+
+[Desktop Action new-window]
+Name=New Window
+Exec=millscale --new-window
+
+[Desktop Action new-tab]
+Name=New Tab
+Exec=millscale --new-tab

@@ -223,6 +223,7 @@ are no published packages or releases yet; build from source.
 | Document | Purpose |
 |---|---|
 | [Installation](docs/installation.md) | Build, run and desktop setup |
+| [Desktop integration](docs/desktop-integration.md) | Default file manager, launch contract, FileManager1 |
 | [Getting started](docs/getting-started.md) | First session, panes, navigation |
 | [File operations](docs/file-operations.md) | Copy/move/rename, conflicts, Trash, archives, network mounts |
 | [Search](docs/search.md) | Simple and advanced find, content search, limits |

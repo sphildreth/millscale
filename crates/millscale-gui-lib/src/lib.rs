@@ -37,6 +37,8 @@ pub mod gfx;
 pub mod icons;
 #[path = "../../millscale-gui/src/identity.rs"]
 pub mod identity;
+#[path = "../../millscale-gui/src/ipc.rs"]
+pub mod ipc;
 #[path = "../../millscale-gui/src/keymap.rs"]
 pub mod keymap;
 #[path = "../../millscale-gui/src/localtime.rs"]

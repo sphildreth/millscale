@@ -10,6 +10,22 @@ in [`design/PACKAGING.md`](design/PACKAGING.md).
 
 ## [Unreleased]
 
+### Added
+
+- **Desktop file-manager integration.** Millscale now accepts positional paths
+  and local `file://` URIs (including `--select`, `--new-window`, `--new-tab`,
+  `trash://` and `--`), forwards an external open to one running instance over
+  the session bus, and serves `org.freedesktop.FileManager1`
+  `ShowFolders`/`ShowItems`/`ShowItemProperties`. Desktop-opened tabs are
+  ephemeral and never overwrite the saved session. The desktop entry gains
+  `StartupWMClass`, `%U`, New Window/New Tab actions and an AppStream metainfo
+  file, so Millscale can be chosen in Preferred Applications → File Manager.
+
+### Changed
+
+- The Wayland `app_id` is now `millscale`, matching the installed
+  `millscale.desktop` file; the X11 class remains `Millscale`.
+
 ### Security
 
 - Updated `serde`/`serde_json` from 1.0.229/1.0.154 to 1.0.230/1.0.157 to

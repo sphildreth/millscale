@@ -239,7 +239,7 @@ impl Wayland {
             .as_ref()
             .map(|v| v.get_viewport(window.wl_surface(), &qh, ()));
         window.set_title(title);
-        window.set_app_id("org.millscale.Millscale");
+        window.set_app_id("millscale");
         window.set_min_size(Some((320, 200)));
         window.commit();
         let pool = SlotPool::new((width as usize * height as usize * 4).max(4096), &shm)?;
@@ -530,6 +530,11 @@ impl Wayland {
             self.state.sync_framebuffer();
         }
     }
+
+    /// A Wayland client cannot raise or focus itself; activation requires the
+    /// compositor to accept an xdg-activation token from the launcher. The
+    /// forwarded request still opens the tab and the compositor decides focus.
+    pub fn raise(&self) {}
 
     pub fn set_title(&self, title: &str) {
         self.state.window.set_title(title);

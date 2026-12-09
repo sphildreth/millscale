@@ -80,6 +80,12 @@ Advanced and scripted-run options (not needed for normal browsing):
 --worker-mem-mb N        hard aggregate decoder-worker address-space cap (default 1536 MiB)
 ```
 
+## Opening folders from the desktop
+
+See [`desktop-integration.md`](desktop-integration.md) for choosing Millscale
+as the File Manager, the launch contract, the single-instance behaviour and the
+FileManager1/Nemo limitation.
+
 ## Desktop entry and packaging (optional)
 
 `contrib/millscale.desktop` is a ready local launcher; install it into
@@ -108,11 +114,12 @@ release steps and are not performed by these scripts. See
 Type=Application
 Name=Millscale
 Comment=Engineered for speed. Designed to just work.
-Exec=/absolute/path/to/millscale
+Exec=/absolute/path/to/millscale %U
 Icon=/absolute/path/to/assets/icons/png/06-app-orange/millscale-256.png
 StartupWMClass=Millscale
 Terminal=false
 Categories=System;FileManager;
+MimeType=inode/directory;x-scheme-handler/file;
 ```
 
 Do not copy the repository into a system directory or install a package until the
