@@ -18,6 +18,7 @@ pub mod cache;
 pub mod decode;
 pub mod engine;
 pub mod probe;
+pub mod svg;
 pub mod video;
 pub mod worker;
 

@@ -56,6 +56,8 @@ each row names its own tests and commands.
 | VID-MOV | MOV/H.264 thumbnails decode | VERIFIED | `sniff` treats a `.mov` ISO-BMFF file as `Container::Mp4`; `tests/correctness.rs::mov_h264_decodes` decodes `mov_h264_320x180_1s.mov` at 320×180 with an H.264 codec label; `new_container_sniffing` asserts the container. | 95f29de |
 | VID-TS | MPEG-TS/H.264 thumbnails decode | VERIFIED | `sniff` reads 377 bytes and requires sync bytes at 0/188/376 -> `Container::MpegTs`; `oxideav-mpegts 0.0.4` is registered in the generic context; `tests/correctness.rs::mpegts_h264_decodes` decodes `ts_h264_320x180_1s.ts` with a duration >=900 ms and non-uniform RGB; `new_container_sniffing` asserts the container. | 95f29de |
 
+| IMG-SVG | SVG stills render as bounded thumbnails/previews | VERIFIED | `millscale-content/src/svg.rs` caps the source at 8 MiB, parses with `usvg` (no network/resource fetch), rasterises with `resvg` into the requested box, and returns straight-alpha ARGB. `probe_path` detects `.svg` and reports intrinsic dimensions. Tests: `svg::tests::probes_and_renders_a_bounded_svg_thumbnail` (32×32 red/green fixture, alpha and colors), `oversized_and_malformed_svg_are_errors_not_panics`. Docs: `docs/supported-formats.md`; dependency notice in `THIRD_PARTY.md`. | this change |
+
 | ID | Requirement | Status | Evidence | Commit(s) |
 |---|---|---|---|---|
 | F-A10 | File-op fidelity: mode, owner where permitted, times, xattrs, ACLs, hardlinks, symlinks, sparse, source preservation | VERIFIED | `ops.rs` tests: metadata round-trip, hardlinks, sparse, symlink, cross-device failure, ENOSPC/read-only; `security/OPERATIONS-AUDIT-2026-11-29.md` | earlier sessions + `e655622` |

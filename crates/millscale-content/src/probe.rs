@@ -25,6 +25,7 @@ pub enum Format {
     Gif,
     Bmp,
     Tiff,
+    Svg,
     Unknown,
 }
 
@@ -37,6 +38,7 @@ impl Format {
             Format::Gif => "gif",
             Format::Bmp => "bmp",
             Format::Tiff => "tiff",
+            Format::Svg => "svg",
             Format::Unknown => "?",
         }
     }
@@ -82,6 +84,19 @@ impl Probe {
 }
 
 pub fn probe_path(path: &Path) -> std::io::Result<Probe> {
+    if path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("svg"))
+        && let Some((width, height)) = crate::svg::probe(path)
+    {
+        return Ok(Probe {
+            format: Format::Svg,
+            width,
+            height,
+            orientation: 1,
+            exif_thumb: None,
+        });
+    }
     let mut f = File::open(path)?;
     let mut head = vec![0u8; HEAD_BYTES];
     let n = read_up_to(&mut f, &mut head)?;

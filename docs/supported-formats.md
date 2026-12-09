@@ -14,8 +14,9 @@ decoder path and tests exist.
 | GIF | `.gif` | First frame; no animation playback |
 | BMP | `.bmp` | Bounded |
 | TIFF | `.tif`, `.tiff` | Bounded |
+| SVG | `.svg` | Pure-Rust `usvg`/`resvg` parse and rasterise; source capped at 8 MiB, external fonts/images are not fetched, output clipped to the thumbnail box |
 
-PNG, WebP, GIF and TIFF keep straight alpha (`0xAARRGGBB`, cache version 9) and
+PNG, WebP, GIF, TIFF and SVG keep straight alpha (`0xAARRGGBB`, cache version 9) and
 composite live over the active theme surface instead of a baked background.
 No native image library, codec helper or thumbnailer executable is used. Images
 larger than 64 megapixels or allocations above the decoder budget are rejected with

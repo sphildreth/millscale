@@ -8,8 +8,9 @@ pure-Rust video dependencies `oxideav-h264`, `oxideav-core`, `oxideav-mkv`,
 `oxideav-avi`, `oxideav-mp4`, `oxideav-h265`, `oxideav-mpeg4video` (all MIT),
 `wmv-decoder` (MPL-2.0, video-only), `jpeg-decoder` (MIT, built without its optional
 Rayon feature so a decoder worker cannot fail thread-pool creation under OS limits)
-and `fast_image_resize`; verify exact versions, feature graph, licenses, build scripts
-and source provenance in M0. MPL-2.0 may require making covered source files and
+and `fast_image_resize`, plus `resvg`/`usvg`/`tiny-skia`/`harfrust`/`skrifa` for
+SVG rendering (Apache-2.0/MIT, BSD-3-Clause, MIT); verify exact versions, feature
+graph, licenses, build scripts and source provenance in M0. MPL-2.0 may require making covered source files and
 modifications available on distribution; obtain appropriate notices and review actual
 redistribution obligations. Do not assume Rust translations of C libraries are free
 of the original license. Native system interfaces/toolchain are distinct from codec

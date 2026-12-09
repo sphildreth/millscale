@@ -123,6 +123,9 @@ pub fn decode(
     if !p.format.is_supported() {
         return Err(DecodeError::Unsupported);
     }
+    if p.format == probe::Format::Svg {
+        return crate::svg::decode(path, tw, th);
+    }
     let px = (p.width as u64) * (p.height as u64);
     if px == 0 || px > MAX_SOURCE_PIXELS {
         return Err(DecodeError::TooLarge(px));

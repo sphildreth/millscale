@@ -12,6 +12,10 @@ in [`design/PACKAGING.md`](design/PACKAGING.md).
 
 ### Added
 
+- **SVG thumbnails and previews.** SVG files are parsed with the pure-Rust
+  `usvg` and rasterised with `resvg` inside the bounded worker; the source is
+  capped at 8 MiB and the output is clipped to the requested box.
+
 - **MPEG-TS and MOV thumbnails.** MPEG-TS/H.264 is recognised by its 188-byte
   packet sync and decoded through the bounded OxideAV path; `.mov` is handled by
   the existing ISO-BMFF/H.264 path. Both have synthetic fixture tests.
