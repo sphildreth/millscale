@@ -27,7 +27,8 @@ extra=()
 if [ -n "${RPMBUILD_FLAGS:-}" ]; then
   read -r -a extra <<<"$RPMBUILD_FLAGS"
 fi
-for n in 1 2; do
+runs=${RPM_REPRO_RUNS:-2}
+for n in $(seq 1 "$runs"); do
   rm -rf "${work:?}/top"
   mkdir -p "$work/top"/{BUILD,BUILDROOT,RPMS,SRPMS,SPECS}
   if ! rpmbuild -bb "${extra[@]}" \
@@ -35,6 +36,7 @@ for n in 1 2; do
     --define "_sourcedir $work/SOURCES" \
     --define "_tmppath $work/tmp" \
     --define "_buildhost reproducible" \
+    --define "_buildtime $epoch" \
     --define "millscale_version $version" \
     --define "use_source_date_epoch_as_buildtime 1" \
     contrib/millscale.spec >"$work/build$n.log" 2>&1; then
@@ -51,6 +53,12 @@ status=0
 while read -r rel; do
   a="$work/run1/$rel"; b="$work/run2/$rel"
   ha=$(sha256sum "$a" | cut -d' ' -f1)
+  if [ "$runs" -eq 1 ]; then
+    echo "SINGLE $rel $ha" | tee -a "$dist/repro.txt"
+    cp -a "$a" "$dist/"
+    echo "$ha  $rel" >> "$dist/SHA256SUMS"
+    continue
+  fi
   hb=$(sha256sum "$b" | cut -d' ' -f1)
   if [ "$ha" = "$hb" ]; then
     echo "MATCH $rel $ha" | tee -a "$dist/repro.txt"

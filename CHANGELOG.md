@@ -23,9 +23,11 @@ in [`design/PACKAGING.md`](design/PACKAGING.md).
   RPM build now prints its build log instead of only an exit code.
 - Release workflow: the RPM build passes `RPMBUILD_FLAGS=--nodeps` because the
   Ubuntu runner provides Rust through rustup and the Wayland libraries through
-  apt, not as Fedora RPM build requirements. The unsupported aarch64 job is
-  removed; releases are x86_64-only until `millscale-sys` has an aarch64 syscall
-  backend.
+  apt, not as Fedora RPM build requirements, and builds one artifact
+  (`RPM_REPRO_RUNS=1`) because Ubuntu's RPM does not reproduce the Fedora
+  header. Byte-for-byte reproduction remains the Fedora/local `repro-rpm.sh`
+  default. The unsupported aarch64 job is removed; releases are x86_64-only
+  until `millscale-sys` has an aarch64 syscall backend.
 
 ## [2026.12.9] - 2026-12-09
 
