@@ -16633,12 +16633,6 @@ const URL_SCHEMES: &[&str] = &[
     "smb://", "sftp://", "ssh://", "nfs://", "nfs4://", "ftp://", "s3://", "gvfs://",
 ];
 
-fn current_uid() -> Option<std::ffi::OsString> {
-    let status = std::fs::read_to_string("/proc/self/status").ok()?;
-    let line = status.lines().find(|l| l.starts_with("Uid:"))?;
-    line.split_whitespace().nth(1).map(std::ffi::OsString::from)
-}
-
 fn build_networks(network_paths: &[String], mount_items: Vec<SidebarItem>) -> Vec<SidebarItem> {
     // Manual locations ship first and are the ones the user can remove;
     // discovered mounts and GVFS entries stay read-only.
@@ -16676,22 +16670,18 @@ fn build_networks(network_paths: &[String], mount_items: Vec<SidebarItem>) -> Ve
 
 fn build_network_mounts() -> Vec<SidebarItem> {
     let mut out = Vec::new();
-    let Ok(mounts) = std::fs::read_to_string("/proc/self/mounts") else {
+    let Ok(table) = std::fs::read_to_string("/proc/self/mounts") else {
         return out;
     };
     let mut seen = std::collections::HashSet::new();
-    for line in mounts.lines() {
-        let mut it = line.split_whitespace();
-        let Some(_dev) = it.next() else { continue };
-        let Some(mount) = it.next() else { continue };
-        let Some(fs) = it.next() else { continue };
+    for entry in crate::mounts::parse(&table) {
         if !matches!(
-            fs,
+            entry.fstype.as_str(),
             "cifs" | "smb3" | "smb" | "nfs" | "nfs4" | "fuse.sshfs" | "fuse.rclone"
         ) {
             continue;
         }
-        let path = PathBuf::from(unescape_mount(mount));
+        let path = entry.path;
         if !seen.insert(path.clone()) {
             continue;
         }
@@ -16713,7 +16703,7 @@ fn build_network_mounts() -> Vec<SidebarItem> {
             break;
         }
     }
-    if let Some(uid) = current_uid() {
+    if let Some(uid) = crate::mounts::current_uid() {
         let gvfs = PathBuf::from("/run/user").join(uid).join("gvfs");
         if let Ok(rd) = std::fs::read_dir(&gvfs) {
             for entry in rd.flatten().take(8) {
@@ -16742,29 +16732,26 @@ fn build_network_mounts() -> Vec<SidebarItem> {
 
 fn build_devices() -> Vec<SidebarItem> {
     let mut out = Vec::new();
-    let Ok(mounts) = std::fs::read_to_string("/proc/self/mounts") else {
+    let Ok(table) = std::fs::read_to_string("/proc/self/mounts") else {
         return out;
     };
     let mut seen = std::collections::HashSet::new();
-    for line in mounts.lines() {
-        let mut it = line.split_whitespace();
-        let Some(dev) = it.next() else { continue };
-        let Some(mount) = it.next() else { continue };
-        let Some(fs) = it.next() else { continue };
+    for entry in crate::mounts::parse(&table) {
         if !matches!(
-            fs,
+            entry.fstype.as_str(),
             "ext4" | "xfs" | "btrfs" | "vfat" | "exfat" | "ntfs" | "ntfs3" | "f2fs" | "zfs"
         ) {
             continue;
         }
-        let path = PathBuf::from(unescape_mount(mount));
+        let path = entry.path;
         if !seen.insert(path.clone()) {
             continue;
         }
+        let dev = entry.device;
         let label = if path == Path::new("/") {
             "/ (root)".to_string()
         } else if dev.starts_with("/dev/") {
-            let base = dev.rsplit('/').next().unwrap_or(dev);
+            let base = dev.rsplit('/').next().unwrap_or(&dev);
             format!(
                 "{} ({})",
                 path.file_name().unwrap_or_default().to_string_lossy(),
@@ -16786,25 +16773,6 @@ fn build_devices() -> Vec<SidebarItem> {
         if out.len() >= 8 {
             break;
         }
-    }
-    out
-}
-
-fn unescape_mount(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let b = s.as_bytes();
-    let mut i = 0;
-    while i < b.len() {
-        if b[i] == b'\\' && i + 3 < b.len() {
-            let d = |c: u8| (c as char).to_digit(8);
-            if let (Some(a), Some(c), Some(e)) = (d(b[i + 1]), d(b[i + 2]), d(b[i + 3])) {
-                out.push((a * 64 + c * 8 + e) as u8 as char);
-                i += 4;
-                continue;
-            }
-        }
-        out.push(b[i] as char);
-        i += 1;
     }
     out
 }

@@ -2114,13 +2114,13 @@ fn trash_roots() -> Vec<PathBuf> {
     }
     // Without a real uid the mount branch is refused instead of probing
     // root-owned `.Trash-0`/`.Trash/0` directories (operations audit F-A2).
-    let Some(uid) = current_uid() else {
+    let Some(uid) = crate::mounts::current_uid() else {
         return roots;
     };
     let Ok(mounts) = fs::read_to_string("/proc/self/mounts") else {
         return roots;
     };
-    roots.extend(mount_trash_roots(&mounts, &uid));
+    roots.extend(mount_trash_roots(&mounts, &uid.to_string_lossy()));
     roots
 }
 
@@ -2144,7 +2144,7 @@ fn mount_trash_roots(mounts: &str, uid: &str) -> Vec<PathBuf> {
         ) {
             continue;
         }
-        let top = PathBuf::from(unescape_mount(mount));
+        let top = crate::mounts::path_from_mount(mount);
         if !seen.insert(top.clone()) {
             continue;
         }
@@ -2159,12 +2159,6 @@ fn mount_trash_roots(mounts: &str, uid: &str) -> Vec<PathBuf> {
         }
     }
     roots
-}
-
-fn current_uid() -> Option<String> {
-    let status = fs::read_to_string("/proc/self/status").ok()?;
-    let line = status.lines().find(|l| l.starts_with("Uid:"))?;
-    line.split_whitespace().nth(1).map(|s| s.to_string())
 }
 
 fn trash_root_for(source: &Path, env: &TrashEnv) -> Result<PathBuf, OpError> {
@@ -2206,13 +2200,13 @@ fn trash_root_for(source: &Path, env: &TrashEnv) -> Result<PathBuf, OpError> {
             source.display()
         )));
     };
-    let uid = current_uid().ok_or_else(|| {
+    let uid = crate::mounts::current_uid().ok_or_else(|| {
         OpError::Refused(format!(
             "cannot move {} to Trash: cannot determine uid; refusing to use a mounted trash. No files were moved.",
             source.display()
         ))
     })?;
-    let root = mount.path.join(format!(".Trash-{uid}"));
+    let root = mount.path.join(format!(".Trash-{}", uid.to_string_lossy()));
     ensure_trash_layout(&root).map_err(|e| {
         OpError::Refused(format!(
             "no usable Trash at {}: cannot move {} ({e}). No files were moved; use Shift+Delete to delete permanently if the mount is writable.",
@@ -2234,53 +2228,22 @@ struct SourceMount {
 /// escapes spaces and other bytes in mount points. Pure, so tests can pass a
 /// synthetic table instead of reading the host's mounts.
 fn source_mount(mounts: &str, source: &Path) -> Option<SourceMount> {
-    let source = source.to_string_lossy();
     let mut best: Option<(usize, SourceMount)> = None;
-    for line in mounts.lines() {
-        let mut fields = line.split_whitespace();
-        let _device = fields.next();
-        let Some(mount) = fields.next() else { continue };
-        let _fs_type = fields.next();
-        let Some(options) = fields.next() else {
-            continue;
-        };
-        let mount = PathBuf::from(unescape_mount(mount));
-        let mount_s = mount.to_string_lossy();
-        let matches = if mount_s == "/" {
-            source.starts_with('/')
-        } else {
-            source == mount_s || source.starts_with(&format!("{mount_s}/"))
-        };
-        if matches && best.as_ref().is_none_or(|(len, _)| mount_s.len() > *len) {
+    for entry in crate::mounts::parse(mounts) {
+        let mount = entry.path;
+        let length = mount.as_os_str().len();
+        let matches = mount == Path::new("/") || source == mount || source.starts_with(&mount);
+        if matches && best.as_ref().is_none_or(|(len, _)| length > *len) {
             best = Some((
-                mount_s.len(),
+                length,
                 SourceMount {
                     path: mount,
-                    read_only: options.split(',').any(|option| option == "ro"),
+                    read_only: entry.options.split(',').any(|option| option == "ro"),
                 },
             ));
         }
     }
     best.map(|(_, mount)| mount)
-}
-
-fn unescape_mount(s: &str) -> String {
-    let b = s.as_bytes();
-    let mut out = String::new();
-    let mut i = 0;
-    while i < b.len() {
-        if b[i] == b'\\' && i + 3 < b.len() {
-            let d = |c: u8| (c as char).to_digit(8);
-            if let (Some(a), Some(c), Some(e)) = (d(b[i + 1]), d(b[i + 2]), d(b[i + 3])) {
-                out.push((a * 64 + c * 8 + e) as u8 as char);
-                i += 4;
-                continue;
-            }
-        }
-        out.push(b[i] as char);
-        i += 1;
-    }
-    out
 }
 
 fn unique_trash_name(files: &Path, info: &Path, name: Option<&std::ffi::OsStr>) -> String {
@@ -2314,20 +2277,6 @@ fn percent_encode_path(path: &Path) -> String {
         }
     }
     out
-}
-
-/// Howard Hinnant's civil-from-days algorithm.
-fn civil_from_days(z: i64) -> (i64, u32, u32) {
-    let z = z + 719_468;
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let y = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
-    (if m <= 2 { y + 1 } else { y }, m, d)
 }
 
 /// List home trash entries on a worker. The UI never reads `.trashinfo` or stats
@@ -3019,7 +2968,7 @@ fn list_tar<R: Read>(reader: R, cancel: &AtomicBool) -> Result<(Vec<ArchiveEntry
         };
         let kind = entry.header().entry_type();
         let mtime = entry.header().mtime().unwrap_or(0);
-        let (y, m, d) = civil_from_days((mtime as i64).div_euclid(86_400));
+        let (y, m, d) = crate::localtime::civil_from_days((mtime as i64).div_euclid(86_400));
         out.push(ArchiveEntry {
             name: rel.display().to_string(),
             is_dir: kind.is_dir(),

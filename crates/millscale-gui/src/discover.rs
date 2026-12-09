@@ -113,25 +113,6 @@ pub struct Mount {
     pub fstype: String,
 }
 
-fn unescape_mount(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let b = s.as_bytes();
-    let mut i = 0;
-    while i < b.len() {
-        if b[i] == b'\\' && i + 3 < b.len() && b[i + 1].is_ascii_digit() {
-            let oct = &s[i + 1..i + 4];
-            if let Ok(v) = u8::from_str_radix(oct, 8) {
-                out.push(v as char);
-                i += 4;
-                continue;
-            }
-        }
-        out.push(b[i] as char);
-        i += 1;
-    }
-    out
-}
-
 /// Parse the subset of `/proc/self/mounts` (or `fstab`) Millscale integrates
 /// with. Escaped spaces (`\040`) are decoded.
 pub fn parse_mounts(text: &str) -> Vec<Mount> {
@@ -152,8 +133,8 @@ pub fn parse_mounts(text: &str) -> Vec<Mount> {
             continue;
         }
         out.push(Mount {
-            source: unescape_mount(source),
-            target: PathBuf::from(unescape_mount(target)),
+            source: crate::mounts::unescape(source),
+            target: crate::mounts::path_from_mount(target),
             fstype: fstype.to_string(),
         });
     }

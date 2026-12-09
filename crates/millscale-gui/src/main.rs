@@ -17,6 +17,7 @@ mod icons;
 mod keymap;
 mod localtime;
 mod model;
+mod mounts;
 mod openwith;
 mod ops;
 mod platform;
