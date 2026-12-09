@@ -16055,6 +16055,43 @@ mod tests {
     }
 
     #[test]
+    fn recorded_wayland_events_drive_overlay_and_paint() {
+        use crate::platform::Event as PlatformEvent;
+        use crate::wayland::{Event as W, Mods};
+
+        let mut app = test_app(900, 700);
+        app.handle_event(PlatformEvent::Wayland(W::Key {
+            keysym: 0x6b, // k
+            mods: Mods {
+                ctrl: true,
+                ..Mods::default()
+            },
+            repeat: false,
+        }));
+        assert!(matches!(app.overlay, Overlay::Palette));
+
+        let mut canvas = crate::gfx::Canvas::new();
+        canvas.resize(app.x.w as u32, app.x.h as u32);
+        let background = *canvas.px.first().expect("canvas pixel");
+        let mut fonts = crate::gfx::Fonts::load().expect("test font");
+        {
+            let mut pen = crate::render::Pen {
+                cv: &mut canvas,
+                f: &mut fonts,
+                ox: 0,
+                oy: 0,
+                scale: 1.0,
+                m: app.metrics,
+            };
+            crate::render::scene(&app, &mut pen);
+        }
+        assert!(
+            canvas.px.iter().filter(|px| **px != background).count() > 1_000,
+            "the palette overlay must paint"
+        );
+    }
+
+    #[test]
     fn default_scene_paints_headlessly_without_a_display() {
         let mut app = test_app(800, 600);
         let mut canvas = crate::gfx::Canvas::new();
