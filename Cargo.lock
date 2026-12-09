@@ -640,7 +640,7 @@ dependencies = [
 
 [[package]]
 name = "millscale"
-version = "0.0.1"
+version = "2026.12.9"
 dependencies = [
  "bzip2",
  "fast_image_resize",
@@ -665,14 +665,14 @@ dependencies = [
 
 [[package]]
 name = "millscale-about-deps"
-version = "0.0.1"
+version = "2026.12.9"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "millscale-archive"
-version = "0.0.1"
+version = "2026.12.9"
 dependencies = [
  "bzip2",
  "flate2",
@@ -683,7 +683,7 @@ dependencies = [
 
 [[package]]
 name = "millscale-bench"
-version = "0.0.1"
+version = "2026.12.9"
 dependencies = [
  "image",
  "millscale-index",
@@ -693,7 +693,7 @@ dependencies = [
 
 [[package]]
 name = "millscale-gui-lib"
-version = "0.0.1"
+version = "2026.12.9"
 dependencies = [
  "bzip2",
  "fast_image_resize",
@@ -719,21 +719,21 @@ dependencies = [
 
 [[package]]
 name = "millscale-index"
-version = "0.0.1"
+version = "2026.12.9"
 dependencies = [
  "millscale-io",
 ]
 
 [[package]]
 name = "millscale-io"
-version = "0.0.1"
+version = "2026.12.9"
 dependencies = [
  "millscale-sys",
 ]
 
 [[package]]
 name = "millscale-media"
-version = "0.1.0"
+version = "2026.12.9"
 dependencies = [
  "fast_image_resize",
  "jpeg-decoder",
@@ -750,7 +750,7 @@ dependencies = [
 
 [[package]]
 name = "millscale-sys"
-version = "0.0.1"
+version = "2026.12.9"
 
 [[package]]
 name = "miniz_oxide"

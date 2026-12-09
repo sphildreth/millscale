@@ -1,0 +1,71 @@
+# Changelog
+
+Product-level release notes for Millscale. Engineering detail, ADRs and
+per-requirement evidence live under [`design/`](design/); this file records
+what changed for users and packagers.
+
+The project uses calendar versioning (`YYYY.MM.DD`, with a `.N` suffix for a
+second release on the same day). The policy and the version-update procedure are
+in [`design/PACKAGING.md`](design/PACKAGING.md).
+
+## [Unreleased]
+
+No unreleased product changes are pending. Add new user-visible, packaging or
+security changes here; when the project version moves, put them under a new
+`## [<version>] - <date>` heading in the same change.
+
+## [2026.12.9] - 2026-12-09
+
+Candidate release; not tagged, published or production-qualified. This is the
+first release under calendar versioning; the previous product version was
+`0.0.1`.
+
+### Added
+
+- **Operation queue and per-item reporting.** File operations can queue behind a
+  running one; conflict choices can apply to all remaining items; the operation
+  report lists each item, and failed items can be retried without rerunning the
+  successful ones.
+- **Properties 2.0.** Folder size and entry counts are computed on demand on a
+  worker, the containing filesystem's free space is shown, owner/group names are
+  resolved, a file SHA-256 can be computed explicitly, and mode bits can be
+  edited with an unprivileged, journaled `000`–`777` editor.
+- **Search actions and saved searches.** Search results can be multi-selected,
+  their paths copied, or moved to Trash after confirmation; search criteria can
+  be saved and reapplied without saving the results.
+- **Native archive engine.** ZIP, TAR, tar.gz and tar.zst create/extract;
+  tar.bz2 and plain `.bz2` extract/browse; archive entry metadata and safe
+  internal symlinks/hardlinks are preserved.
+- **Trash and deletion policy.** Freedesktop home and per-mount Trash,
+  restore/restore-to, permanent delete and empty-Trash commands, with recoverable
+  deletion as the default.
+- **Desktop integration.** Open in Terminal with an argv-safe working directory,
+  custom argv actions, bookmarks, network locations/anonymous discovery,
+  configurable themes including High Contrast, and window placement persistence.
+- **Headless GUI library and tests.** The GUI modules are available as a
+  testable library; frame painting and a recorded Wayland event path are covered
+  without a display.
+
+### Changed
+
+- Project versioning moves to CalVer `YYYY.MM.DD`; `0.0.1` remains the historical
+  PoC/import baseline and is no longer the current product version.
+- The GUI library mirror is a test harness; the shipped binary remains the root
+  package target.
+- Documentation updated for properties, search, file operations and the release
+  policy.
+
+### Fixed
+
+- Copy/move operations continue after an individual item fails instead of
+  aborting the whole plan, while an all-failed operation still reports a terminal
+  error.
+- Directory-change rescans, sidebar work and search stay off the UI thread and
+  remain cancellable/bounded.
+
+### Earlier development
+
+The `0.0.1` line covers the imported proof of concept and the implementation
+work recorded in [`design/ROADMAP.md`](design/ROADMAP.md) and the session
+records under [`design/development/`](design/development/). It was never a
+published product release.

@@ -3,7 +3,8 @@
 # runtime. SOURCE_DATE_EPOCH and use_source_date_epoch_as_buildtime are set by
 # both scripts so build and file timestamps are clamped.
 Name:           millscale
-Version:        0.0.1
+%{!?millscale_version:%global millscale_version 2026.12.9}
+Version:        %{millscale_version}
 Release:        1%{?dist}
 Summary:        Native Rust multi-pane file manager
 License:        MIT

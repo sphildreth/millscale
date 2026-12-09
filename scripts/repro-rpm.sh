@@ -27,6 +27,7 @@ for n in 1 2; do
     --define "_topdir $work/top" \
     --define "_sourcedir $work/SOURCES" \
     --define "_buildhost reproducible" \
+    --define "millscale_version $version" \
     --define "use_source_date_epoch_as_buildtime 1" \
     contrib/millscale.spec >"$work/build$n.log" 2>&1
   cp -a "$work/top/RPMS" "$work/run$n"

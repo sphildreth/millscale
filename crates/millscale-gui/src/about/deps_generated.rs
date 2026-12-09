@@ -10,8 +10,8 @@
 
 pub const FORMAT_VERSION: u32 = 1;
 pub const TARGETS: &[&str] = &["aarch64-unknown-linux-gnu", "x86_64-unknown-linux-gnu"];
-pub const ROOT_VERSION: &str = "0.0.1";
-pub const LOCK_DIGEST: &str = "a5020af41b7ca657";
+pub const ROOT_VERSION: &str = "2026.12.9";
+pub const LOCK_DIGEST: &str = "08e2561512ac2c0c";
 
 /// One third-party Rust crate in the resolved runtime graph.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -317,6 +317,7 @@ validator checks this table; update it in the same change as the record.
 | [ADR-0023](0023-properties-metadata-and-permissions.md) | Properties metadata and a safe permissions editor | Accepted | gui/io/sys; on-demand folder size, free space, owner names, checksums and unprivileged mode edits; accepted 2026-12-09 by direct maintainer instruction |
 | [ADR-0024](0024-search-results-virtual-listing.md) | Actionable search results as a virtual listing with saved searches | Accepted | gui/io; identity-checked virtual results, operation guards and saved queries without an index; accepted 2026-12-09 by direct maintainer instruction |
 | [ADR-0025](0025-gui-library-and-headless-harness.md) | GUI library boundary, layout-as-data and a headless event/paint harness | Accepted | gui/repository; extract a testable library, single-source overlay geometry and recorded-event tests; accepted 2026-12-09 by direct maintainer instruction |
+| [ADR-0026](0026-calendar-versioning-and-changelog.md) | Calendar versioning and a maintained product changelog | Accepted | packaging/repository; CalVer `YYYY.M.D`, root version authority, `set-version.py --check` gate and `CHANGELOG.md`; accepted 2026-12-09 by direct maintainer instruction |
 <!-- ADR-INDEX:END -->
 
 ## 10. Migration status and open questions

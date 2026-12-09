@@ -93,11 +93,35 @@ sudo dnf remove millscale
 
 The clean-room script performs the equivalent without touching the host root.
 
+## Calendar versioning and changelog
+
+The product version is CalVer `YYYY.M.D`, using the release date in
+`America/Chicago`; a second release on the same day appends `.1`, `.2`, … . The
+root `Cargo.toml` is authoritative, workspace crates inherit it with
+`version.workspace = true`, and `contrib/millscale.spec` carries the same
+fallback. The RPM scripts pass the version explicitly.
+
+`scripts/set-version.py` updates the root/workspace versions, the spec fallback,
+`Cargo.lock` and the generated About metadata:
+
+```sh
+python3 scripts/set-version.py --next
+python3 scripts/set-version.py 2026.12.10
+python3 scripts/set-version.py --check
+```
+
+`CHANGELOG.md` is product-facing. Add entries under `## [Unreleased]` in the same
+commit as the change; when the version moves, rename that section to
+`## [<version>] - <YYYY-MM-DD>`. The pre-commit gate runs `--check`, so a partial
+version edit fails the gate. A version bump prepares a candidate; it does not
+tag, publish or authorize uploads.
+
 ## Maintainer release steps (not performed)
 
 Publishing, signing, tagging, uploads and repository metadata are explicitly out
 of scope without maintainer authorization. The local artifacts and hashes exist
-for that decision; they are not a release.
+for that decision; they are not a release. Before a candidate: update
+`CHANGELOG.md`, run `scripts/set-version.py`, rebuild, and run the full gate.
 
 ## Final local artifacts (2026-11-29)
 

@@ -166,7 +166,7 @@ source). The diagnostic summary contains:
 
 ```text
 Millscale
-Version: 0.0.1
+Version: 2026.12.9
 Build revision: <commit>[-dirty]
 Build channel: release|development|prerelease
 Target: x86_64-unknown-linux-gnu

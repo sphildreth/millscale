@@ -1,6 +1,6 @@
 # Millscale — coding-agent contract
 
-Read README, design/PRD.md, design/SPEC.md, design/IMPLEMENTATION.md,
+Read README, CHANGELOG.md, design/PRD.md, design/SPEC.md, design/IMPLEMENTATION.md,
 design/PERFORMANCE.md, design/development/ACCEPTANCE-MATRIX.md and
 design/adr/README.md before editing. Read design/adr/0000-template.md before
 authoring a record. Historical records under design/history are evidence only.
@@ -61,7 +61,7 @@ work.
   wording and status lines. Do not bulk-rewrite them; new records (0018+) must
   use the template.
 - **Pre-commit gate.** Run `python3 scripts/do-precheck.py` before committing.
-  It runs the ADR check, dependency metadata, format, clippy, locked tests,
+  It runs the ADR check, dependency metadata, version consistency, format, clippy, locked tests,
   release build, shell syntax, credential scan and pending-diff whitespace
   checks. `scripts/check.sh` delegates to the same runner in plain CI mode, so
   the local and CI gate lists cannot drift. `rich` is optional; install
@@ -73,6 +73,41 @@ work.
 - **Report.** State ADRs reviewed, created, amended or superseded, approval
   provenance, verification run and unresolved deviations in the completion
   report.
+
+## Changelog and calendar versioning (mandatory)
+
+The product changelog is [`CHANGELOG.md`](CHANGELOG.md). It is product-facing,
+not a duplicate of the ADRs or session records.
+
+- **Every user-visible, packaging, security or behavior change updates
+  `CHANGELOG.md` in the same commit.** Add a concise bullet under
+  `## [Unreleased]`, in `Added`, `Changed`, `Fixed`, `Removed` or `Security`.
+  Internal-only refactors and test additions may omit it; if a user or packager
+  would notice the change, it belongs there.
+- **Do not leave a completed change only in a session record or ADR.** If the
+  behavior ships, the changelog names it.
+- **Version format is CalVer `YYYY.M.D`**, using the release date in
+  `America/Chicago`. A second release on the same day appends `.1`, `.2`, … .
+  Cargo versions and git tags use the same digits; tags are `vYYYY.M.D[.N]`.
+- **The root `Cargo.toml` version is the product version.** Workspace crates use
+  `version.workspace = true`; do not give a crate its own divergent version.
+  `contrib/millscale.spec` carries the same fallback and the RPM scripts pass it
+  explicitly.
+- **To update the version**, run:
+
+  ```sh
+  python3 scripts/set-version.py --next          # print the next CalVer
+  python3 scripts/set-version.py <version>       # update Cargo, spec, About metadata
+  python3 scripts/set-version.py --check         # verify consistency
+  ```
+
+  Then move the `[Unreleased]` entries under a new
+  `## [<version>] - <YYYY-MM-DD>` heading in the same change. `set-version.py`
+  refreshes `Cargo.lock` and regenerates the About dependency metadata; do not
+  hand-edit only one version field. The pre-commit gate runs `--check`.
+- **Do not tag, publish, upload packages or claim a release** without explicit
+  maintainer approval. A version bump prepares a candidate; it does not publish
+  it.
 
 ## Work discipline
 

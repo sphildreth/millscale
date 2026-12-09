@@ -232,6 +232,7 @@ are no published packages or releases yet; build from source.
 | [Workspaces](docs/workspaces.md) | Session restore and layout presets |
 | [Supported formats](docs/supported-formats.md) | Media support and limitations |
 | [Troubleshooting](docs/troubleshooting.md) | Common failures and diagnostics |
+| [Changelog](CHANGELOG.md) | Product release notes and calendar-version policy |
 
 **Engineering and project records**
 

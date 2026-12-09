@@ -355,6 +355,15 @@ def dependency_gate() -> Gate:
     )
 
 
+def version_gate() -> Gate:
+    return command_gate(
+        "version",
+        "version consistency",
+        ["python3", "scripts/set-version.py", "--check"],
+        lambda _output: "CalVer consistent",
+    )
+
+
 def format_gate() -> Gate:
     return command_gate(
         "format",
@@ -416,6 +425,7 @@ def build_gates() -> list[Gate]:
         secret_scan_gate(all_files),
         adr_gate(),
         dependency_gate(),
+        version_gate(),
         format_gate(),
         clippy_gate(),
         tests_gate(),

@@ -3,7 +3,7 @@
 [package]
 name = "millscale"
 description = "Millscale — pure-Rust, multi-pane file manager with a native thumbnail engine (X11 and Wayland)."
-version = "0.0.1"
+version = "2026.12.9"
 publish = false
 edition = "2024"
 rust-version = "1.100"
@@ -65,7 +65,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.0.1"
+version = "2026.12.9"
 edition = "2024"
 license = "MIT"
 

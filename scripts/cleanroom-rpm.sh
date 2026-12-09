@@ -88,6 +88,7 @@ echo "cleanroom: preparing /build and running rpmbuild"
     cd /build
     rpmbuild -bb --define \"_topdir /build\" --define \"_sourcedir /build/SOURCES\" \
       --define \"_buildhost cleanroom\" \
+      --define \"millscale_version $version\" \
       --define \"use_source_date_epoch_as_buildtime 1\" \
       /build/SPECS/millscale.spec
   '
