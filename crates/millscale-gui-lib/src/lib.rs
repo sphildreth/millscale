@@ -51,8 +51,12 @@ pub mod localtime;
 pub mod model;
 #[path = "../../millscale-gui/src/mounts.rs"]
 pub mod mounts;
+#[path = "../../millscale-gui/src/notify.rs"]
+pub mod notify;
 #[path = "../../millscale-gui/src/openwith.rs"]
 pub mod openwith;
+#[path = "../../millscale-gui/src/opjournal.rs"]
+pub mod opjournal;
 #[path = "../../millscale-gui/src/ops.rs"]
 pub mod ops;
 #[path = "../../millscale-gui/src/platform.rs"]

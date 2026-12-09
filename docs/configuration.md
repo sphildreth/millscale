@@ -49,6 +49,7 @@ trash_visible = true
 network_visible = true
 delete_key_permanent = false
 confirm_operations = false
+notifications = true
 dnd_move_source = trash
 window_placement = restore
 mouse_back_button = 8
@@ -89,12 +90,14 @@ one of the three built-in profiles. `frame_pct` is 5–90; `prefetch_rows` 0–1
 the effective per-worker limit is the ceiling divided by `workers` (with a 32 MiB
 worker minimum). It applies after restart. `ui_scale` is `auto` or
 1.0–2.5 (`100%`–`250%`); `window_placement` is `restore`, `primary` or `manager`;
-`trash_visible`, `network_visible`, `delete_key_permanent` and
-`confirm_operations` are booleans. A permanent Delete key
+`trash_visible`, `network_visible`, `delete_key_permanent`,
+`confirm_operations` and `notifications` are booleans. A permanent Delete key
 still leaves `Shift+Delete` permanently bound. `confirm_operations` defaults to
 false: operations start as soon as the command or name prompt is accepted.
 Setting it to true restores the extra summary dialog before each file change;
-destination-conflict decisions still always prompt.
+destination-conflict decisions still always prompt. `notifications` defaults to
+true and sends a desktop notification when an operation takes at least two
+seconds or has failed items; it never replaces the in-window report.
 `dnd_move_source` is `trash` (default) or `permanent` and decides what happens
 to Millscale's own files when another application accepts an outgoing drag as a
 move. `trash` keeps the result recoverable; `permanent` is true `mv` semantics

@@ -221,6 +221,12 @@ from another application), and drag-and-drop between panes copies (hold `Shift`
 to move). By default the command or the name prompt starts the operation
 immediately. The optional **Settings → General → Confirm operations** dialog
 summarizes the plan with item count/size before it starts (off by default).
+Long-running and failed operations also post a desktop notification when
+**Settings → General → Desktop notifications** is on (the default); the
+in-window operation report remains authoritative. If Millscale is killed during
+an operation, the next launch reports that an operation was interrupted so it is
+not mistaken for a success.
+
 Existing destinations always produce a conflict dialog:
 Replace, Skip, Keep both or Cancel. Work runs in the background with progress and
 cancel; see [file-operations.md](file-operations.md).

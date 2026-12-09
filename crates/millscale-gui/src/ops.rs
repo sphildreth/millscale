@@ -732,7 +732,13 @@ fn run(
             n();
         }
     };
-    match execute(&plan, &tx, &cancel, &mut journal) {
+    // Durable marker: removed after the plan reaches a terminal result. If the
+    // process is killed first, the next startup reports the in-flight operation
+    // instead of silently presenting it as complete.
+    let _ = crate::opjournal::mark("file operation", plan.sources.len().max(1));
+    let result = execute(&plan, &tx, &cancel, &mut journal);
+    crate::opjournal::clear();
+    match result {
         Ok(summary) => done(Msg::Done { summary, journal }),
         Err(OpError::Cancelled) => done(Msg::Cancelled { journal }),
         Err(OpError::Refused(error)) => done(Msg::Refused { error, journal }),
@@ -3151,7 +3157,10 @@ pub fn start_empty_trash(tx: Sender<Msg>) -> Handle {
                 OpError::Failed(s) | OpError::Refused(s) => s,
                 OpError::Cancelled => "cancelled".into(),
             })?;
-            empty_trash_contents(&root, &c)
+            crate::opjournal::mark("empty Trash", 1).ok();
+            let result = empty_trash_contents(&root, &c);
+            crate::opjournal::clear();
+            result
         })();
         match result {
             Ok(n) => {

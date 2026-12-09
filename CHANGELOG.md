@@ -12,6 +12,11 @@ in [`design/PACKAGING.md`](design/PACKAGING.md).
 
 ### Added
 
+- **Operation notifications and crash reporting.** Long or failed file
+  operations can post a desktop notification (on by default, configurable), and
+  a durable in-flight marker reports an operation interrupted by a kill/restart
+  instead of presenting it as complete.
+
 - **Signed channel automation.** `scripts/make-apt-repo.sh` and
   `scripts/make-dnf-repo.sh` build signed apt/dnf repositories from the package
   artifacts; container checks install, validate and remove from them. A Flatpak

@@ -345,6 +345,8 @@ pub struct Config {
     /// default: names typed into a prompt are already the user's confirmation,
     /// and the conflict overlay still asks before overwriting anything.
     pub confirm_operations: bool,
+    /// Send a desktop notification when a long or failed file operation ends.
+    pub notifications: bool,
     /// Disposition of Millscale's own files after an outgoing drag negotiated a
     /// move. Recoverable (Trash) by default; see [`DndMoveSource`].
     pub dnd_move_source: DndMoveSource,
@@ -453,6 +455,7 @@ impl Default for Config {
             network_visible: true,
             delete_key_permanent: false,
             confirm_operations: false,
+            notifications: true,
             dnd_move_source: DndMoveSource::Trash,
             window_placement: WindowPlacement::Restore,
             mouse_back_button: 8,
@@ -670,6 +673,7 @@ impl Config {
                 "network_visible" => cfg.network_visible = v != "false" && v != "0",
                 "delete_key_permanent" => cfg.delete_key_permanent = v == "true" || v == "1",
                 "confirm_operations" => cfg.confirm_operations = v == "true" || v == "1",
+                "notifications" => cfg.notifications = v != "false" && v != "0",
                 "dnd_move_source" => match DndMoveSource::from_key(v) {
                     Some(p) => cfg.dnd_move_source = p,
                     None => bad(&mut warnings),
@@ -864,6 +868,7 @@ impl Config {
             "confirm_operations = {}\n",
             self.confirm_operations
         ));
+        s.push_str(&format!("notifications = {}\n", self.notifications));
         s.push_str(&format!(
             "dnd_move_source = {}\n",
             self.dnd_move_source.key()
@@ -1427,6 +1432,22 @@ mod tests {
         let (got, warns) = Config::load_from(&path);
         assert_eq!(got.contrast, Contrast::Auto);
         assert!(!warns.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn desktop_notifications_default_on_and_round_trip() {
+        let dir = std::env::temp_dir().join(format!("ms-cfg-notify-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config");
+        let mut cfg = Config::default();
+        assert!(cfg.notifications, "notifications default on");
+        cfg.notifications = false;
+        cfg.save_to(&path).unwrap();
+        let (got, warns) = Config::load_from(&path);
+        assert!(warns.is_empty(), "{warns:?}");
+        assert!(!got.notifications);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

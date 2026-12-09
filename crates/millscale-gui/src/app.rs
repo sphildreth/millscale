@@ -2392,6 +2392,15 @@ impl App {
             let notify: crate::platform::Notify = std::sync::Arc::new(move || waker.wake());
             app.ipc = ipc::serve(notify);
         }
+        if let Some(marker) = crate::opjournal::take_stale() {
+            app.set_msg(
+                &format!(
+                    "A previous {} was interrupted ({} item(s), pid {}); review the affected files",
+                    marker.kind, marker.items, marker.pid
+                ),
+                true,
+            );
+        }
         if app.ipc.as_ref().is_some_and(|i| !i.owns_file_manager1()) {
             app.set_msg(
                 "Another service owns org.freedesktop.FileManager1; \
@@ -6645,6 +6654,21 @@ impl App {
                 }
                 self.archive_list_handle = None;
                 let text = crate::ops::completion_text(&summary);
+                let notify = self.cfg.notifications
+                    && (self.op_started.elapsed() >= Duration::from_secs(2) || summary.failed > 0);
+                if notify {
+                    let urgency = if summary.failed > 0 {
+                        crate::notify::Urgency::Critical
+                    } else {
+                        crate::notify::Urgency::Normal
+                    };
+                    let title = if summary.failed > 0 {
+                        "File operation finished with errors"
+                    } else {
+                        "File operation complete"
+                    };
+                    crate::notify::send(title, &text, urgency);
+                }
                 let items = std::mem::take(&mut self.op_items);
                 if !items.is_empty() {
                     let failed = items
@@ -6674,6 +6698,13 @@ impl App {
                 self.conflict = None;
                 self.overlay = Overlay::None;
                 self.refresh_all();
+                if self.cfg.notifications {
+                    crate::notify::send(
+                        "File operation failed",
+                        &error,
+                        crate::notify::Urgency::Critical,
+                    );
+                }
                 let items = std::mem::take(&mut self.op_items);
                 if !items.is_empty() {
                     let failed = items
@@ -18796,6 +18827,7 @@ pub enum SettingKey {
     NetworkVisible,
     DeleteKey,
     ConfirmOperations,
+    Notifications,
     DndMoveSource,
     WindowPlacement,
     Terminal,
@@ -18834,6 +18866,7 @@ pub fn setting_is_toggle(key: SettingKey) -> bool {
             | SettingKey::Diagnostics
             | SettingKey::FoldersFirst
             | SettingKey::ConfirmOperations
+            | SettingKey::Notifications
     )
 }
 
@@ -18913,6 +18946,11 @@ pub fn settings_rows(cat: usize) -> &'static [SettingRow] {
             key: SettingKey::ConfirmOperations,
             label: "Confirm operations",
             desc: "Show the extra confirmation dialog before a file change starts",
+        },
+        SettingRow {
+            key: SettingKey::Notifications,
+            label: "Desktop notifications",
+            desc: "Notify when a long or failed file operation finishes",
         },
     ];
     const APPEARANCE: &[SettingRow] = &[
@@ -19122,6 +19160,7 @@ impl App {
                 }
             }
             SettingKey::ConfirmOperations => on_off(self.cfg.confirm_operations),
+            SettingKey::Notifications => on_off(self.cfg.notifications),
             SettingKey::DndMoveSource => self.cfg.dnd_move_source.label().into(),
             SettingKey::WindowPlacement => self.cfg.window_placement.label().into(),
             SettingKey::Terminal => self
@@ -19260,6 +19299,9 @@ impl App {
             }
             SettingKey::ConfirmOperations => {
                 self.cfg.confirm_operations = !self.cfg.confirm_operations;
+            }
+            SettingKey::Notifications => {
+                self.cfg.notifications = !self.cfg.notifications;
             }
             SettingKey::DndMoveSource => {
                 self.cfg.dnd_move_source = self.cfg.dnd_move_source.next();

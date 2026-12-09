@@ -188,6 +188,25 @@ effective on a Millscale-owned cache.
   under `/run/user/$UID/gvfs`; a manual `/mnt` mount is unmounted with the OS
   tools that created it.
 
+## No desktop notification appears
+
+- Notifications are on by default; check **Settings → General → Desktop
+  notifications**. Short successful operations deliberately do not notify.
+- A notification requires a session bus (`DBUS_SESSION_BUS_ADDRESS`) and a
+  notification daemon. Without one, the operation report and status line still
+  show the result; nothing is lost.
+- The notification repeats only the summary the in-window report already shows;
+  it never contains file contents.
+
+## Startup says a previous operation was interrupted
+
+- This is the crash marker: the process ended before an operation reached a
+  terminal result. The affected files may be partially changed; review them and
+  use the operations report/undo where available.
+- The marker contains only the operation kind, item count and pid; it is removed
+  after it is reported. If you see it repeatedly, keep the terminal output and
+  report the operation and filesystem.
+
 ## Performance looks wrong
 
 - Use Diagnostics (status-bar chip or command palette) or `--dump FILE` for measured
