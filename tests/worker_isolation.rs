@@ -387,7 +387,13 @@ fn inotify_reports_create_and_close_events_with_names() {
             }
             Err(e) => panic!("inotify read: {e}"),
         }
-        if events.iter().any(|e| e.name == b"new.txt") {
+        let saw_create = events
+            .iter()
+            .any(|e| e.name == b"new.txt" && e.mask & millscale_sys::inotify::IN_CREATE != 0);
+        let saw_close = events
+            .iter()
+            .any(|e| e.mask & millscale_sys::inotify::IN_CLOSE_WRITE != 0);
+        if saw_create && saw_close {
             break;
         }
     }

@@ -1100,6 +1100,12 @@ mod tests {
 
     #[test]
     fn unwritable_shard_is_a_non_fatal_write_failure() {
+        // root bypasses mode bits, so the fixture cannot make the shard
+        // unwritable in a root container (the Fedora CI job).
+        if millscale_sys::fs::geteuid() == 0 {
+            eprintln!("skipping unwritable-shard test as root");
+            return;
+        }
         let r = root("readonly");
         let c = DiskCache::open(r.clone(), 1 << 20);
         let k = key(Path::new("/tmp/ro.jpg"));

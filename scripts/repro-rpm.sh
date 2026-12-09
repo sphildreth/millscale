@@ -20,10 +20,17 @@ mkdir -p "$work/SOURCES" "$work/top"/{BUILD,BUILDROOT,RPMS,SRPMS,SPECS} "$work/t
 git archive --format=tar.gz --prefix="millscale-$version/" -o "$work/SOURCES/$tarball" "$commit"
 
 export SOURCE_DATE_EPOCH=$epoch
+# The spec names Fedora build requirements (`cargo`, `rust`, `wayland-devel`).
+# A non-Fedora build host that already provides those tools can set
+# RPMBUILD_FLAGS=--nodeps to skip the RPM dependency solver.
+extra=()
+if [ -n "${RPMBUILD_FLAGS:-}" ]; then
+  read -r -a extra <<<"$RPMBUILD_FLAGS"
+fi
 for n in 1 2; do
   rm -rf "${work:?}/top"
   mkdir -p "$work/top"/{BUILD,BUILDROOT,RPMS,SRPMS,SPECS}
-  if ! rpmbuild -bb \
+  if ! rpmbuild -bb "${extra[@]}" \
     --define "_topdir $work/top" \
     --define "_sourcedir $work/SOURCES" \
     --define "_tmppath $work/tmp" \

@@ -18,9 +18,14 @@ in [`design/PACKAGING.md`](design/PACKAGING.md).
 
 ### Fixed
 
-- CI: the Fedora container installs `git` before checkout, the fuzz smoke job
-  installs the Wayland/xkbcommon headers, and a failed reproducible RPM build
-  now prints its build log instead of only an exit code.
+- CI: the Fedora container installs `git`/`diffutils` before the gate, the fuzz
+  smoke job installs the Wayland/xkbcommon headers, and a failed reproducible
+  RPM build now prints its build log instead of only an exit code.
+- Release workflow: the RPM build passes `RPMBUILD_FLAGS=--nodeps` because the
+  Ubuntu runner provides Rust through rustup and the Wayland libraries through
+  apt, not as Fedora RPM build requirements. The unsupported aarch64 job is
+  removed; releases are x86_64-only until `millscale-sys` has an aarch64 syscall
+  backend.
 
 ## [2026.12.9] - 2026-12-09
 
