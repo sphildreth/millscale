@@ -10,9 +10,17 @@ in [`design/PACKAGING.md`](design/PACKAGING.md).
 
 ## [Unreleased]
 
-No unreleased product changes are pending. Add new user-visible, packaging or
-security changes here; when the project version moves, put them under a new
-`## [<version>] - <date>` heading in the same change.
+### Security
+
+- Updated `serde`/`serde_json` from 1.0.229/1.0.154 to 1.0.230/1.0.157 to
+  address RUSTSEC-2026-0649, RUSTSEC-2026-0650 and RUSTSEC-2026-0659 and to
+  leave the yanked `serde_core` 1.0.229.
+
+### Fixed
+
+- CI: the Fedora container installs `git` before checkout, the fuzz smoke job
+  installs the Wayland/xkbcommon headers, and a failed reproducible RPM build
+  now prints its build log instead of only an exit code.
 
 ## [2026.12.9] - 2026-12-09
 

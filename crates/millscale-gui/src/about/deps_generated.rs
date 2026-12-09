@@ -11,7 +11,7 @@
 pub const FORMAT_VERSION: u32 = 1;
 pub const TARGETS: &[&str] = &["aarch64-unknown-linux-gnu", "x86_64-unknown-linux-gnu"];
 pub const ROOT_VERSION: &str = "2026.12.9";
-pub const LOCK_DIGEST: &str = "08e2561512ac2c0c";
+pub const LOCK_DIGEST: &str = "6c1b92768f3eb290";
 
 /// One third-party Rust crate in the resolved runtime graph.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -154,7 +154,7 @@ pub static DIRECT: &[CrateEntry] = &[
     },
     CrateEntry {
         name: "serde_json",
-        version: "1.0.154",
+        version: "1.0.157",
         license: Some("MIT OR Apache-2.0"),
         repository: Some("https://github.com/serde-rs/json"),
         homepage: None,
@@ -810,7 +810,7 @@ pub static TRANSITIVE: &[CrateEntry] = &[
     },
     CrateEntry {
         name: "serde_core",
-        version: "1.0.229",
+        version: "1.0.230",
         license: Some("MIT OR Apache-2.0"),
         repository: Some("https://github.com/serde-rs/serde"),
         homepage: Some("https://serde.rs"),
@@ -818,7 +818,7 @@ pub static TRANSITIVE: &[CrateEntry] = &[
     },
     CrateEntry {
         name: "serde_json",
-        version: "1.0.154",
+        version: "1.0.157",
         license: Some("MIT OR Apache-2.0"),
         repository: Some("https://github.com/serde-rs/json"),
         homepage: None,

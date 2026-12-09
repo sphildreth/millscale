@@ -23,14 +23,18 @@ export SOURCE_DATE_EPOCH=$epoch
 for n in 1 2; do
   rm -rf "${work:?}/top"
   mkdir -p "$work/top"/{BUILD,BUILDROOT,RPMS,SRPMS,SPECS}
-  rpmbuild -bb \
+  if ! rpmbuild -bb \
     --define "_topdir $work/top" \
     --define "_sourcedir $work/SOURCES" \
     --define "_tmppath $work/tmp" \
     --define "_buildhost reproducible" \
     --define "millscale_version $version" \
     --define "use_source_date_epoch_as_buildtime 1" \
-    contrib/millscale.spec >"$work/build$n.log" 2>&1
+    contrib/millscale.spec >"$work/build$n.log" 2>&1; then
+    echo "repro-rpm: rpmbuild failed; build log follows" >&2
+    cat "$work/build$n.log" >&2
+    exit 1
+  fi
   cp -a "$work/top/RPMS" "$work/run$n"
 done
 
