@@ -24,7 +24,7 @@ entries visited, and any files that were skipped.
 - **Include hidden** — include names starting with `.` (starts from the pane's
   hidden-file setting).
 
-Case is ignored in simple mode (ASCII letters only).
+Case is ignored in simple mode. Valid UTF-8 names and contents use Unicode lowercase (`Ä` matches `ä`); non-UTF-8 bytes fall back to ASCII folding.
 
 ## Advanced search
 
@@ -37,7 +37,7 @@ criteria are ignored. At least one of **Name** or **Inside** must be present.
 | **Inside** | Substring searched per line inside regular files. |
 | **Types** | Comma- or space-separated extensions (`rs, md, .txt`). Files only. |
 | **Min / Max** | File size range in KiB. Max also raises the content read cap, up to 64 MiB. |
-| **Case sensitive** | Exact byte case for names and contents. Without it, ASCII letters fold. |
+| **Case sensitive** | Exact byte case for names and contents. Without it, Unicode lowercase is used for valid UTF-8 and ASCII folding for non-UTF-8 bytes. |
 | **Whole word** | Content matches must start and end at a word boundary (ASCII letters, digits and `_`). |
 | **Match full path** | The **Name** pattern is matched against the complete path, not only the file name. |
 | **Include folders** | Directories may be results. With a content criterion, directories cannot match. |
@@ -61,6 +61,18 @@ criteria are ignored. At least one of **Name** or **Inside** must be present.
   changes, copies, moves or deletes a file.
 - The **Search / Stop** button starts a new run or cancels the current one. The
   **Stop** path keeps results found so far and marks the run cancelled.
+
+## Recent files and favorites
+
+The sidebar **RECENT** section lists up to ten local files from the desktop's
+freedesktop recent list (`$XDG_DATA_HOME/recently-used.xbel`). The list is read
+only, bounded to 1 MiB, and recent entries are not written by Millscale.
+Selecting one opens its parent directory and selects the file.
+
+**Bookmarks are the favorites/quick-access store**: `Ctrl+D` adds or removes the
+active folder, the Bookmarks section persists labels and order, and
+`bookmark.add_selection` adds selected folders without changing them. No separate
+favorites database is needed.
 
 ## Saved searches
 
@@ -91,8 +103,13 @@ Search is bounded by design so a mistyped root cannot consume the machine:
   files are skipped and counted in the status line.
 - A line longer than 4 KiB is matched in 4 KiB segments, so a pattern that spans
   a segment boundary inside one enormous line may be missed.
-- Names and contents are matched as bytes. Non-ASCII case folding is not
-  performed; use matching case for non-ASCII text.
+- Names and contents are matched as bytes. Invalid UTF-8 bytes fall back to
+  ASCII folding rather than being lossily decoded; valid UTF-8 uses Unicode
+  lowercase. This is not full locale-tailored collation (`strcoll`) and does not
+  expand case pairs such as `ß`/`SS`.
+- No background index is built. The on-demand walk below is the supported
+  default; an OS index (Tracker/local-search) is optional and is not required for
+  any result.
 - There is no regular-expression mode. Globs and substrings are deliberate: a
   regex engine is a new dependency and a denial-of-service surface on untrusted
   names and file content.

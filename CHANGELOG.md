@@ -12,6 +12,12 @@ in [`design/PACKAGING.md`](design/PACKAGING.md).
 
 ### Added
 
+- **Unicode-aware search and recent files.** Search name/content matching now
+  uses Unicode lowercase for valid UTF-8 (`Ä` matches `ä`) and keeps the ASCII
+  fast path for non-UTF-8 bytes. The sidebar gains a bounded, read-only
+  **RECENT** section from the desktop's `recently-used.xbel`; bookmarks remain the
+  favorites/quick-access store. No background index is required.
+
 - **Desktop file-manager integration.** Millscale now accepts positional paths
   and local `file://` URIs (including `--select`, `--new-window`, `--new-tab`,
   `trash://` and `--`), forwards an external open to one running instance over

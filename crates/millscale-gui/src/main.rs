@@ -23,6 +23,7 @@ mod mounts;
 mod openwith;
 mod ops;
 mod platform;
+mod recents;
 mod render;
 mod search;
 mod searches;

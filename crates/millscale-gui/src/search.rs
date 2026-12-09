@@ -15,6 +15,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::SyncSender;
 use std::time::{Duration, Instant};
 
+use millscale_index::fold_name;
+
 /// Retained hits before a run stops and reports `truncated`.
 pub const MAX_HITS: usize = 5_000;
 /// Entries inspected before a run stops and reports `truncated`.
@@ -289,7 +291,9 @@ impl Prepared {
             if case_sensitive {
                 bytes.to_vec()
             } else {
-                bytes.iter().map(|b| b.to_ascii_lowercase()).collect()
+                let mut out = Vec::with_capacity(bytes.len());
+                fold_name(bytes, &mut out);
+                out
             }
         };
         let types = query
@@ -429,9 +433,9 @@ impl<S: FnMut(Event) -> bool> Walker<'_, S> {
         let name_hay: Vec<u8> = if self.prepared.match_path {
             let mut raw = path.as_os_str().as_bytes().to_vec();
             if !self.prepared.case_sensitive {
-                for b in &mut raw {
-                    *b = b.to_ascii_lowercase();
-                }
+                let mut folded = Vec::with_capacity(raw.len());
+                fold_name(&raw, &mut folded);
+                raw = folded;
             }
             raw
         } else if self.prepared.case_sensitive {
@@ -439,7 +443,7 @@ impl<S: FnMut(Event) -> bool> Walker<'_, S> {
         } else {
             let mut folded = std::mem::take(&mut self.fold_buf);
             folded.clear();
-            folded.extend(name.iter().map(|b| b.to_ascii_lowercase()));
+            fold_name(name, &mut folded);
             folded
         };
 
@@ -721,7 +725,7 @@ impl<S: FnMut(Event) -> bool> Walker<'_, S> {
             return contains_word(line, &self.prepared.content, true, self.prepared.whole_word);
         }
         fold.clear();
-        fold.extend(line.iter().map(|b| b.to_ascii_lowercase()));
+        fold_name(line, fold);
         contains_word(
             fold,
             &self.prepared.content,
@@ -1154,6 +1158,29 @@ mod tests {
         assert!(p.name_matches(b"2026-report.txt"));
         assert!(p.name_matches(b"report"));
         assert!(!p.name_matches(b"final"));
+    }
+
+    #[test]
+    fn unicode_case_fold_matches_names_and_content() {
+        let tree = TempTree::new("unicode");
+        tree.file("Äpfel.txt", b"x");
+        tree.file("café.txt", "CAFÉ au lait".as_bytes());
+        let (hits, _) = run_all(query(&tree.root, "äPFEL"));
+        assert_eq!(hits.len(), 1, "hits: {hits:?}");
+        assert_eq!(hits[0].path.file_name().unwrap(), "Äpfel.txt");
+
+        let (hits, _) = run_all(query(&tree.root, "CAFÉ"));
+        assert_eq!(hits.len(), 1, "name hits: {hits:?}");
+
+        let mut q = query(&tree.root, "");
+        q.name.clear();
+        q.content = "CAFÉ".into();
+        let (hits, _) = run_all(q);
+        assert!(
+            hits.iter()
+                .any(|h| h.path.file_name().is_some_and(|n| n == "café.txt")),
+            "content hits: {hits:?}"
+        );
     }
 
     #[test]

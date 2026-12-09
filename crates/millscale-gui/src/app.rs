@@ -1779,6 +1779,9 @@ pub struct SidebarItem {
     /// Index into `config.network_paths` when this is a manually added
     /// network location (can be removed); `None` for discovered mounts.
     pub network: Option<usize>,
+    /// A recent-file entry: clicking opens the parent and selects the file
+    /// instead of trying to browse the file itself.
+    pub reveal: bool,
 }
 
 impl SidebarItem {
@@ -1792,6 +1795,7 @@ impl SidebarItem {
             bookmark: None,
             action: None,
             network: None,
+            reveal: false,
         }
     }
 }
@@ -4768,6 +4772,15 @@ impl App {
 
     fn active_tab_key(&self) -> Option<TabId> {
         self.active_tab().map(|t| t.key)
+    }
+
+    /// Open the parent of a recent file and ask the scan result to select it.
+    fn reveal_sidebar_path(&mut self, path: PathBuf) {
+        let (parent, name) = App::split_entry(&path);
+        self.navigate(parent.clone());
+        if let Some(key) = self.active_tab_key() {
+            self.pending_reveal = Some((key, parent, name));
+        }
     }
 
     pub fn navigate(&mut self, path: PathBuf) {
@@ -9529,6 +9542,8 @@ impl App {
                         start: (x, y),
                         moved: false,
                     });
+                } else if item.reveal {
+                    self.reveal_sidebar_path(item.path.clone());
                 } else {
                     self.navigate(item.path.clone());
                 }
@@ -9733,6 +9748,8 @@ impl App {
                         self.bookmark_open_new_tab();
                     } else if let Some(cmd) = item.action {
                         self.run_command(cmd);
+                    } else if item.reveal {
+                        self.reveal_sidebar_path(item.path.clone());
                     }
                     return;
                 }
@@ -13488,6 +13505,7 @@ impl App {
                     bookmark: Some(i),
                     action: None,
                     network: None,
+                    reveal: false,
                 });
             for item in self
                 .places
@@ -13528,6 +13546,7 @@ impl App {
                     bookmark: Some(i),
                     action: None,
                     network: None,
+                    reveal: false,
                 },
                 &mut y,
             );
@@ -13542,6 +13561,7 @@ impl App {
                 bookmark: None,
                 action: Some(Cmd::AddBookmark),
                 network: None,
+                reveal: false,
             },
             &mut y,
         );
@@ -13556,6 +13576,7 @@ impl App {
                     bookmark: None,
                     action: Some(Cmd::OpenTrash),
                     network: None,
+                    reveal: false,
                 },
                 &mut y,
             );
@@ -16489,6 +16510,22 @@ mod tests {
     }
 
     #[test]
+    fn recent_file_reveal_opens_the_parent_and_selects_the_entry() {
+        let mut app = test_app(800, 600);
+        let dir = launch_temp_dir("recent-reveal");
+        let file = dir.join("recent.txt");
+        std::fs::write(&file, b"x").unwrap();
+        app.reveal_sidebar_path(file.clone());
+        let tab = app.active_tab().expect("active tab");
+        assert_eq!(tab.cwd, dir);
+        let (key, parent, name) = app.pending_reveal.clone().expect("reveal request");
+        assert_eq!(key, tab.key);
+        assert_eq!(parent, dir);
+        assert_eq!(name, b"recent.txt");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn saved_session_does_not_include_ephemeral_tabs() {
         let mut app = test_app(800, 600);
         let dir = launch_temp_dir("session-filter");
@@ -18132,6 +18169,7 @@ fn build_places(home: &Path) -> Vec<SidebarItem> {
             bookmark: None,
             action: None,
             network: None,
+            reveal: false,
         });
     };
     add("Home", home.to_path_buf(), Icon::Home);
@@ -18144,6 +18182,24 @@ fn build_places(home: &Path) -> Vec<SidebarItem> {
         ("Videos", "Videos", Icon::Video),
     ] {
         add(label, home.join(name), icon);
+    }
+    let recent = crate::recents::load();
+    if !recent.is_empty() {
+        out.push(SidebarItem::header("RECENT", Icon::File));
+        for r in recent {
+            let is_dir = r.path.is_dir();
+            out.push(SidebarItem {
+                label: r.label,
+                path: r.path.clone(),
+                icon: if is_dir { Icon::Folder } else { Icon::File },
+                header: false,
+                exists: r.path.exists(),
+                bookmark: None,
+                action: None,
+                network: None,
+                reveal: !is_dir,
+            });
+        }
     }
     out
 }
@@ -18176,6 +18232,7 @@ fn build_networks(network_paths: &[String], mount_items: Vec<SidebarItem>) -> Ve
             bookmark: None,
             action: None,
             network: Some(i),
+            reveal: false,
         });
     }
     for item in mount_items {
@@ -18220,6 +18277,7 @@ fn build_network_mounts() -> Vec<SidebarItem> {
             bookmark: None,
             action: None,
             network: None,
+            reveal: false,
         });
         if out.len() >= 8 {
             break;
@@ -18244,6 +18302,7 @@ fn build_network_mounts() -> Vec<SidebarItem> {
                         bookmark: None,
                         action: None,
                         network: None,
+                        reveal: false,
                     });
                 }
             }
@@ -18291,6 +18350,7 @@ fn build_devices() -> Vec<SidebarItem> {
             bookmark: None,
             action: None,
             network: None,
+            reveal: false,
         });
         if out.len() >= 8 {
             break;

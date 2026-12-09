@@ -43,6 +43,15 @@ the overlay and cancels the work. See [Search](search.md) for the limits.
 - `Ctrl+F` filters the active listing by filename. `Escape` clears the filter.
 - `Ctrl+H` toggles dotfiles for every open tab.
 
+## Recent files and favorites
+
+The sidebar **RECENT** section lists local files from the desktop's recent-files
+list; selecting one opens its parent and selects the file. The list is read-only
+and never modified.
+
+Bookmarks are also the favorites/quick-access store: `Ctrl+D` adds or removes the
+active folder, and the Bookmarks section persists labels and order.
+
 ## Bookmarks
 
 `Ctrl+D` adds the active directory. The **Bookmarks** section sits between Places

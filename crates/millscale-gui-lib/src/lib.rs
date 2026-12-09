@@ -53,6 +53,8 @@ pub mod openwith;
 pub mod ops;
 #[path = "../../millscale-gui/src/platform.rs"]
 pub mod platform;
+#[path = "../../millscale-gui/src/recents.rs"]
+pub mod recents;
 #[path = "../../millscale-gui/src/render.rs"]
 pub mod render;
 #[path = "../../millscale-gui/src/search.rs"]

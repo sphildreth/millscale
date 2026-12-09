@@ -5,10 +5,10 @@
 //! tables per call. MillScale folds each name once into a plain byte key in an
 //! arena, then sorts indices with a `memcmp`-equivalent comparison.
 //!
-//! The fold here is ASCII-only by design and honest about it: non-ASCII bytes are
-//! passed through unchanged, which is stable and fast but not Unicode-correct.
-//! A full case-fold table is a later, measured addition — not something to bolt
-//! onto the hot path before the profile says it matters.
+//! `fold_name` lowercases valid UTF-8 names with the standard library's Unicode
+//! lowercase mapping and falls back to the ASCII fast path for pure-ASCII or
+//! non-UTF-8 names. The sort key is still bytewise, not locale-tailored
+//! (`strcoll`) collation; that distinction is documented in `design/SPEC.md`.
 
 use millscale_io::{NameTable, SysResult};
 
@@ -18,6 +18,25 @@ pub fn fold_ascii(name: &[u8], out: &mut Vec<u8>) {
     out.reserve(name.len());
     for &b in name {
         out.push(if b.is_ascii_uppercase() { b | 0x20 } else { b });
+    }
+}
+
+/// Unicode-aware case fold for matching and sorting. Pure ASCII takes the
+/// allocation-free fast path; valid UTF-8 is lowercased with `char::to_lowercase`
+/// (so `Ä` and `ä` share a key); non-UTF-8 bytes keep the ASCII fold.
+pub fn fold_name(name: &[u8], out: &mut Vec<u8>) {
+    if name.is_ascii() {
+        return fold_ascii(name, out);
+    }
+    let Ok(text) = std::str::from_utf8(name) else {
+        return fold_ascii(name, out);
+    };
+    out.reserve(name.len());
+    let mut buf = [0u8; 4];
+    for ch in text.chars() {
+        for lower in ch.to_lowercase() {
+            out.extend_from_slice(lower.encode_utf8(&mut buf).as_bytes());
+        }
     }
 }
 
@@ -44,7 +63,7 @@ impl SortedIndex {
 
         for e in &table.ents {
             let start = idx.key_arena.len();
-            fold_ascii(e.name(table), &mut idx.key_arena);
+            fold_name(e.name(table), &mut idx.key_arena);
             idx.key_off.push(start as u32);
             idx.key_len.push((idx.key_arena.len() - start) as u32);
         }
@@ -133,4 +152,31 @@ impl Viewport {
 /// Convenience so the shell can build an index in one call.
 pub fn build(table: &NameTable) -> SysResult<SortedIndex> {
     Ok(SortedIndex::build(table))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fold_name_lowercases_unicode_and_preserves_non_utf8() {
+        let mut out = Vec::new();
+        fold_name("ÄPFEL".as_bytes(), &mut out);
+        assert_eq!(out, "äpfel".as_bytes());
+        out.clear();
+        fold_name("ΣΊΓΜΑ".as_bytes(), &mut out);
+        assert_eq!(out, "σίγμα".as_bytes());
+        out.clear();
+        fold_name(b"ABC\xff", &mut out);
+        assert_eq!(out, b"abc\xff");
+    }
+
+    #[test]
+    fn fold_name_is_stable_for_ascii() {
+        let mut a = Vec::new();
+        let mut b = Vec::new();
+        fold_name(b"README.TXT", &mut a);
+        fold_ascii(b"README.TXT", &mut b);
+        assert_eq!(a, b);
+    }
 }
