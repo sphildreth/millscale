@@ -56,13 +56,12 @@ Measured WCAG 2.x relative-luminance ratios are enforced by
 
 ## Limitations, stated explicitly
 
-- **No assistive-technology integration.** Millscale paints a custom X11 surface
-  and does not expose an AT-SPI/D-Bus accessibility tree, accessible names/roles,
-  or screen-reader text. It is visually accessible (contrast, focus, scaling,
-  keyboard operation) but not usable with Orca or other screen readers today.
-  Treating visual review as screen-reader support is explicitly not claimed.
-  A future AT-SPI bridge would need to publish roles, names, states, selection
-  and text-change events for the pane model and overlays.
+- **AT-SPI is read-only and bounded.** `accessibility.rs` publishes an AccessKit
+  tree over AT-SPI: window, sidebar, visible pane rows (<=256/pane), selected
+  row/focus, status and dialogs. AT-SPI action activation is not wired yet, so
+  Orca users still navigate with Millscale's keyboard commands. Orca end-to-end
+  verification is outstanding; treating the read-only tree as complete
+  screen-reader support is explicitly not claimed.
 - **Text input is keysym-based and Latin-oriented.** The editors accept ASCII and
   Latin-1 keysyms; IME/compose-based input for non-Latin scripts is not
   implemented. `Ctrl+A/C/X/V` work inside text fields, but there is no candidate

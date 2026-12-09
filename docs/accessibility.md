@@ -27,12 +27,20 @@ what is not.
   [Display scaling](getting-started.md#display-scaling).
 - There are no flashing animations or time-limited interactions.
 
+## Screen-reader support
+
+Millscale publishes a bounded AccessKit tree over AT-SPI. It exposes the window,
+sidebar items, each visible pane, up to 256 visible row names per pane, the
+selected row/focus, the status line and an open dialog. A 100k-entry listing is
+not turned into 100k D-Bus nodes; screen readers can read the visible window and
+use Millscale's own navigation for more.
+
+The current adapter is **read-only**: AT-SPI activation actions are not wired
+yet, so Orca users navigate with Millscale's keyboard commands. Orca
+end-to-end verification and AT-SPI action activation remain open.
+
 ## Not supported yet
 
-- **Screen readers / assistive technology:** Millscale paints its own surface and
-  does not publish an AT-SPI accessibility tree. Orca and similar tools cannot
-  read the interface. Visual accessibility is not the same as screen-reader
-  support.
 - **IME and complex text input:** text fields accept Latin keysyms; candidate
   windows, dead-key composition and bidirectional text are not implemented.
 - **Theme/high-contrast:** seven semantic themes are available (see

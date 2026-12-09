@@ -5,6 +5,7 @@
 //! binary with the saved session.
 
 mod about;
+mod accessibility;
 mod actions;
 mod admin;
 mod app;

@@ -11,7 +11,7 @@
 pub const FORMAT_VERSION: u32 = 1;
 pub const TARGETS: &[&str] = &["aarch64-unknown-linux-gnu", "x86_64-unknown-linux-gnu"];
 pub const ROOT_VERSION: &str = "2026.12.9";
-pub const LOCK_DIGEST: &str = "05adfb688d4e6866";
+pub const LOCK_DIGEST: &str = "0b8d0b2d63c7863f";
 
 /// One third-party Rust crate in the resolved runtime graph.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -28,6 +28,14 @@ pub struct CrateEntry {
 
 /// DIRECT third-party runtime crates, sorted by name then version.
 pub static DIRECT: &[CrateEntry] = &[
+    CrateEntry {
+        name: "accesskit",
+        version: "0.25.2",
+        license: Some("MIT OR Apache-2.0"),
+        repository: Some("https://github.com/AccessKit/accesskit"),
+        homepage: None,
+        crates_io: true,
+    },
     CrateEntry {
         name: "bzip2",
         version: "0.6.0",
@@ -78,7 +86,7 @@ pub static DIRECT: &[CrateEntry] = &[
     },
     CrateEntry {
         name: "lofty",
-        version: "0.25.5",
+        version: "0.26.0",
         license: Some("MIT OR Apache-2.0"),
         repository: Some("https://github.com/Serial-ATA/lofty-rs"),
         homepage: None,
@@ -94,6 +102,14 @@ pub static DIRECT: &[CrateEntry] = &[
         homepage: Some(
             "https://github.com/leboiko/markdown-reader/tree/master/crates/mermaid-text",
         ),
+        crates_io: true,
+    },
+    CrateEntry {
+        name: "nexaccess-unix",
+        version: "0.1.1",
+        license: Some("MIT OR Apache-2.0"),
+        repository: Some("https://github.com/thirawat27/nexaccess"),
+        homepage: None,
         crates_io: true,
     },
     CrateEntry {
@@ -245,6 +261,22 @@ pub static DIRECT: &[CrateEntry] = &[
 /// TRANSITIVE third-party runtime crates, sorted by name then version.
 pub static TRANSITIVE: &[CrateEntry] = &[
     CrateEntry {
+        name: "accesskit",
+        version: "0.25.2",
+        license: Some("MIT OR Apache-2.0"),
+        repository: Some("https://github.com/AccessKit/accesskit"),
+        homepage: None,
+        crates_io: true,
+    },
+    CrateEntry {
+        name: "accesskit_consumer",
+        version: "0.39.3",
+        license: Some("MIT OR Apache-2.0"),
+        repository: Some("https://github.com/AccessKit/accesskit"),
+        homepage: None,
+        crates_io: true,
+    },
+    CrateEntry {
         name: "adler2",
         version: "2.0.1",
         license: Some("0BSD OR MIT OR Apache-2.0"),
@@ -293,6 +325,14 @@ pub static TRANSITIVE: &[CrateEntry] = &[
         crates_io: true,
     },
     CrateEntry {
+        name: "async-channel",
+        version: "2.5.0",
+        license: Some("Apache-2.0 OR MIT"),
+        repository: Some("https://github.com/smol-rs/async-channel"),
+        homepage: None,
+        crates_io: true,
+    },
+    CrateEntry {
         name: "base64",
         version: "0.23.1",
         license: Some("MIT OR Apache-2.0"),
@@ -326,7 +366,7 @@ pub static TRANSITIVE: &[CrateEntry] = &[
     },
     CrateEntry {
         name: "byteorder",
-        version: "1.5.0",
+        version: "1.5.1",
         license: Some("Unlicense OR MIT"),
         repository: Some("https://github.com/BurntSushi/byteorder"),
         homepage: Some("https://github.com/BurntSushi/byteorder"),
@@ -413,6 +453,14 @@ pub static TRANSITIVE: &[CrateEntry] = &[
         crates_io: true,
     },
     CrateEntry {
+        name: "concurrent-queue",
+        version: "2.5.0",
+        license: Some("Apache-2.0 OR MIT"),
+        repository: Some("https://github.com/smol-rs/concurrent-queue"),
+        homepage: None,
+        crates_io: true,
+    },
+    CrateEntry {
         name: "constant_time_eq",
         version: "0.6.2",
         license: Some("CC0-1.0 OR MIT-0 OR Apache-2.0"),
@@ -442,6 +490,14 @@ pub static TRANSITIVE: &[CrateEntry] = &[
         license: Some("MIT OR Apache-2.0"),
         repository: Some("https://github.com/srijs/rust-crc32fast"),
         homepage: None,
+        crates_io: true,
+    },
+    CrateEntry {
+        name: "crossbeam-utils",
+        version: "0.8.23",
+        license: Some("MIT OR Apache-2.0"),
+        repository: Some("https://github.com/crossbeam-rs/crossbeam"),
+        homepage: Some("https://github.com/crossbeam-rs/crossbeam/tree/master/crossbeam-utils"),
         crates_io: true,
     },
     CrateEntry {
@@ -501,6 +557,14 @@ pub static TRANSITIVE: &[CrateEntry] = &[
         crates_io: true,
     },
     CrateEntry {
+        name: "enumflags2",
+        version: "0.7.12",
+        license: Some("MIT OR Apache-2.0"),
+        repository: Some("https://github.com/meithecatte/enumflags2"),
+        homepage: None,
+        crates_io: true,
+    },
+    CrateEntry {
         name: "equivalent",
         version: "1.0.3",
         license: Some("Apache-2.0 OR MIT"),
@@ -521,6 +585,22 @@ pub static TRANSITIVE: &[CrateEntry] = &[
         version: "0.22.14",
         license: Some("MIT OR Apache-2.0"),
         repository: Some("https://github.com/servo/euclid"),
+        homepage: None,
+        crates_io: true,
+    },
+    CrateEntry {
+        name: "event-listener",
+        version: "5.4.2",
+        license: Some("Apache-2.0 OR MIT"),
+        repository: Some("https://github.com/smol-rs/event-listener"),
+        homepage: None,
+        crates_io: true,
+    },
+    CrateEntry {
+        name: "event-listener-strategy",
+        version: "0.5.4",
+        license: Some("Apache-2.0 OR MIT"),
+        repository: Some("https://github.com/smol-rs/event-listener-strategy"),
         homepage: None,
         crates_io: true,
     },
@@ -670,6 +750,22 @@ pub static TRANSITIVE: &[CrateEntry] = &[
     },
     CrateEntry {
         name: "futures-io",
+        version: "0.3.34",
+        license: Some("MIT OR Apache-2.0"),
+        repository: Some("https://github.com/rust-lang/futures-rs"),
+        homepage: Some("https://rust-lang.github.io/futures-rs"),
+        crates_io: true,
+    },
+    CrateEntry {
+        name: "futures-task",
+        version: "0.3.34",
+        license: Some("MIT OR Apache-2.0"),
+        repository: Some("https://github.com/rust-lang/futures-rs"),
+        homepage: Some("https://rust-lang.github.io/futures-rs"),
+        crates_io: true,
+    },
+    CrateEntry {
+        name: "futures-util",
         version: "0.3.34",
         license: Some("MIT OR Apache-2.0"),
         repository: Some("https://github.com/rust-lang/futures-rs"),
@@ -854,7 +950,7 @@ pub static TRANSITIVE: &[CrateEntry] = &[
     },
     CrateEntry {
         name: "lofty",
-        version: "0.25.5",
+        version: "0.26.0",
         license: Some("MIT OR Apache-2.0"),
         repository: Some("https://github.com/Serial-ATA/lofty-rs"),
         homepage: None,
@@ -926,6 +1022,46 @@ pub static TRANSITIVE: &[CrateEntry] = &[
         license: Some("BSD-3-Clause OR Apache-2.0"),
         repository: Some("https://github.com/awxkee/moxcms.git"),
         homepage: Some("https://github.com/awxkee/moxcms"),
+        crates_io: true,
+    },
+    CrateEntry {
+        name: "nexaccess-atspi",
+        version: "0.1.0",
+        license: Some("Apache-2.0 OR MIT"),
+        repository: Some("https://github.com/thirawat27/nexaccess"),
+        homepage: None,
+        crates_io: true,
+    },
+    CrateEntry {
+        name: "nexaccess-atspi-adapter",
+        version: "0.1.0",
+        license: Some("MIT OR Apache-2.0"),
+        repository: Some("https://github.com/thirawat27/nexaccess"),
+        homepage: None,
+        crates_io: true,
+    },
+    CrateEntry {
+        name: "nexaccess-atspi-common",
+        version: "0.1.1",
+        license: Some("Apache-2.0 OR MIT"),
+        repository: Some("https://github.com/thirawat27/nexaccess"),
+        homepage: None,
+        crates_io: true,
+    },
+    CrateEntry {
+        name: "nexaccess-atspi-proxies",
+        version: "0.1.0",
+        license: Some("Apache-2.0 OR MIT"),
+        repository: Some("https://github.com/thirawat27/nexaccess"),
+        homepage: None,
+        crates_io: true,
+    },
+    CrateEntry {
+        name: "nexaccess-unix",
+        version: "0.1.1",
+        license: Some("MIT OR Apache-2.0"),
+        repository: Some("https://github.com/thirawat27/nexaccess"),
+        homepage: None,
         crates_io: true,
     },
     CrateEntry {
@@ -1022,6 +1158,30 @@ pub static TRANSITIVE: &[CrateEntry] = &[
         license: Some("MIT"),
         repository: Some("https://github.com/OxideAV/oxideav-mpegts"),
         homepage: Some("https://github.com/OxideAV/oxideav-mpegts"),
+        crates_io: true,
+    },
+    CrateEntry {
+        name: "parking",
+        version: "2.2.1",
+        license: Some("Apache-2.0 OR MIT"),
+        repository: Some("https://github.com/smol-rs/parking"),
+        homepage: Some("https://github.com/smol-rs/parking"),
+        crates_io: true,
+    },
+    CrateEntry {
+        name: "phf",
+        version: "0.14.0",
+        license: Some("MIT"),
+        repository: Some("https://github.com/rust-phf/rust-phf"),
+        homepage: None,
+        crates_io: true,
+    },
+    CrateEntry {
+        name: "phf_shared",
+        version: "0.14.0",
+        license: Some("MIT"),
+        repository: Some("https://github.com/rust-phf/rust-phf"),
+        homepage: None,
         crates_io: true,
     },
     CrateEntry {
@@ -1209,6 +1369,14 @@ pub static TRANSITIVE: &[CrateEntry] = &[
         crates_io: true,
     },
     CrateEntry {
+        name: "slab",
+        version: "0.4.12",
+        license: Some("MIT"),
+        repository: Some("https://github.com/tokio-rs/slab"),
+        homepage: None,
+        crates_io: true,
+    },
+    CrateEntry {
         name: "slotmap",
         version: "1.1.1",
         license: Some("Zlib"),
@@ -1246,6 +1414,14 @@ pub static TRANSITIVE: &[CrateEntry] = &[
         license: Some("MIT OR Apache-2.0"),
         repository: Some("https://github.com/storyyeller/stable_deref_trait"),
         homepage: None,
+        crates_io: true,
+    },
+    CrateEntry {
+        name: "static_assertions",
+        version: "1.1.0",
+        license: Some("MIT OR Apache-2.0"),
+        repository: Some("https://github.com/nvzqz/static-assertions-rs"),
+        homepage: Some("https://github.com/nvzqz/static-assertions-rs"),
         crates_io: true,
     },
     CrateEntry {

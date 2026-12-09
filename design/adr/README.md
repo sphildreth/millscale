@@ -319,6 +319,7 @@ validator checks this table; update it in the same change as the record.
 | [ADR-0025](0025-gui-library-and-headless-harness.md) | GUI library boundary, layout-as-data and a headless event/paint harness | Accepted | gui/repository; extract a testable library, single-source overlay geometry and recorded-event tests; accepted 2026-12-09 by direct maintainer instruction |
 | [ADR-0026](0026-calendar-versioning-and-changelog.md) | Calendar versioning and a maintained product changelog | Accepted | packaging/repository; CalVer `YYYY.M.D`, root version authority, `set-version.py --check` gate and `CHANGELOG.md`; accepted 2026-12-09 by direct maintainer instruction |
 | [ADR-0027](0027-desktop-file-manager-integration.md) | Desktop file-manager integration: launch contract, single instance and FileManager1 | Accepted | gui/platform/packaging; positional paths and file URIs, D-Bus single instance, FileManager1, handler session isolation; accepted 2026-12-09 by direct maintainer instruction |
+| [ADR-0028](0028-atspi-accesskit.md) | Publish the custom-painted UI through AccessKit and AT-SPI | Accepted | gui/platform; bounded AccessKit tree, zbus 6 adapter, read-only actions first; accepted 2026-12-09 by direct maintainer instruction |
 <!-- ADR-INDEX:END -->
 
 ## 10. Migration status and open questions

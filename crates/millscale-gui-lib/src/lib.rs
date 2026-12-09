@@ -17,6 +17,8 @@
 
 #[path = "../../millscale-gui/src/about.rs"]
 pub mod about;
+#[path = "../../millscale-gui/src/accessibility.rs"]
+pub mod accessibility;
 #[path = "../../millscale-gui/src/actions.rs"]
 pub mod actions;
 #[path = "../../millscale-gui/src/admin.rs"]

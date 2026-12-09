@@ -12,6 +12,11 @@ in [`design/PACKAGING.md`](design/PACKAGING.md).
 
 ### Added
 
+- **AT-SPI accessibility tree.** Millscale publishes a bounded AccessKit tree
+  over AT-SPI: window, sidebar, visible pane rows/selection, status and dialogs.
+  It is read-only for now; activation actions and Orca end-to-end testing remain
+  open.
+
 - **Audio cover art.** MP3/FLAC/Ogg/Opus/M4A/AAC/WAV/WavPack/APE/MPC/AIFF tags
   are read with the pure-Rust `lofty` crate; an embedded cover is shown as the
   thumbnail/preview. Audio is not decoded or played.

@@ -33,6 +33,10 @@ wildcards = "deny"
 # Mitigation: only locally supplied font files are parsed; the parser is not
 # fed network/user media. Reviewed in Session 05 / THIRD_PARTY.md.
 ignore = [
+    # RUSTSEC-2024-0436: `paste` is unmaintained and is a compile-time
+    # proc-macro dependency of `lofty`'s tag derives. It is not linked into the
+    # application and processes no runtime input; revisit when lofty drops it.
+    "RUSTSEC-2024-0436",
     "RUSTSEC-2026-0192",
     # RUSTSEC-2026-0543: chrono is unmaintained (via mermaid-text, only for
     # Gantt date arithmetic). No advisory for a vulnerability; no maintained

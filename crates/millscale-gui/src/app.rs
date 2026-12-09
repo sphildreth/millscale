@@ -1908,6 +1908,9 @@ pub struct App {
     pending_activate: bool,
     /// The desktop activation service, when this process owns the name.
     pub ipc: Option<ipc::Ipc>,
+    /// AT-SPI/AccessKit bridge for the custom-painted UI.
+    a11y: Option<crate::accessibility::Service>,
+    a11y_tick: Instant,
     /// One bounded GVFS connect/disconnect is allowed at a time.
     gvfs_busy: bool,
     gvfs_id: u64,
@@ -2225,6 +2228,8 @@ impl App {
             pending_props: None,
             pending_activate: false,
             ipc: None,
+            a11y: None,
+            a11y_tick: Instant::now(),
             gvfs_busy: false,
             gvfs_id: 0,
             gvfs_pending: None,
@@ -2407,6 +2412,9 @@ impl App {
             let notify: crate::platform::Notify = std::sync::Arc::new(move || waker.wake());
             app.ipc = ipc::serve(notify);
         }
+        let mut a11y = crate::accessibility::Service::new();
+        a11y.set_bounds(app.x.w, app.x.h);
+        app.a11y = Some(a11y);
         if let Some(marker) = crate::opjournal::take_stale() {
             app.set_msg(
                 &format!(
@@ -15944,6 +15952,77 @@ impl App {
         }
     }
 
+    /// Project the visible interface into an AccessKit tree. Called from the
+    /// UI thread at a bounded rate; the tree itself caps published rows.
+    fn accessibility_snapshot(&self) -> crate::accessibility::Snapshot {
+        let leaves = self.visible_panes();
+        let active_index = leaves.iter().position(|&id| id == self.active).unwrap_or(0);
+        let panes = leaves
+            .iter()
+            .filter_map(|id| self.pane(*id))
+            .map(|pane| {
+                let tab = pane.tab();
+                let rows = (0..tab.len())
+                    .take(crate::accessibility::MAX_ROWS)
+                    .map(|i| crate::accessibility::RowSnapshot {
+                        name: String::from_utf8_lossy(tab.raw_name(i)).into_owned(),
+                        selected: tab.selected.contains(&tab.entry(i)),
+                    })
+                    .collect();
+                crate::accessibility::PaneSnapshot {
+                    label: format!("Pane: {}", tab.cwd.display()),
+                    rows,
+                    selected: tab.sel,
+                }
+            })
+            .collect();
+        let sidebar = self
+            .sidebar_layout()
+            .into_iter()
+            .filter(|(_, item)| !item.header && !item.label.is_empty())
+            .take(64)
+            .map(|(_, item)| item.label)
+            .collect();
+        let dialog =
+            (self.overlay != Overlay::None).then(|| crate::accessibility::DialogSnapshot {
+                title: format!("{:?}", self.overlay),
+                detail: self
+                    .msg
+                    .as_ref()
+                    .map(|(text, _, _)| text.clone())
+                    .unwrap_or_default(),
+            });
+        let status = self
+            .msg
+            .as_ref()
+            .map(|(text, _, _)| text.clone())
+            .unwrap_or_else(|| {
+                self.active_tab()
+                    .map(|t| format!("{} items", t.len()))
+                    .unwrap_or_default()
+            });
+        crate::accessibility::Snapshot {
+            title: "Millscale".into(),
+            status,
+            sidebar,
+            panes,
+            active_pane: active_index,
+            dialog,
+        }
+    }
+
+    fn update_accessibility(&mut self) {
+        if self.a11y_tick.elapsed() < Duration::from_millis(250) {
+            return;
+        }
+        self.a11y_tick = Instant::now();
+        let snapshot = self.accessibility_snapshot();
+        if let Some(a11y) = &mut self.a11y {
+            a11y.update(&snapshot);
+            a11y.set_bounds(self.x.w, self.x.h);
+        }
+    }
+
     fn current_session(&self) -> Session {
         let leaves = self.visible_panes();
         let mut panes = Vec::new();
@@ -16040,6 +16119,7 @@ impl App {
                 self.pending_activate = false;
                 self.x.raise();
             }
+            self.update_accessibility();
             let launches: Vec<ipc::Launch> = self
                 .ipc
                 .as_ref()
@@ -17141,6 +17221,21 @@ mod tests {
     }
 
     #[test]
+    fn accessibility_snapshot_projects_the_active_listing() {
+        let mut app = test_app(800, 600);
+        install_many_entries(&mut app, 3);
+        let snap = app.accessibility_snapshot();
+        assert_eq!(snap.title, "Millscale");
+        assert_eq!(snap.panes.len(), 1);
+        assert_eq!(snap.panes[0].rows.len(), 3);
+        assert!(snap.panes[0].rows[0].selected);
+        assert_eq!(snap.active_pane, 0);
+        app.overlay = Overlay::Settings;
+        let snap = app.accessibility_snapshot();
+        assert!(snap.dialog.is_some());
+    }
+
+    #[test]
     fn admin_mode_command_prefills_and_requires_one_selection() {
         let mut app = test_app(800, 600);
         assert!(
@@ -17655,6 +17750,8 @@ mod tests {
             pending_props: None,
             pending_activate: false,
             ipc: None,
+            a11y: None,
+            a11y_tick: Instant::now(),
             gvfs_busy: false,
             gvfs_id: 0,
             gvfs_pending: None,
