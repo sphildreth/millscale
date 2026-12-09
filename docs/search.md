@@ -49,7 +49,11 @@ criteria are ignored. At least one of **Name** or **Inside** must be present.
 
 - `↑` / `↓` (or the wheel) move through results; `PgUp` / `PgDn` page.
 - **Enter** on a result opens a folder, or opens a file's parent directory and
-  selects that file. The file is selected by its raw name bytes, including names
+  selects that file.
+- With the result list focused, **Space** marks/unmarks a result, **Ctrl+A**
+  marks all, **Ctrl+C** copies the marked paths (or the current result) as
+  newline-separated text, and **Delete** moves the marked results to Trash after
+  the normal confirmation. Each source is revalidated by the operation worker. The file is selected by its raw name bytes, including names
   that are not valid UTF-8 (shown with `\xNN` escapes).
 - **Tab** moves between the form controls and the result list; **Shift+Tab** moves
   back. A focused checkbox toggles with **Space** or **Enter**.

@@ -6549,9 +6549,13 @@ fn draw_search(app: &App, p: &mut Pen) {
             break;
         };
         let selected = idx == st.sel;
+        let marked = st.selected.get(idx).copied().unwrap_or(false);
         if selected {
             p.round(*rr, th::RADIUS, th::ORANGE_SOFT);
             p.rect(Rect::new(rr.x, rr.y + 5, 3, rr.h - 10), th::ORANGE);
+        } else if marked {
+            p.round(*rr, th::RADIUS, th::SEL_ROW);
+            p.rect(Rect::new(rr.x, rr.y + 5, 3, rr.h - 10), th::FOCUS);
         }
         let icon = if hit.is_dir { Icon::Folder } else { Icon::File };
         p.icon(

@@ -809,6 +809,8 @@ pub struct SearchState {
     pub cancel: Arc<std::sync::atomic::AtomicBool>,
     pub rx: Option<Receiver<crate::search::Event>>,
     pub hits: Vec<crate::search::Hit>,
+    /// Parallel to `hits`: multi-selection for result actions.
+    pub selected: Vec<bool>,
     pub progress: crate::search::Progress,
     pub summary: Option<crate::search::Summary>,
     pub error: Option<String>,
@@ -843,6 +845,7 @@ impl SearchState {
             cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             rx: None,
             hits: Vec::new(),
+            selected: Vec::new(),
             progress: crate::search::Progress::default(),
             summary: None,
             error: None,
@@ -886,6 +889,35 @@ impl SearchState {
             SearchFocus::AdvDirs => Some(self.include_dirs),
             SearchFocus::AdvSameFilesystem => Some(self.same_filesystem),
             _ => None,
+        }
+    }
+
+    pub fn toggle_selected(&mut self) {
+        if let Some(slot) = self.selected.get_mut(self.sel) {
+            *slot = !*slot;
+        }
+    }
+
+    pub fn select_all_results(&mut self) {
+        let all = !self.selected.is_empty() && self.selected.iter().all(|v| *v);
+        self.selected.fill(!all);
+    }
+
+    pub fn selected_paths(&self) -> Vec<PathBuf> {
+        let marked: Vec<PathBuf> = self
+            .hits
+            .iter()
+            .zip(self.selected.iter())
+            .filter(|(_, on)| **on)
+            .map(|(hit, _)| hit.path.clone())
+            .collect();
+        if marked.is_empty() {
+            self.hits
+                .get(self.sel)
+                .map(|hit| vec![hit.path.clone()])
+                .unwrap_or_default()
+        } else {
+            marked
         }
     }
 
@@ -6716,6 +6748,7 @@ impl App {
         st.cancel = cancel.clone();
         st.rx = Some(rx);
         st.hits.clear();
+        st.selected.clear();
         st.progress = crate::search::Progress::default();
         st.summary = None;
         st.error = None;
@@ -6831,7 +6864,9 @@ impl App {
                         let room = crate::search::MAX_HITS.saturating_sub(st.hits.len());
                         if room > 0 {
                             appended |= !hits.is_empty();
-                            st.hits.extend(hits.into_iter().take(room));
+                            let added = hits.into_iter().take(room).collect::<Vec<_>>();
+                            st.selected.extend(std::iter::repeat_n(false, added.len()));
+                            st.hits.extend(added);
                         }
                     }
                     crate::search::Event::Progress(progress) => st.progress = progress,
@@ -6884,6 +6919,46 @@ impl App {
             st.scroll = st.sel + 1 - visible;
         }
         self.invalidate_all();
+    }
+
+    fn search_copy_selected(&mut self) {
+        let paths = self
+            .search
+            .as_ref()
+            .map(|st| st.selected_paths())
+            .unwrap_or_default();
+        if paths.is_empty() {
+            self.set_msg("No search result is selected", false);
+            return;
+        }
+        let text = paths
+            .iter()
+            .map(|path| path_text(path))
+            .collect::<Vec<_>>()
+            .join("\n");
+        self.set_clipboard_text(&text);
+        self.set_msg(&format!("Copied {} path(s)", paths.len()), false);
+    }
+
+    fn search_trash_selected(&mut self) {
+        let paths = self
+            .search
+            .as_ref()
+            .map(|st| st.selected_paths())
+            .unwrap_or_default();
+        if paths.is_empty() {
+            self.set_msg("No search result is selected", false);
+            return;
+        }
+        let count = paths.len();
+        self.request_confirm(
+            crate::ops::Plan::trash(paths),
+            "Trash search results",
+            &format!(
+                "Move {count} search result(s) to Trash. Each source is revalidated before the move."
+            ),
+            "Trash",
+        );
     }
 
     fn search_activate_focus(&mut self) {
@@ -11117,7 +11192,25 @@ impl App {
                     let page = self.search_layout().result_rows.len().max(1) as isize;
                     self.search_move(page);
                 }
-                KEY_RETURN | KEY_SPACE => self.search_activate_focus(),
+                KEY_RETURN => self.search_activate_focus(),
+                KEY_SPACE => {
+                    if self.search.as_ref().map(|s| s.focus) == Some(SearchFocus::Results) {
+                        if let Some(st) = &mut self.search {
+                            st.toggle_selected();
+                        }
+                        self.invalidate_all();
+                    } else {
+                        self.search_activate_focus();
+                    }
+                }
+                0x01 if ctrl => {
+                    if let Some(st) = &mut self.search {
+                        st.select_all_results();
+                    }
+                    self.invalidate_all();
+                }
+                0x03 if ctrl => self.search_copy_selected(),
+                KEY_DELETE => self.search_trash_selected(),
                 // Typing while a checkbox, button or the result list has focus
                 // must not be swallowed: return to the primary query field and
                 // feed the same key through the shared editor.
