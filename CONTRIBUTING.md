@@ -19,3 +19,13 @@ architectural impact assessment in the pull request, update the single ADR index
 the same change, and do not accept a Proposed record on the maintainer's behalf.
 `python3 scripts/do-precheck.py` includes the ADR validator; a failure blocks
 completion.
+
+## Continuous integration
+
+CI runs the same `scripts/check.sh` gate on Ubuntu 24.04 and on Fedora (the
+reference distribution), plus `cargo deny check` (licences, bans and
+advisories), a bounded `cargo-fuzz` smoke for the archive/ASF/cache/content/MP4
+targets, and a non-gating `cargo llvm-cov` report. The fuzz smoke uses a small
+run count; long campaigns remain a manual, bounded activity. The local gate does
+not run `cargo deny` because it needs the advisory database cache; run it
+explicitly before a dependency change.

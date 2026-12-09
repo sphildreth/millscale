@@ -26,3 +26,68 @@ jobs:
           rustup component add clippy rustfmt
       - name: Format, clippy, locked tests and build
         run: bash scripts/check.sh
+
+  fedora:
+    runs-on: ubuntu-24.04
+    container: fedora:latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build dependencies
+        run: |
+          dnf install -y gcc gcc-c++ make pkgconf-pkg-config wayland-devel \
+            libxkbcommon-devel openssl-devel git curl python3
+      - name: Install stable Rust with clippy and rustfmt
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+            | sh -s -- -y --profile minimal --component clippy --component rustfmt
+          . "$HOME/.cargo/env"
+          rustc -Vv
+      - name: Same structural gate on the reference distribution
+        shell: bash
+        run: |
+          . "$HOME/.cargo/env"
+          bash scripts/check.sh
+
+  dependency-policy:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: taiki-e/install-action@cargo-deny
+      - name: Licences, bans and advisories
+        run: cargo deny check
+
+  fuzz-smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install nightly and cargo-fuzz
+        run: |
+          rustup toolchain install nightly --profile minimal
+          cargo install cargo-fuzz --locked
+      - name: Bounded parser smoke
+        run: |
+          for target in archive asf cache content mp4; do
+            echo "::group::fuzz $target"
+            cargo +nightly fuzz run "$target" -- -runs=500
+            echo "::endgroup::"
+          done
+
+  coverage:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: taiki-e/install-action@cargo-llvm-cov
+      - name: Install Wayland system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libwayland-dev libxkbcommon-dev
+      - name: Report coverage (not a gate)
+        run: cargo llvm-cov --workspace --release --lcov --output-path lcov.info
+      - uses: actions/upload-artifact@v4
+        with:
+          name: coverage-lcov
+          path: lcov.info
