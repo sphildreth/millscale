@@ -6866,7 +6866,7 @@ mod tests {
     /// the caret drifts right of the value as the display scale grows.
     #[test]
     fn text_measurements_are_logical_at_every_display_scale() {
-        let mut fonts = Fonts::load();
+        let mut fonts = Fonts::load().unwrap();
         let m = th::Metrics::new(th::Density::Normal, th::TextScale::Normal);
         let mut cv = Canvas::new();
         cv.resize(240, 80);
@@ -6901,7 +6901,7 @@ mod tests {
     /// trailing space even though the value has none.
     #[test]
     fn modal_prompt_caret_does_not_leave_a_phantom_trailing_space() {
-        let mut fonts = Fonts::load();
+        let mut fonts = Fonts::load().unwrap();
         let m = th::Metrics::new(th::Density::Normal, th::TextScale::Small);
         let scale = 1.25f32;
         let mut cv = Canvas::new();

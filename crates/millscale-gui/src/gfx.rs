@@ -621,6 +621,7 @@ fn find_font(candidates: &[&str]) -> Option<(Vec<u8>, String)> {
         for root in &roots {
             if let Some(p) = walk_find(root, want, 6)
                 && let Ok(b) = std::fs::read(&p)
+                && fontdue::Font::from_bytes(b.clone(), fontdue::FontSettings::default()).is_ok()
             {
                 return Some((b, p.display().to_string()));
             }
@@ -674,15 +675,18 @@ fn walk_find(dir: &std::path::Path, name: &str, depth: usize) -> Option<std::pat
 }
 
 impl Fonts {
-    pub fn load() -> Self {
-        let regular = find_font(&[
+    /// Load a usable face, or report a start-up error. A corrupt candidate is
+    /// skipped by `find_font`; no font at all is a normal, printable failure
+    /// rather than a panic.
+    pub fn load() -> Result<Self, String> {
+        let (regular_bytes, regular_path) = find_font(&[
             "DejaVuSans.ttf",
             "LiberationSans-Regular.ttf",
             "NotoSans-Regular.ttf",
             "FreeSans.ttf",
         ])
         .or_else(|| find_font(&["Inter-Regular.ttf", "OpenSans-Regular.ttf"]))
-        .expect("no usable TTF font found in /usr/share/fonts");
+        .ok_or_else(|| "no usable TTF font found in /usr/share/fonts".to_string())?;
 
         let bold = find_font(&[
             "DejaVuSans-Bold.ttf",
@@ -690,7 +694,7 @@ impl Fonts {
             "NotoSans-Bold.ttf",
         ])
         .map(|(b, _)| b)
-        .unwrap_or_else(|| regular.0.clone());
+        .unwrap_or_else(|| regular_bytes.clone());
 
         // Monospace keeps Mermaid box-drawing and source code aligned. Fall
         // back to the proportional face rather than failing to start.
@@ -701,15 +705,21 @@ impl Fonts {
             "FreeMono.ttf",
         ])
         .map(|(b, _)| b)
-        .unwrap_or_else(|| regular.0.clone());
+        .unwrap_or_else(|| regular_bytes.clone());
 
         let settings = fontdue::FontSettings::default();
-        Self {
-            regular: fontdue::Font::from_bytes(regular.0, settings).expect("parse regular font"),
-            bold: fontdue::Font::from_bytes(bold, settings).expect("parse bold font"),
-            mono: fontdue::Font::from_bytes(mono, settings).expect("parse mono font"),
+        let regular = fontdue::Font::from_bytes(regular_bytes, settings)
+            .map_err(|e| format!("cannot parse {regular_path}: {e}"))?;
+        let bold = fontdue::Font::from_bytes(bold, settings)
+            .map_err(|e| format!("cannot parse bold face: {e}"))?;
+        let mono = fontdue::Font::from_bytes(mono, settings)
+            .map_err(|e| format!("cannot parse monospace face: {e}"))?;
+        Ok(Self {
+            regular,
+            bold,
+            mono,
             cache: HashMap::with_capacity(1024),
-        }
+        })
     }
 
     fn glyph(&mut self, face: Face, size_px: f32, ch: char) -> &Glyph {
@@ -1085,7 +1095,7 @@ mod tests {
     }
     #[test]
     fn glyph_cache_distinguishes_fractional_scaled_sizes_and_bounds_capacity() {
-        let mut f = Fonts::load();
+        let mut f = Fonts::load().unwrap();
         // 13.125 * 16 and 13.75 * 16 are distinct 1/16-px keys.
         let a = f.glyph(Face::Regular, 13.125, 'M').advance;
         let b = f.glyph(Face::Regular, 13.75, 'M').advance;
@@ -1128,7 +1138,7 @@ mod tests {
         {
             return; // no system monospace font on this host
         }
-        let mut f = Fonts::load();
+        let mut f = Fonts::load().unwrap();
         let first = f.glyph(Face::Mono, 13.0, '─').advance;
         assert!(first > 0.0);
         for ch in ['│', '┌', 'A', ' '] {

@@ -1819,7 +1819,7 @@ impl App {
         x.set_physical_size(args.w, args.h);
         let observed_geom = x.window_geometry();
         let initial_window_state = x.initial_state;
-        let fonts = Fonts::load();
+        let fonts = Fonts::load().map_err(std::io::Error::other)?;
         let brand = BrandMark::load((28.0 * ui_scale).round() as u32);
         let metrics = Metrics::new(cfg.density, cfg.text_scale);
 
@@ -15286,7 +15286,7 @@ mod tests {
         let tab = Tab::new(1, dir, false, cfg.thumb_size);
         App {
             x: crate::platform::Window::headless(w, h),
-            fonts: Some(Fonts::load()),
+            fonts: Some(Fonts::load().unwrap()),
             canvas: Canvas::new(),
             brand: None,
             cfg,

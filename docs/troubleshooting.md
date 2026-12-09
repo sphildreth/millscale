@@ -8,6 +8,8 @@
 - Ensure a TTF font exists under `/usr/share/fonts`, `/usr/local/share/fonts`,
   `$XDG_DATA_HOME/fonts`, `~/.local/share/fonts` or `~/.fonts`. DejaVu, Liberation,
   Noto and FreeSans are recognised first; Inter and Open Sans are also accepted.
+  A corrupt candidate is skipped; if no face can be parsed, startup prints the
+  reason instead of panicking.
 - Window placement is restored from `millscale/window` when the placement policy
   is **Restore previous**. A disconnected monitor, changed arrangement or negative
   coordinates are clamped to an available display; use Settings → Desktop →
