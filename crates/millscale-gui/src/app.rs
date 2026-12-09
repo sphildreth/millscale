@@ -426,7 +426,12 @@ fn parse_script(text: &str) -> Result<Vec<ScriptStep>, String> {
                     .map_err(|_| format!("line {at}: wait needs milliseconds"))?,
             ),
             "key" => script_key(rest).ok_or_else(|| format!("line {at}: unknown key '{rest}'"))?,
-            "type" => ScriptStep::Type(rest.to_string()),
+            "type" => {
+                if !rest.is_ascii() {
+                    return Err(format!("line {at}: type supports ASCII only"));
+                }
+                ScriptStep::Type(rest.to_string())
+            }
             "wheel" => {
                 let dir = match rest {
                     "up" => -1,
@@ -9004,10 +9009,11 @@ impl App {
                     self.script_log(&label, true, "");
                 }
                 ScriptStep::Type(text) => {
+                    if !text.is_ascii() {
+                        self.script_assert(false, &label, "type supports ASCII only");
+                        continue;
+                    }
                     for ch in text.chars() {
-                        if !ch.is_ascii() {
-                            continue;
-                        }
                         let (sym, shift) = if ch.is_ascii_uppercase() {
                             (ch.to_ascii_lowercase() as u32, true)
                         } else {
@@ -14431,6 +14437,10 @@ mod tests {
                 ..
             }
         ));
+        assert!(
+            parse_script("type café\n").is_err(),
+            "non-ASCII typing must be rejected, not silently dropped"
+        );
         assert!(matches!(
             steps[1],
             ScriptStep::Key {
