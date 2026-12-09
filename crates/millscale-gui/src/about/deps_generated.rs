@@ -11,7 +11,7 @@
 pub const FORMAT_VERSION: u32 = 1;
 pub const TARGETS: &[&str] = &["aarch64-unknown-linux-gnu", "x86_64-unknown-linux-gnu"];
 pub const ROOT_VERSION: &str = "0.0.1";
-pub const LOCK_DIGEST: &str = "d9840bf7f3a0f926";
+pub const LOCK_DIGEST: &str = "1f0c0deec19ca237";
 
 /// One third-party Rust crate in the resolved runtime graph.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -28,6 +28,14 @@ pub struct CrateEntry {
 
 /// DIRECT third-party runtime crates, sorted by name then version.
 pub static DIRECT: &[CrateEntry] = &[
+    CrateEntry {
+        name: "bzip2",
+        version: "0.6.0",
+        license: Some("MIT OR Apache-2.0"),
+        repository: Some("https://github.com/trifectatechfoundation/bzip2-rs"),
+        homepage: Some("https://github.com/trifectatechfoundation/bzip2-rs"),
+        crates_io: true,
+    },
     CrateEntry {
         name: "fast_image_resize",
         version: "5.5.0",
@@ -274,6 +282,14 @@ pub static TRANSITIVE: &[CrateEntry] = &[
         license: Some("Unlicense OR MIT"),
         repository: Some("https://github.com/image-rs/byteorder-lite"),
         homepage: Some("https://github.com/image-rs/byteorder-lite"),
+        crates_io: true,
+    },
+    CrateEntry {
+        name: "bzip2",
+        version: "0.6.0",
+        license: Some("MIT OR Apache-2.0"),
+        repository: Some("https://github.com/trifectatechfoundation/bzip2-rs"),
+        homepage: Some("https://github.com/trifectatechfoundation/bzip2-rs"),
         crates_io: true,
     },
     CrateEntry {
@@ -578,6 +594,14 @@ pub static TRANSITIVE: &[CrateEntry] = &[
         license: Some("MIT OR Apache-2.0"),
         repository: Some("https://github.com/image-rs/jpeg-decoder"),
         homepage: None,
+        crates_io: true,
+    },
+    CrateEntry {
+        name: "libbz2-rs-sys",
+        version: "0.2.2",
+        license: Some("bzip2-1.0.6"),
+        repository: Some("https://github.com/trifectatechfoundation/libbzip2-rs"),
+        homepage: Some("https://github.com/trifectatechfoundation/libbzip2-rs"),
         crates_io: true,
     },
     CrateEntry {

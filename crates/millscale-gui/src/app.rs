@@ -2378,14 +2378,27 @@ impl App {
                     None
                 }
             }
-            Cmd::ExtractArchive | Cmd::ListArchive => {
+            Cmd::ExtractArchive => {
                 let t = self.active_tab()?;
                 if t.len() == 0 {
                     return Some("This folder is empty");
                 }
-                match self.selected_archive_name() {
+                match self.selected_extractable_archive_name() {
                     Some(_) => None,
-                    None => Some("Select a ZIP or TAR archive"),
+                    None => Some("Select a ZIP, TAR or bzip2 file"),
+                }
+            }
+            Cmd::ListArchive => {
+                let t = self.active_tab()?;
+                if t.len() == 0 {
+                    return Some("This folder is empty");
+                }
+                if self.selected_archive_name().is_some() {
+                    None
+                } else if self.selected_extractable_archive_name().is_some() {
+                    Some("A .bz2 file is a single compressed file; use Extract archive")
+                } else {
+                    Some("Select a ZIP or TAR archive")
                 }
             }
             Cmd::RunCustomAction => {
@@ -3649,6 +3662,10 @@ impl App {
                 .map(|s| {
                     let s = s.to_string_lossy();
                     s.trim_end_matches(".zip")
+                        .trim_end_matches(".tar.bz2")
+                        .trim_end_matches(".tbz2")
+                        .trim_end_matches(".tbz")
+                        .trim_end_matches(".bz2")
                         .trim_end_matches(".tar.gz")
                         .trim_end_matches(".tgz")
                         .trim_end_matches(".tar.zst")
@@ -5088,25 +5105,27 @@ impl App {
         self.start_edit(EditTarget::ExtractName);
     }
 
-    /// File name of the selected archive, if the active selection names a
-    /// supported archive.
-    fn selected_archive_name(&self) -> Option<String> {
+    fn selected_file_name_lowercase(&self) -> Option<String> {
         let t = self.active_tab()?;
         if t.len() == 0 {
             return None;
         }
-        let name = t.name(t.sel.min(t.len() - 1)).to_ascii_lowercase();
-        if name.ends_with(".zip")
-            || name.ends_with(".tar")
-            || name.ends_with(".tar.gz")
-            || name.ends_with(".tgz")
-            || name.ends_with(".tar.zst")
-            || name.ends_with(".tzst")
-        {
-            Some(name)
-        } else {
-            None
-        }
+        Some(t.name(t.sel.min(t.len() - 1)).to_ascii_lowercase())
+    }
+
+    /// File name of the selected archive, if the active selection names a
+    /// supported browsable archive. A plain `.bz2` is deliberately excluded:
+    /// it is one compressed payload, not an entry-indexed archive.
+    fn selected_archive_name(&self) -> Option<String> {
+        self.selected_file_name_lowercase()
+            .filter(|name| archive_name_is_listable(name))
+    }
+
+    /// File name of the selected archive or single compressed file, if the
+    /// active selection can be extracted.
+    fn selected_extractable_archive_name(&self) -> Option<String> {
+        self.selected_file_name_lowercase()
+            .filter(|name| archive_name_is_extractable(name))
     }
 
     /// Open the read-only archive inspector for the selected archive. Listing
@@ -15965,6 +15984,74 @@ mod tests {
     }
 
     #[test]
+    fn extract_archive_accepts_bzip2_names_and_keeps_browsing_entry_indexed() {
+        let (mut app, dir) = app_with_names(&[
+            ("notes.txt.bz2", millscale_io::DT_REG),
+            ("bundle.tar.bz2", millscale_io::DT_REG),
+            ("bundle.tbz2", millscale_io::DT_REG),
+            ("bundle.tbz", millscale_io::DT_REG),
+            ("plain.txt", millscale_io::DT_REG),
+        ]);
+        let select = |app: &mut App, index: usize| {
+            let t = app.active_tab_mut().unwrap();
+            t.sel = index;
+            t.selected.clear();
+            t.selected.insert(index as u32);
+        };
+
+        select(&mut app, 0);
+        assert_eq!(app.command_reason(Cmd::ExtractArchive), None);
+        assert!(
+            app.command_reason(Cmd::ListArchive)
+                .unwrap()
+                .contains("single compressed file"),
+            "a plain .bz2 has no entry index to browse"
+        );
+
+        for index in 1..=3 {
+            select(&mut app, index);
+            assert_eq!(
+                app.command_reason(Cmd::ExtractArchive),
+                None,
+                "tar.bz2 aliases are extractable"
+            );
+            assert_eq!(
+                app.command_reason(Cmd::ListArchive),
+                None,
+                "tar.bz2 aliases are browsable archives"
+            );
+        }
+
+        select(&mut app, 4);
+        assert_eq!(
+            app.command_reason(Cmd::ExtractArchive),
+            Some("Select a ZIP, TAR or bzip2 file")
+        );
+        assert_eq!(
+            app.command_reason(Cmd::ListArchive),
+            Some("Select a ZIP or TAR archive")
+        );
+
+        select(&mut app, 0);
+        app.run_command(Cmd::ExtractArchive);
+        assert_eq!(
+            app.edit.as_ref().map(|e| e.text.as_str()),
+            Some("notes.txt"),
+            "the .bz2 suffix is removed from the destination default"
+        );
+        app.edit = None;
+
+        select(&mut app, 1);
+        app.run_command(Cmd::ExtractArchive);
+        assert_eq!(
+            app.edit.as_ref().map(|e| e.text.as_str()),
+            Some("bundle"),
+            "the full .tar.bz2 suffix is removed from the destination default"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn sanitize_edit_input_strips_newlines_tabs_and_control_bytes() {
         assert_eq!(sanitize_edit_input("foo\nbar\r\nbaz\x07\n"), "foo bar baz");
         assert_eq!(
@@ -16107,6 +16194,22 @@ fn key_menu_label(key: SortKey) -> &'static str {
         SortKey::Type => "Type",
         SortKey::Mtime => "Modified",
     }
+}
+
+fn archive_name_is_listable(name: &str) -> bool {
+    name.ends_with(".zip")
+        || name.ends_with(".tar")
+        || name.ends_with(".tar.gz")
+        || name.ends_with(".tgz")
+        || name.ends_with(".tar.zst")
+        || name.ends_with(".tzst")
+        || name.ends_with(".tar.bz2")
+        || name.ends_with(".tbz2")
+        || name.ends_with(".tbz")
+}
+
+fn archive_name_is_extractable(name: &str) -> bool {
+    archive_name_is_listable(name) || name.ends_with(".bz2")
 }
 
 pub fn menu_items() -> &'static [(Cmd, &'static str)] {

@@ -1,8 +1,9 @@
 # Archives
 
 Millscale creates, lists, browses and extracts ZIP, TAR, tar.gz and tar.zst
-archives with pure-Rust code. No external `unzip`, `tar` or FFmpeg process is
-used.
+archives with pure-Rust code. It also extracts and browses `.tar.bz2` archives
+and decompresses plain `.bz2` files. No external `unzip`, `tar`, `bzip2` or
+FFmpeg process is used, and bzip2 creation is not offered.
 
 ## Inspect and browse
 
@@ -48,11 +49,30 @@ are bounded. The extracted selection is one undo group.
 If the archive changes size or modification time after it was listed, preview
 and extraction refuse with a message instead of applying stale entry indices.
 
+## Bzip2 files
+
+`.tar.bz2` (and the `.tbz2` / `.tbz` aliases) are TAR archives with a bzip2
+compressed stream. They can be inspected, previewed, selectively extracted and
+extracted whole exactly like `.tar.gz` and `.tar.zst`.
+
+A plain `.bz2` file is a single compressed payload, not an entry-indexed
+archive. **Extract archive…** decompresses it into the new folder under the
+source name with `.bz2` removed: `notes.txt.bz2` becomes `notes.txt` inside the
+folder you name. **Inspect archive…** is intentionally unavailable for a plain
+`.bz2`, because there are no entries to browse.
+
+Both paths use the same temporary staging, conflict prompt, cancellation and
+undo as other archive extraction. The decompressed output is bounded by the
+per-entry and total extraction limits, and an unsafe derived output name is
+refused.
+
 ## Limits and limitations
 
 - Archive browsing has no editing, renaming, deletion or creation inside the
   archive.
 - Non-UTF-8 entry names are displayed with escapes; extraction preserves the
   archive's name where the format permits.
+- Bzip2 is extraction/browsing only: Millscale does not create `.tar.bz2` or
+  `.bz2` files.
 - A 10,000-entry listing or a preview limit is reported, never silently ignored.
 - Archives are never modified by browsing or extraction.

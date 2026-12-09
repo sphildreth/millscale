@@ -301,7 +301,7 @@ validator checks this table; update it in the same change as the record.
 | [ADR-0007](0007-command-registry-and-keyboard-profiles.md) | One command registry and profile-driven keyboard resolution | Accepted | gui; accepted Session 03; legacy record |
 | [ADR-0008](0008-window-placement-persistence.md) | Persist window placement without trusting stale geometry | Accepted | gui; X11 placement accepted Session 04; Wayland addendum remains open; legacy record |
 | [ADR-0009](0009-trash-and-deletion-policy.md) | Trash per freedesktop.org, deletion policy separate from the engine | Accepted | io; core accepted Session 07; mounted-Trash remediation applied; legacy record |
-| [ADR-0010](0010-native-archive-engine.md) | Native archive engine and dependency boundary | Accepted | archive; ZIP/TAR/tar.gz/tar.zst create/extract accepted Session 07; archive browsing without extraction remains; legacy record |
+| [ADR-0010](0010-native-archive-engine.md) | Native archive engine and dependency boundary | Accepted | archive; ZIP/TAR/tar.gz/tar.zst create/extract accepted Session 07; amended by ADR-0020 for bzip2 extraction; archive browsing without extraction remains; legacy record |
 | [ADR-0011](0011-adaptive-thumbnail-sizing.md) | Adaptive, per-pane thumbnail sizing in logical pixels | Accepted | gui; accepted M2 Session 04; full UI HiDPI remains open; legacy record |
 | [ADR-0012](0012-network-storage-integration.md) | Network storage through OS mounts first, bounded discovery later | Accepted | io; mounted locations accepted Session 07; discovery and connection UI remain; legacy record |
 | [ADR-0013](0013-worker-aggregate-ceiling.md) | Enforced aggregate decoder-worker address space | Accepted | content; accepted Session 05; legacy record |
@@ -311,6 +311,7 @@ validator checks this table; update it in the same change as the record.
 | [ADR-0017](0017-operation-journal-and-redo.md) | Operation-scoped undo journal and redo | Accepted | io; accepted 2026-12-06; legacy record |
 | [ADR-0018](0018-adr-governance.md) | Mandatory architecture decision records | Accepted | platform; repository; accepted 2026-12-06 by direct maintainer instruction; policy, template, index, PR assessment and validator added |
 | [ADR-0019](0019-pre-commit-quality-gate.md) | One pre-commit quality gate with interactive progress | Accepted | platform; repository; accepted 2026-12-06 by direct maintainer instruction; runner, rich progress, CI delegation and hygiene gates added |
+| [ADR-0020](0020-bzip2-archive-extraction.md) | Bzip2 archive extraction through the native archive pipeline | Accepted | archive, gui; accepted 2026-12-08 by direct maintainer instruction; tar.bz2 extraction/browsing and plain .bz2 extraction added with a pure-Rust decoder; amends ADR-0010 |
 <!-- ADR-INDEX:END -->
 
 ## 10. Migration status and open questions

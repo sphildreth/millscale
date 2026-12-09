@@ -75,6 +75,12 @@ flate2 = { version = "1", default-features = false, features = ["rust_backend"] 
 tar = "0.4"
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 ruzstd = "0.9"
+# `bzip2` 0.6's default backend is the pure-Rust `libbz2-rs-sys`; never enable
+# its optional `bzip2-sys` feature (native libbz2).
+bzip2 = "0.6"
+
+[dev-dependencies]
+bzip2 = { workspace = true }
 
 [profile.release]
 lto = "fat"

@@ -7,6 +7,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+bzip2 = { workspace = true }
 flate2 = { workspace = true }
 ruzstd = { workspace = true }
 tar = { workspace = true }

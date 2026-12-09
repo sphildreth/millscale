@@ -11,7 +11,7 @@ fuzz_target!(|data: &[u8]| {
     };
     let base = std::env::temp_dir().join(format!("ms-fuzz-archive-{}", std::process::id()));
     let _ = std::fs::create_dir_all(&base);
-    for ext in ["zip", "tar", "tar.gz", "tar.zst"] {
+    for ext in ["zip", "tar", "tar.gz", "tar.zst", "tar.bz2", "bz2"] {
         let archive = base.join(format!("input.{ext}"));
         if std::fs::write(&archive, data).is_err() {
             continue;

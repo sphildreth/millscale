@@ -114,7 +114,7 @@ menu:
 | Compress to ZIP… | Create a ZIP from the selection |
 | Compress to tar.gz… | Create a gzip TAR |
 | Compress to tar.zst… | Create a Zstandard TAR |
-| Extract archive… | Extract a ZIP/TAR/tar.gz/tar.zst into a new folder |
+| Extract archive… | Extract a ZIP/TAR/tar.gz/tar.zst/tar.bz2 or plain `.bz2` into a new folder |
 
 ### Clipboard
 

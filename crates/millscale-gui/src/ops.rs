@@ -19,7 +19,6 @@ use std::sync::mpsc::{self, Sender};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use flate2::Compression;
-use flate2::read::GzDecoder;
 use flate2::write::GzEncoder;
 use millscale_io::fidelity::{self, CopyPolicy, LinkKey};
 use zip::write::SimpleFileOptions;
@@ -2708,28 +2707,10 @@ fn list_archive(archive: &Path, cancel: &AtomicBool) -> Result<(Vec<ArchiveEntry
         .file_name()
         .map(|s| s.to_string_lossy().to_ascii_lowercase())
         .unwrap_or_default();
-    if !name.ends_with(".zip")
-        && !name.ends_with(".tar")
-        && !name.ends_with(".tar.gz")
-        && !name.ends_with(".tgz")
-        && !name.ends_with(".tar.zst")
-        && !name.ends_with(".tzst")
-    {
-        return Err(format!("unsupported archive type: {}", archive.display()));
-    }
     if name.ends_with(".zip") {
         return list_zip(archive, cancel);
     }
-    let f = File::open(archive).map_err(|e| format!("open: {e}"))?;
-    if name.ends_with(".tar.gz") || name.ends_with(".tgz") {
-        list_tar(GzDecoder::new(f), cancel)
-    } else if name.ends_with(".tar.zst") || name.ends_with(".tzst") {
-        let dec =
-            ruzstd::decoding::StreamingDecoder::new(f).map_err(|e| format!("tar.zst: {e}"))?;
-        list_tar(dec, cancel)
-    } else {
-        list_tar(f, cancel)
-    }
+    list_tar(millscale_archive::open_tar_stream(archive)?, cancel)
 }
 fn list_zip(archive: &Path, cancel: &AtomicBool) -> Result<(Vec<ArchiveEntry>, bool), String> {
     let file = File::open(archive).map_err(|e| e.to_string())?;
@@ -3257,6 +3238,63 @@ mod tests {
         assert!(failed);
         assert_eq!(fs::read(&src).unwrap(), b"keep");
         let _ = fs::set_permissions(&dest, fs::Permissions::from_mode(0o755));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    fn write_tar_bz2(path: &Path, entries: &[(&str, &[u8])]) {
+        let f = File::create(path).unwrap();
+        let enc = bzip2::write::BzEncoder::new(f, bzip2::Compression::default());
+        let mut b = tar::Builder::new(enc);
+        for (name, bytes) in entries {
+            let mut h = tar::Header::new_gnu();
+            h.set_size(bytes.len() as u64);
+            h.set_mode(0o644);
+            h.set_cksum();
+            b.append_data(&mut h, *name, *bytes).unwrap();
+        }
+        b.into_inner().unwrap().finish().unwrap();
+    }
+
+    fn write_bz2(path: &Path, bytes: &[u8]) {
+        let f = File::create(path).unwrap();
+        let mut enc = bzip2::write::BzEncoder::new(f, bzip2::Compression::default());
+        enc.write_all(bytes).unwrap();
+        enc.finish().unwrap();
+    }
+
+    #[test]
+    fn tar_bz2_and_plain_bz2_extract_through_the_operation_pipeline() {
+        let root = temp("bz2-archives");
+        let archive = root.join("bundle.tar.bz2");
+        write_tar_bz2(&archive, &[("a.txt", b"hello"), ("sub/b.txt", b"world")]);
+        let (entries, truncated) = list_archive(&archive, &AtomicBool::new(false)).unwrap();
+        assert!(!truncated);
+        assert!(entries.iter().any(|e| e.name == "sub/b.txt"));
+
+        let (summary, journal) = run_plan(
+            Plan::extract(archive.clone(), root.clone(), "tar-out".into()),
+            Policy::Replace,
+        );
+        assert_eq!(summary.completed, 1);
+        assert_eq!(summary.bytes, 10);
+        assert_eq!(fs::read(root.join("tar-out/a.txt")).unwrap(), b"hello");
+        assert_eq!(fs::read(root.join("tar-out/sub/b.txt")).unwrap(), b"world");
+        assert!(journal.undo.iter().any(
+            |u| matches!(u, Undo::Remove { path, is_dir: true } if path == &root.join("tar-out"))
+        ));
+
+        let plain = root.join("notes.txt.bz2");
+        write_bz2(&plain, b"plain payload");
+        let (summary, _) = run_plan(
+            Plan::extract(plain, root.clone(), "plain-out".into()),
+            Policy::Replace,
+        );
+        assert_eq!(summary.completed, 1);
+        assert_eq!(summary.bytes, b"plain payload".len() as u64);
+        assert_eq!(
+            fs::read(root.join("plain-out/notes.txt")).unwrap(),
+            b"plain payload"
+        );
         let _ = fs::remove_dir_all(&root);
     }
 

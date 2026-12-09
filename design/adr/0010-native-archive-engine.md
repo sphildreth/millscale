@@ -1,8 +1,9 @@
 # ADR 0010 — Native archive engine and dependency boundary
 
-- Status: accepted for ZIP/TAR/tar.gz/tar.zst create/extract (Session 07); browsing without extraction remains
+- Status: accepted for ZIP/TAR/tar.gz/tar.zst create/extract (Session 07); browsing without extraction remains; bzip2 extraction and tar.bz2 browsing amended by ADR 0020 (2026-12-08)
 - Date: 2026-11-28
-- Related: R18, MS-201, MS-204, THIRD_PARTY.md, ADR 0001, ADR 0004
+- Related: R18, MS-201, MS-204, THIRD_PARTY.md, ADR 0001, ADR 0004, ADR 0020
+- Amended by: [ADR 0020](0020-bzip2-archive-extraction.md) — replaces only the "bzip2 stays off" provision and adds tar.bz2/plain .bz2 extraction
 - Supersedes: none
 
 ## Context

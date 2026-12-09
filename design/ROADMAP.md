@@ -145,7 +145,7 @@ P0 means milestone blocker, not permission to implement out of order. No new iss
 | MS-201 | P0 M3 | Safe file operations | Plan/commit/cancel/conflict/ENOSPC/race tests; copy/move/rename; freedesktop trash engine; no source deletion on failure |
 | MS-202 | P0 M3 | Desktop integration | Clipboard, drag/drop, file associations, file change notifications, scoped watches |
 | MS-203 | P0 M3 | Linux window backend | Native Wayland and X11 compatibility, input, scaling, accessibility review |
-| MS-204 | P0 M3 | Native archive engine and commands | Pure-Rust ZIP/TAR/tar.gz/tar.zst create/list/extract; traversal, symlink, bomb and overwrite safety; progress/cancel; conflict integration |
+| MS-204 | P0 M3 | Native archive engine and commands | Pure-Rust ZIP/TAR/tar.gz/tar.zst create/list/extract; tar.bz2 extraction/browsing and plain `.bz2` decompression (ADR 0020, no bzip2 creation); traversal, symlink, bomb and overwrite safety; progress/cancel; conflict integration |
 | MS-205 | P0 M3 | Open in Terminal | Desktop/configured terminal and login shell; argv-safe working directory; context menu, palette and shortcut; failure reporting |
 | MS-206 | P0 M3 | Trash navigation and management | Sidebar Trash; original location/date/size/type; restore, restore-to, permanent delete, empty; async enumeration incl. reachable mounts |
 | MS-207 | P0 M3 | Trash and deletion policy | Recoverable default, configurable Delete, permanent Shift+Delete, confirmations with counts/sizes, explicit approval when trash is unavailable, symlink semantics |
@@ -294,7 +294,8 @@ ticking one requires executing its evidence, not citing a session summary.
 - [ ] Dependency gate first: `zip`, `tar`, `flate2` (Rust backend), `ruzstd` are
       audited for license, features, build scripts and native code; THIRD_PARTY.md
       and `deny.toml` are updated. No C/C++ backend or external `tar`/`unzip` process.
-- [ ] Create/extract ZIP, TAR, tar.gz and tar.zst; extract to the current directory,
+- [ ] Create/extract ZIP, TAR, tar.gz and tar.zst; extract tar.bz2 and plain `.bz2`
+      (ADR 0020; bzip2 creation is not offered); extract to the current directory,
       a new directory, or a user-selected destination; list contents without
       extracting. Commands are exposed through the context menu and palette with
       configurable shortcuts subject to conflict validation. If pure-Rust tar.zst

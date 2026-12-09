@@ -146,8 +146,8 @@ until every row is valid.
 | Compress to ZIP… | Selected files/directories → `.zip` |
 | Compress to tar.gz… | Selected files/directories → `.tar.gz` |
 | Compress to tar.zst… | Selected files/directories → `.tar.zst` |
-| Extract archive… | Selected ZIP/TAR/tar.gz/tar.zst → new folder |
-| Inspect archive… | Browses the selected ZIP/TAR/tar.gz/tar.zst without extracting |
+| Extract archive… | Selected ZIP/TAR/tar.gz/tar.zst/tar.bz2, or a plain `.bz2` file → new folder |
+| Inspect archive… | Browses the selected ZIP/TAR/tar.gz/tar.zst/tar.bz2 without extracting |
 | Extract selected | From the inspector, extracts one file/folder (and descendants) to a new folder |
 
 Extraction refuses absolute paths, `..`, NUL and escaping entries; symlinks,
@@ -160,8 +160,9 @@ creation skips symlinks in this build and reports completion.
 **Inspect archive…** lists entries from the central directory (ZIP) or headers
 (TAR) without extracting anything, then lets you navigate folders and preview
 the selected file. Listing is bounded to 10,000 entries; preview and selective
-extraction have their own byte and pixel caps. See [Archives](archives.md) for
-the keys, preview limits and the archive-change refusal.
+extraction have their own byte and pixel caps. A plain `.bz2` has no entry
+index, so it is extract-only. See [Archives](archives.md) for the keys, preview
+limits, bzip2 behavior and the archive-change refusal.
 
 ## File change notifications
 

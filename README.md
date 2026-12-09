@@ -65,10 +65,11 @@ qualification evidence and remaining gaps are tracked in
   clipboard cut/copy/paste, recoverable Trash, permanent delete, conflict
   decisions, progress/cancel, operation-scoped undo and redo for
   rename/move/Trash/new-folder, and reversible rename/move/trash where safe.
-- **Archives.** ZIP, TAR and tar.gz creation/extraction plus tar.zst, with
-  traversal/symlink/size guards and atomic extraction. A read-only archive
-  browser navigates folders, previews bounded text/images and extracts only
-  the selected entries.
+- **Archives.** ZIP, TAR and tar.gz creation/extraction plus tar.zst and bzip2
+  extraction, with traversal/symlink/size guards and atomic extraction. A
+  read-only archive browser navigates folders, previews bounded text/images and
+  extracts only the selected entries; `.tar.bz2` is browsable and a plain `.bz2`
+  decompresses through **Extract archive**.
 - **Mounted network storage.** Network sidebar for SMB/CIFS, NFS, SSHFS, rclone
   and GVFS mounts; no credentials are stored by Millscale.
 - **Managed bookmarks.** Labels, reorder, remove, add selected folders, open in a
@@ -190,7 +191,10 @@ are no published packages or releases yet; build from source.
   and selectively extracted, but not edited, renamed, deleted or created inside
   an archive. Listing is capped at 10,000 entries; preview is capped at 8 MiB /
   8,000,000 pixels; nested archives are not opened. Archives are created and
-  extracted natively through the fuzzed `millscale-archive` crate.
+  extracted natively through the fuzzed `millscale-archive` crate. Bzip2 is
+  extraction/read-only: `.tar.bz2` is browsable and a plain `.bz2` decompresses
+  to its stripped filename through **Extract archive**; bzip2 creation is not
+  offered.
 - Outgoing drag-and-drop negotiates **Copy only on X11**; move negotiation there
   is not implemented. On Wayland the source offers Copy and Move. When a
   destination accepts **Move**, Millscale moves its own originals to Trash rather

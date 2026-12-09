@@ -207,8 +207,9 @@ Restore, Restore to…, Delete permanently and Empty Trash. `Ctrl+Z` reverses th
 last eligible rename/move/Trash/copy operation.
 
 **Compress to ZIP**, **tar.gz** and **tar.zst**, and **Extract archive** are in the
-context menu and palette. Extraction rejects path traversal, links and unsafe
-entries and uses a temporary destination.
+context menu and palette. **Extract archive** also handles `.tar.bz2` archives and
+plain `.bz2` files. Extraction rejects path traversal, links and unsafe entries
+and uses a temporary destination.
 
 ## Network storage
 

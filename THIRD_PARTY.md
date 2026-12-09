@@ -120,7 +120,7 @@ synthetic seed; do not substitute user files.
 
 These crates were added for first-party ZIP/TAR/tar.gz/tar.zst operations. They are
 pure Rust at the application boundary; no external `zip`, `tar`, `gzip`, `zstd`,
-FFmpeg or native archive library is invoked at runtime.
+`bzip2`, FFmpeg or native archive library is invoked at runtime.
 
 | Crate | Use | License/feature note |
 |---|---|---|
@@ -132,6 +132,22 @@ FFmpeg or native archive library is invoked at runtime.
 `cargo deny check` passes after the addition. The archive implementation enforces
 traversal, link, entry-count, per-entry and total-size bounds; see
 `design/development/SESSION-07.md`.
+
+## Bzip2 extraction dependency (2026-12-08)
+
+Added for tar.bz2 extraction/browsing and plain `.bz2` decompression under
+ADR 0020. The crate is selected with its default pure-Rust backend; the optional
+native `bzip2-sys` feature is not enabled, and no external `bzip2` process is
+invoked.
+
+| Crate | Version | Use | License/feature note |
+|---|---|---|---|
+| `bzip2` | 0.6.0 | bzip2 read/write streams (only decompression is used at runtime) | MIT OR Apache-2.0; default feature selects `libbz2-rs-sys`; `bzip2-sys` disabled |
+| `libbz2-rs-sys` | 0.2.2 | pure-Rust libbz2 implementation behind `bzip2` | `bzip2-1.0.6` (permissive BSD-style); no build script, no C code |
+
+`deny.toml` allows `bzip2-1.0.6` for this backend. `cargo tree -e features`
+confirms the native `bzip2-sys` package is absent. Bzip2 creation is not exposed
+by Millscale; only extraction and read-only browsing are.
 
 ## Viewer dependencies (2026-11-29)
 

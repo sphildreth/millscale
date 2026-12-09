@@ -5,8 +5,10 @@
 //! a window.
 
 use std::collections::HashSet;
+use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
-use std::io::Read;
+use std::io::{Read, Write};
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -64,29 +66,37 @@ pub fn extract(
     limits: Limits,
     progress: &mut Progress<'_>,
 ) -> Result<(u64, usize), String> {
-    let ext = archive
-        .file_name()
-        .map(|s| s.to_string_lossy().to_ascii_lowercase())
-        .unwrap_or_default();
-    if ext.ends_with(".zip") {
+    let name = archive_extension(archive);
+    if name.ends_with(".zip") {
         extract_zip(archive, dest, cancel, limits, progress)
-    } else if ext.ends_with(".tar.gz") || ext.ends_with(".tgz") {
-        let f = File::open(archive).map_err(|e| e.to_string())?;
-        extract_tar(
-            flate2::read::GzDecoder::new(f),
-            dest,
-            cancel,
-            limits,
-            progress,
-        )
-    } else if ext.ends_with(".tar.zst") || ext.ends_with(".tzst") {
-        let f = File::open(archive).map_err(|e| e.to_string())?;
+    } else if is_plain_bz2(&name) {
+        extract_bz2(archive, dest, cancel, limits, progress)
+    } else {
+        let reader = open_tar_stream(archive)?;
+        extract_tar(reader, dest, cancel, limits, progress)
+    }
+}
+
+/// Open the decompressed TAR stream for a supported TAR-family archive.
+///
+/// Accepts `.tar`, `.tar.gz`/`.tgz`, `.tar.zst`/`.tzst` and
+/// `.tar.bz2`/`.tbz2`/`.tbz`. ZIP and plain `.bz2` files are not TAR streams;
+/// callers handle those separately. The returned reader deliberately does not
+/// bound its output: extraction and listing must keep applying their own
+/// entry, byte and cancellation limits.
+pub fn open_tar_stream(archive: &Path) -> Result<Box<dyn Read>, String> {
+    let name = archive_extension(archive);
+    let file = File::open(archive).map_err(|e| e.to_string())?;
+    if name.ends_with(".tar.gz") || name.ends_with(".tgz") {
+        Ok(Box::new(flate2::read::GzDecoder::new(file)))
+    } else if name.ends_with(".tar.zst") || name.ends_with(".tzst") {
         let dec =
-            ruzstd::decoding::StreamingDecoder::new(f).map_err(|e| format!("tar.zst: {e}"))?;
-        extract_tar(dec, dest, cancel, limits, progress)
-    } else if ext.ends_with(".tar") {
-        let f = File::open(archive).map_err(|e| e.to_string())?;
-        extract_tar(f, dest, cancel, limits, progress)
+            ruzstd::decoding::StreamingDecoder::new(file).map_err(|e| format!("tar.zst: {e}"))?;
+        Ok(Box::new(dec))
+    } else if is_tar_bz2(&name) {
+        Ok(Box::new(bzip2::read::MultiBzDecoder::new(file)))
+    } else if name.ends_with(".tar") {
+        Ok(Box::new(file))
     } else {
         Err(format!("unsupported archive type: {}", archive.display()))
     }
@@ -204,23 +214,19 @@ fn archive_extension(archive: &Path) -> String {
         .unwrap_or_default()
 }
 
+fn is_tar_bz2(name: &str) -> bool {
+    name.ends_with(".tar.bz2") || name.ends_with(".tbz2") || name.ends_with(".tbz")
+}
+
+fn is_plain_bz2(name: &str) -> bool {
+    name.ends_with(".bz2") && !is_tar_bz2(name)
+}
+
 fn with_tar_reader<T>(
     archive: &Path,
-    f: impl FnOnce(Box<dyn Read + '_>) -> Result<T, String>,
+    f: impl FnOnce(Box<dyn Read>) -> Result<T, String>,
 ) -> Result<T, String> {
-    let name = archive_extension(archive);
-    let file = File::open(archive).map_err(|e| e.to_string())?;
-    if name.ends_with(".tar.gz") || name.ends_with(".tgz") {
-        f(Box::new(flate2::read::GzDecoder::new(file)))
-    } else if name.ends_with(".tar.zst") || name.ends_with(".tzst") {
-        let dec =
-            ruzstd::decoding::StreamingDecoder::new(file).map_err(|e| format!("tar.zst: {e}"))?;
-        f(Box::new(dec))
-    } else if name.ends_with(".tar") {
-        f(Box::new(file))
-    } else {
-        Err(format!("unsupported archive type: {}", archive.display()))
-    }
+    f(open_tar_stream(archive)?)
 }
 
 fn extract_selected_zip(
@@ -376,6 +382,75 @@ fn extract_selected_tar<R: Read>(
         return Err("selected archive entries are no longer present".into());
     }
     Ok((total, skipped, created))
+}
+
+/// Derive the decompressed output name for a plain `.bz2` file, preserving the
+/// original filename bytes. The result is validated before use.
+fn bz2_output_name(archive: &Path) -> Option<OsString> {
+    let name = archive.file_name()?.as_bytes();
+    let suffix = b".bz2";
+    if name.len() <= suffix.len() {
+        return None;
+    }
+    let (stem, ext) = name.split_at(name.len() - suffix.len());
+    if !ext.eq_ignore_ascii_case(suffix) {
+        return None;
+    }
+    Some(OsString::from_vec(stem.to_vec()))
+}
+
+/// Decompress one plain `.bz2` payload into the already-staged destination.
+///
+/// Unlike a TAR entry, the payload has no header-provided name or size, so the
+/// output name comes from the selected file and the byte count is bounded while
+/// the stream is read. Cancellation is checked between bounded reads.
+fn extract_bz2(
+    archive: &Path,
+    dest: &Path,
+    cancel: &AtomicBool,
+    limits: Limits,
+    progress: &mut Progress<'_>,
+) -> Result<(u64, usize), String> {
+    if cancelled(cancel) {
+        return Err("cancelled".into());
+    }
+    let name = bz2_output_name(archive)
+        .ok_or_else(|| format!("cannot derive an output name for {}", archive.display()))?;
+    let rel = safe_relative_path(Path::new(&name))
+        .ok_or_else(|| "compressed file name is not a safe output path".to_string())?;
+    let out = dest.join(&rel);
+    let file = File::open(archive).map_err(|e| e.to_string())?;
+    let mut decoder = bzip2::read::MultiBzDecoder::new(file);
+    let mut writer = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&out)
+        .map_err(|e| e.to_string())?;
+    let limit = limits.max_entry.min(limits.max_total);
+    let mut buf = [0u8; 64 << 10];
+    let mut total = 0u64;
+    let mut next_report = 0u64;
+    loop {
+        if cancelled(cancel) {
+            return Err("cancelled".into());
+        }
+        let n = decoder.read(&mut buf).map_err(|e| format!("bzip2: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        total = total
+            .checked_add(n as u64)
+            .ok_or_else(|| "archive exceeds extraction limits".to_string())?;
+        if total > limit {
+            return Err("archive exceeds extraction limits".into());
+        }
+        writer.write_all(&buf[..n]).map_err(|e| e.to_string())?;
+        if total >= next_report {
+            progress(total, 0, &rel.display().to_string());
+            next_report = total.saturating_add(1 << 20);
+        }
+    }
+    Ok((total, 0))
 }
 
 fn extract_zip(
@@ -562,6 +637,161 @@ mod tests {
             b.append_data(&mut h, *name, *bytes).unwrap();
         }
         b.into_inner().unwrap().finish().unwrap();
+    }
+
+    fn write_tar_bz2(path: &Path, entries: &[(&str, &[u8])]) {
+        let f = File::create(path).unwrap();
+        let enc = bzip2::write::BzEncoder::new(f, bzip2::Compression::default());
+        let mut b = tar::Builder::new(enc);
+        for (name, bytes) in entries {
+            let mut h = tar::Header::new_gnu();
+            h.set_size(bytes.len() as u64);
+            h.set_mode(0o644);
+            h.set_cksum();
+            b.append_data(&mut h, *name, *bytes).unwrap();
+        }
+        b.into_inner().unwrap().finish().unwrap();
+    }
+
+    fn write_bz2(path: &Path, bytes: &[u8]) {
+        use std::io::Write;
+        let f = File::create(path).unwrap();
+        let mut enc = bzip2::write::BzEncoder::new(f, bzip2::Compression::default());
+        enc.write_all(bytes).unwrap();
+        enc.finish().unwrap();
+    }
+
+    #[test]
+    fn tar_bz2_extracts_reads_and_selects_like_other_tar_archives() {
+        let root = temp("tar-bz2");
+        let archive = root.join("bundle.tar.bz2");
+        write_tar_bz2(&archive, &[("dir/a.txt", b"hello"), ("b.txt", b"world")]);
+        let out = root.join("out");
+        fs::create_dir_all(&out).unwrap();
+        let cancel = AtomicBool::new(false);
+        let mut progress = |_: u64, _: u64, _: &str| {};
+        let (bytes, skipped) =
+            extract(&archive, &out, &cancel, Limits::default(), &mut progress).unwrap();
+        assert_eq!(bytes, 10);
+        assert_eq!(skipped, 0);
+        assert_eq!(fs::read(out.join("dir/a.txt")).unwrap(), b"hello");
+        assert_eq!(fs::read(out.join("b.txt")).unwrap(), b"world");
+
+        assert_eq!(
+            read_entry(&archive, 0, 1024).unwrap(),
+            (b"hello".to_vec(), false)
+        );
+        let selected = root.join("selected");
+        fs::create_dir_all(&selected).unwrap();
+        let (_, _, created) = extract_selected(
+            &archive,
+            &selected,
+            &[1],
+            &cancel,
+            Limits::default(),
+            &mut progress,
+        )
+        .unwrap();
+        assert_eq!(created, vec![PathBuf::from("b.txt")]);
+        assert_eq!(fs::read(selected.join("b.txt")).unwrap(), b"world");
+        assert!(!selected.join("dir/a.txt").exists());
+
+        // Common tar.bz2 aliases share the same parser.
+        let alias = root.join("bundle.tbz2");
+        write_tar_bz2(&alias, &[("alias.txt", b"alias")]);
+        let alias_out = root.join("alias-out");
+        fs::create_dir_all(&alias_out).unwrap();
+        extract(
+            &alias,
+            &alias_out,
+            &cancel,
+            Limits::default(),
+            &mut progress,
+        )
+        .unwrap();
+        assert_eq!(fs::read(alias_out.join("alias.txt")).unwrap(), b"alias");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn plain_bz2_decompresses_to_its_stripped_name() {
+        let root = temp("plain-bz2");
+        let archive = root.join("notes.txt.bz2");
+        write_bz2(&archive, b"decompressed");
+        let out = root.join("out");
+        fs::create_dir_all(&out).unwrap();
+        let cancel = AtomicBool::new(false);
+        let mut progress = |_: u64, _: u64, _: &str| {};
+        let (bytes, skipped) =
+            extract(&archive, &out, &cancel, Limits::default(), &mut progress).unwrap();
+        assert_eq!(bytes, b"decompressed".len() as u64);
+        assert_eq!(skipped, 0);
+        assert_eq!(fs::read(out.join("notes.txt")).unwrap(), b"decompressed");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn plain_bz2_preserves_a_non_utf8_output_name() {
+        let root = temp("plain-bz2-nonutf8");
+        let archive_name = OsString::from_vec(b"na\xffme.txt.bz2".to_vec());
+        let archive = root.join(&archive_name);
+        write_bz2(&archive, b"payload");
+        let out = root.join("out");
+        fs::create_dir_all(&out).unwrap();
+        let cancel = AtomicBool::new(false);
+        let mut progress = |_: u64, _: u64, _: &str| {};
+        extract(&archive, &out, &cancel, Limits::default(), &mut progress).unwrap();
+        let expected = OsString::from_vec(b"na\xffme.txt".to_vec());
+        assert_eq!(fs::read(out.join(expected)).unwrap(), b"payload");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn plain_bz2_is_bounded_cancellable_and_rejects_an_unsafe_name() {
+        let root = temp("plain-bz2-limits");
+        let archive = root.join("data.bz2");
+        write_bz2(&archive, b"0123456789");
+        let out = root.join("out");
+        fs::create_dir_all(&out).unwrap();
+        let cancel = AtomicBool::new(false);
+        let mut progress = |_: u64, _: u64, _: &str| {};
+        let limits = Limits {
+            max_entries: 10,
+            max_total: 4,
+            max_entry: 4,
+        };
+        let err = extract(&archive, &out, &cancel, limits, &mut progress).unwrap_err();
+        assert!(err.contains("limits"), "unexpected error: {err}");
+
+        let cancel_out = root.join("cancel-out");
+        fs::create_dir_all(&cancel_out).unwrap();
+        let cancelled = AtomicBool::new(true);
+        let err = extract(
+            &archive,
+            &cancel_out,
+            &cancelled,
+            Limits::default(),
+            &mut progress,
+        )
+        .unwrap_err();
+        assert_eq!(err, "cancelled");
+        assert_eq!(fs::read_dir(&cancel_out).unwrap().count(), 0);
+
+        let unsafe_archive = root.join("..bz2");
+        write_bz2(&unsafe_archive, b"escape");
+        let safe_out = root.join("safe-out");
+        fs::create_dir_all(&safe_out).unwrap();
+        let err = extract(
+            &unsafe_archive,
+            &safe_out,
+            &cancel,
+            Limits::default(),
+            &mut progress,
+        )
+        .unwrap_err();
+        assert!(err.contains("not a safe output path"), "unexpected: {err}");
+        assert_eq!(fs::read_dir(&safe_out).unwrap().count(), 0);
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

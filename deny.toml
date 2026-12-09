@@ -13,6 +13,7 @@ allow = [
     "0BSD",
     "ISC",
     "Zlib",
+    "bzip2-1.0.6",
     "Unicode-3.0",
     "Unlicense",
     "CC0-1.0",

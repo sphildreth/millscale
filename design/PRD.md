@@ -59,7 +59,7 @@ without configuring thumbnailers, clearing caches or installing plugins.
 | R15 | User-managed bookmarks with display names, reorder, arbitrary-directory add, open-in-new-tab and unavailable-location feedback; no change to the target directory | M2 |
 | R16 | Independent sort field, sort direction and folders-first control; working dropdown and direction toggle; whole-listing sort; per-pane persistence; visible indicator | M2 |
 | R17 | Configurable thumbnail presets (Small–XXL), custom logical dimensions, continuous slider, Ctrl+wheel and keyboard zoom; per-pane persistence; display-scale-aware native-size requests; existing budgets apply | M2 |
-| R18 | First-party archive create/list/extract for ZIP, TAR, tar.gz and tar.zst through the safe file-operation architecture; cancellation, progress, conflict handling and traversal/bomb protection | M3 |
+| R18 | First-party archive create/list/extract for ZIP, TAR, tar.gz and tar.zst, plus tar.bz2 extraction/browsing and plain `.bz2` decompression, through the safe file-operation architecture; cancellation, progress, conflict handling and traversal/bomb protection | M3 |
 | R19 | Open in Terminal using the desktop/default terminal and login shell with argv-safe working directory; no shell interpolation. Optional explicit argv-based custom actions; no general plugin runtime | M3–M4 |
 | R20 | Persisted window monitor, position, size, state and pre-maximised geometry; off-screen protection; restore/primary/manager placement policy; X11 first, Wayland policy documented | M2–M3 |
 | R21 | Copy full path, filename, parent path and current directory through the system clipboard; newline-separated multi-selection; no source writes | M2 |
@@ -69,8 +69,9 @@ without configuring thumbnailers, clearing caches or installing plugins.
 
 R13's batch-rename half is implemented (Session 14); explicit external commands
 remain Later. R18's read-only archive browsing and selective extraction are
-implemented; archive editing remains out of scope. Daily-driver usability
-requirements R15–R24 are reconciled against
+implemented; archive editing remains out of scope. Bzip2 support is
+extraction/read-only under ADR 0020; bzip2 creation is not offered.
+Daily-driver usability requirements R15–R24 are reconciled against
 the existing backlog in
 [REQUIREMENTS-RECONCILIATION.md](REQUIREMENTS-RECONCILIATION.md), with
 the authoritative acceptance checklists in [ROADMAP.md](ROADMAP.md). They do not

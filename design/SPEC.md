@@ -272,9 +272,10 @@ current-state evidence and sequencing are in
 
 - Archive support is first-party and runs through the MS-201 plan/validate/execute/
   report pipeline. ZIP create/extract, TAR create/extract, tar.gz create/extract and
-  tar.zst create/extract are the target set; a format that cannot meet the pure-
-  Rust/resource gates is documented as unsupported rather than delegated to an
-  external tool.
+  tar.zst create/extract are the target set. ADR 0020 adds tar.bz2
+  extraction/browsing and plain `.bz2` decompression; bzip2 creation is not
+  offered. A format that cannot meet the pure-Rust/resource gates is documented
+  as unsupported rather than delegated to an external tool.
 - Extraction rejects absolute paths, `..` traversal, NUL and platform-specific
   path escapes; it does not create device nodes or FIFOs, does not restore
   setuid/setgid bits, and validates symlink/hardlink targets before creating

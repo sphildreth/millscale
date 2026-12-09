@@ -249,6 +249,9 @@ Decision:
   tar.zst create/extract (ruzstd provides a pure-Rust encoder; if the audited
   version cannot meet the resource or correctness gates, MS-204 records
   tar.zst *extraction only* and does not silently substitute a C backend).
+  ADR 0020 extends the shipped scope with tar.bz2 extraction/browsing and plain
+  `.bz2` decompression through a pure-Rust bzip2 decoder; bzip2 creation is not
+  offered.
 - Archive browsing reads the central directory/tar index asynchronously and does
   not extract. Extraction runs through the MS-201 plan/validate/execute/report
   pipeline, uses conflict resolution, temporary outputs and atomic commit, and is
