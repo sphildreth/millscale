@@ -12067,7 +12067,7 @@ impl App {
                 }
                 // Clicking the query box keeps the palette's own inline editor
                 // focused instead of letting the click fall through.
-                let query = Rect::new(r.x + 16, r.y + 60, r.w - 32, 40);
+                let query = self.palette_query_rect(r);
                 if query.contains(x, y) {
                     if let Some(e) = &mut self.edit
                         && e.target == EditTarget::Palette
@@ -12088,7 +12088,7 @@ impl App {
                     self.invalidate_all();
                     return;
                 }
-                let search = Rect::new(r.x + 20, r.y + 58, r.w - 40, 34);
+                let search = self.help_search_rect(r);
                 if !self.help_query.is_empty()
                     && Rect::new(search.right() - 32, search.y, 32, search.h).contains(x, y)
                 {
@@ -12116,7 +12116,7 @@ impl App {
                     self.invalidate_all();
                     return;
                 }
-                let customize = Rect::new(r.right() - 224, r.bottom() - 46, 204, 32);
+                let customize = self.help_customize_rect(r);
                 if customize.contains(x, y) {
                     self.overlay = Overlay::Settings;
                     self.settings_ui = SettingsUi::default();
@@ -12420,7 +12420,7 @@ impl App {
             Overlay::Menu => return false,
             Overlay::None => return false,
         };
-        let close = Rect::new(r.right() - 40, r.y + 8, 28, 28);
+        let close = self.dialog_close_rect(r);
         close.contains(x, y)
     }
 
@@ -12518,7 +12518,7 @@ impl App {
         } else {
             (body.w * 68 / 100).max(280)
         };
-        let area = Rect::new(body.x, body.y, split, body.h);
+        let area = Self::quick_image_area_rect(body, split);
         if x < area.x || x >= area.right() || y < area.y || y >= area.bottom() {
             return None;
         }
@@ -12572,7 +12572,7 @@ impl App {
             } else {
                 (body.w * 68 / 100).max(280)
             };
-            let area = Rect::new(body.x, body.y, split, body.h);
+            let area = Self::quick_image_area_rect(body, split);
             if area.contains(x, y) {
                 let line = q.scroll + ((y - area.y - 8).max(0) / 16) as usize;
                 let line = line.min(doc.lines.len().saturating_sub(1));
@@ -12837,6 +12837,18 @@ impl App {
         Rect::new((self.x.w as i32 - w) / 2, (self.x.h as i32 - h) / 2, w, h)
     }
 
+    pub fn palette_query_rect(&self, r: Rect) -> Rect {
+        Rect::new(r.x + 16, r.y + 60, r.w - 32, 40)
+    }
+
+    pub fn help_search_rect(&self, r: Rect) -> Rect {
+        Rect::new(r.x + 20, r.y + 58, r.w - 40, 34)
+    }
+
+    pub fn settings_close_rect(&self, r: Rect) -> Rect {
+        Rect::new(r.right() - 108, r.bottom() - 39, 92, 28)
+    }
+
     pub fn palette_rect(&self) -> Rect {
         self.dialog_rect(0.46, 0.66)
     }
@@ -13003,6 +13015,22 @@ impl App {
             Rect::new(r.x + 40 + w * 3, r.bottom() - 48, w, 30),
             Rect::new(r.x + 48 + w * 4, r.bottom() - 48, w, 30),
         ]
+    }
+
+    pub fn dialog_close_rect(&self, r: Rect) -> Rect {
+        Rect::new(r.right() - 40, r.y + 8, 28, 28)
+    }
+
+    pub fn help_customize_rect(&self, r: Rect) -> Rect {
+        Rect::new(r.right() - 224, r.bottom() - 46, 204, 32)
+    }
+
+    pub fn keyboard_capture_escape_rect(&self, r: Rect) -> Rect {
+        Rect::new(r.x + 20, r.bottom() - 44, 160, 28)
+    }
+
+    pub fn quick_image_area_rect(body: Rect, split: i32) -> Rect {
+        Rect::new(body.x, body.y, split, body.h)
     }
 
     pub fn quick_footer_rect(&self, r: Rect) -> Rect {
@@ -16055,6 +16083,14 @@ mod tests {
     }
 
     #[test]
+    fn settings_overlay_paints_headlessly() {
+        let mut app = test_app(900, 700);
+        app.overlay = Overlay::Settings;
+        app.settings_ui = SettingsUi::default();
+        assert!(painted_pixels(&mut app) > 1_000);
+    }
+
+    #[test]
     fn recorded_wayland_events_drive_overlay_and_paint() {
         use crate::platform::Event as PlatformEvent;
         use crate::wayland::{Event as W, Mods};
@@ -16351,6 +16387,25 @@ mod tests {
     /// Minimal App state for headless routing tests: a display-free window,
     /// real worker channels (idle), and one pane whose tab is not scanned.
     /// Nothing reads or writes the operator's config, cache or home directory.
+    fn painted_pixels(app: &mut App) -> usize {
+        let mut canvas = crate::gfx::Canvas::new();
+        canvas.resize(app.x.w as u32, app.x.h as u32);
+        let background = *canvas.px.first().expect("canvas pixel");
+        let mut fonts = crate::gfx::Fonts::load().expect("test font");
+        {
+            let mut pen = crate::render::Pen {
+                cv: &mut canvas,
+                f: &mut fonts,
+                ox: 0,
+                oy: 0,
+                scale: 1.0,
+                m: app.metrics,
+            };
+            crate::render::scene(app, &mut pen);
+        }
+        canvas.px.iter().filter(|px| **px != background).count()
+    }
+
     fn test_app(w: u16, h: u16) -> App {
         use std::sync::atomic::{AtomicU32, Ordering};
         static SEQ: AtomicU32 = AtomicU32::new(0);
@@ -16995,7 +17050,7 @@ mod tests {
         app.overlay = Overlay::Help;
         open_edit(&mut app, EditTarget::HelpSearch, "zoom");
         let r = app.help_rect();
-        let customize = Rect::new(r.right() - 224, r.bottom() - 46, 204, 32);
+        let customize = app.help_customize_rect(r);
         app.click(customize.x + 10, customize.y + 10, false, false);
         assert_eq!(
             app.overlay,
@@ -18601,7 +18656,7 @@ impl App {
             return;
         }
         let r = self.settings_rect();
-        let close = Rect::new(r.right() - 108, r.bottom() - 39, 92, 28);
+        let close = self.settings_close_rect(r);
         if close.contains(x, y) {
             self.overlay = Overlay::None;
             self.invalidate_all();
@@ -18634,7 +18689,7 @@ impl App {
     fn settings_keyboard_click(&mut self, x: i32, y: i32, body: Rect) {
         if let Some(_capture) = self.settings_ui.capture {
             let r = self.keyboard_capture_rect(body);
-            let escape = Rect::new(r.x + 20, r.bottom() - 44, 160, 28);
+            let escape = self.keyboard_capture_escape_rect(r);
             if escape.contains(x, y) {
                 self.keyboard_assign_escape();
             } else if !r.contains(x, y) {

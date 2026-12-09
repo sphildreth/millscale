@@ -283,6 +283,7 @@ are not part of the default gate. CI runs the same gate on Ubuntu 24.04.
 | `millscale-index` | Fast name folding, sorting and viewport lookup |
 | `millscale-sys` | Raw syscall and process boundary |
 | `millscale-bench` | Benchmark and fixture tooling |
+| `millscale-gui-lib` | Testable library mirror of the GUI for headless event/paint tests |
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for the contribution workflow and
 [SECURITY.md](SECURITY.md) for private vulnerability reporting. No supported

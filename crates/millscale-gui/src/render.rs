@@ -2397,7 +2397,7 @@ fn dialog_head(app: &App, p: &mut Pen, r: Rect, icon: Icon, title: &str) {
     p.icon(icon, r.x + 16, r.y + 14, 20, th::ORANGE_TEXT);
     p.text(p.m.type_.dialog, true, r.x + 46, r.y + 31, title, th::TEXT);
     // Close affordance.
-    let close = Rect::new(r.right() - 40, r.y + 8, 28, 28);
+    let close = app.dialog_close_rect(r);
     let hot = app.hover == Hover::CloseDialog;
     if hot {
         p.round(close, th::RADIUS_SMALL, th::HOVER);
@@ -2427,7 +2427,7 @@ fn draw_palette(app: &App, p: &mut Pen) {
         th::TEXT_FAINT,
     );
     // Query field.
-    let q = Rect::new(r.x + 16, r.y + 60, r.w - 32, 40);
+    let q = app.palette_query_rect(r);
     p.round(q, th::RADIUS, th::WINDOW);
     p.stroke_round(q, th::RADIUS, th::ORANGE, 1);
     p.icon(
@@ -3033,7 +3033,7 @@ fn draw_settings(app: &App, p: &mut Pen) {
         &cache,
         th::TEXT_FAINT,
     );
-    let close = Rect::new(r.right() - 108, r.bottom() - 39, 92, 28);
+    let close = app.settings_close_rect(r);
     let hot = app.hover == Hover::CloseDialog;
     p.round(
         close,
@@ -3100,7 +3100,7 @@ fn draw_quick(app: &App, p: &mut Pen) {
     } else {
         (body.w * 68 / 100).max(280)
     };
-    let img_area = Rect::new(body.x, body.y, split, body.h);
+    let img_area = crate::app::App::quick_image_area_rect(body, split);
     p.round(img_area, th::RADIUS, th::WINDOW);
     p.stroke_round(img_area, th::RADIUS, th::BORDER, 1);
 
@@ -4575,7 +4575,7 @@ fn draw_keyboard_settings(app: &App, p: &mut Pen, body: Rect) {
             "It will not run while being captured. Escape cancels.",
             th::TEXT_FAINT,
         );
-        let esc = Rect::new(r.x + 20, r.bottom() - 44, 160, 28);
+        let esc = app.keyboard_capture_escape_rect(r);
         p.round(esc, th::RADIUS_SMALL, th::PANE);
         p.stroke_round(esc, th::RADIUS_SMALL, th::BORDER, 1);
         p.text_center(
@@ -5348,7 +5348,7 @@ fn draw_help(app: &App, p: &mut Pen) {
     dialog_head(app, p, r, Icon::Help, "Keyboard shortcuts");
 
     // Search.
-    let search = Rect::new(r.x + 20, r.y + 58, r.w - 40, 34);
+    let search = app.help_search_rect(r);
     p.round(search, th::RADIUS, th::WINDOW);
     p.stroke_round(
         search,
@@ -5526,7 +5526,7 @@ fn draw_help(app: &App, p: &mut Pen) {
         app.keymap.profile.label(),
         th::TEXT,
     );
-    let customize = Rect::new(r.right() - 224, r.bottom() - 46, 204, 32);
+    let customize = app.help_customize_rect(r);
     let hot = app.hover == Hover::CloseDialog
         || (app.mouse.0 >= customize.x
             && app.mouse.0 < customize.right()
