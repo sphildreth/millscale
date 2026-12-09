@@ -36,8 +36,10 @@ not turned into 100k D-Bus nodes; screen readers can read the visible window and
 use Millscale's own navigation for more.
 
 AT-SPI **Focus** and **Click** actions are wired: focus moves the active pane
-or row, and click activates the selected row. Other actions are ignored. Orca
-end-to-end verification and the remaining action set are still open.
+or row, and click activates the selected row. Other actions are ignored. A live
+AT-SPI client (`pyatspi`) observed the Millscale application, frame, sidebar,
+pane rows (bounded to 256), selection and row actions; Orca itself was not run
+end-to-end, and the dialog/status/text-change action set remains partial.
 
 ## Not supported yet
 
