@@ -67,7 +67,7 @@ echo "cleanroom: bootstrapping Fedora $releasever under $root"
     --setopt=persistdir='$root/var/lib/dnf' \
     --setopt=install_weak_deps=False --setopt=tsflags=nodocs -y install \
     rpm-build cargo rust gcc gcc-c++ make tar gzip findutils coreutils diffutils \
-    desktop-file-utils hicolor-icon-theme util-linux wayland-devel libxkbcommon-devel
+    desktop-file-utils appstream hicolor-icon-theme util-linux wayland-devel libxkbcommon-devel
 " >"$work/bootstrap.log" 2>&1
 
 echo "cleanroom: preparing /build and running rpmbuild"
@@ -106,12 +106,17 @@ echo "cleanroom: install/uninstall verification"
     rpm -qpl \"\$rpm\"
     rpm -i --nosignature \"\$rpm\"
     ls -l /usr/bin/millscale /usr/share/applications/millscale.desktop \
+          /usr/share/metainfo/org.millscale.Millscale.metainfo.xml \
+          /usr/share/man/man1/millscale.1.gz \
           /usr/share/icons/hicolor/512x512/apps/millscale.png
     desktop-file-validate /usr/share/applications/millscale.desktop
+    appstreamcli validate --no-net /usr/share/metainfo/org.millscale.Millscale.metainfo.xml
     /usr/bin/millscale --help >/tmp/help.txt 2>/tmp/help.err
     echo \"help-lines=\$(wc -l </tmp/help.txt) help-stderr-bytes=\$(wc -c </tmp/help.err)\"
     rpm -e millscale
     for f in /usr/bin/millscale /usr/share/applications/millscale.desktop \
+             /usr/share/metainfo/org.millscale.Millscale.metainfo.xml \
+             /usr/share/man/man1/millscale.1.gz \
              /usr/share/icons/hicolor/512x512/apps/millscale.png; do
       test ! -e \"\$f\" || { echo \"STILL PRESENT \$f\"; exit 1; }
     done

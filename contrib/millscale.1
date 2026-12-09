@@ -1,0 +1,140 @@
+.TH MILLSCALE 1 "2026-12-09" "Millscale 2026.12.9" "User Commands"
+.SH NAME
+millscale \- native multi-pane file manager for X11 and Wayland
+.SH SYNOPSIS
+.B millscale
+.RI [ options ]
+.RI [ PATH | URI ]...
+.SH DESCRIPTION
+.B millscale
+is a native, multi-pane file manager with in-process thumbnails, Quick Look,
+safe file operations, the freedesktop Trash, archive browsing, bookmarks, a
+command palette and a keyboard-first interface. It renders through a native X11
+or Wayland backend and decodes media in bounded, isolated workers.
+.PP
+A desktop or
+.B xdg-open
+launch opens the requested directory in the running instance. A handler launch
+never restores or writes the saved session; forwarded targets open in ephemeral
+tabs.
+.SH OPTIONS
+.TP
+.BI "PATH " or " URI"
+Open a directory, or open the parent and select a file. Local
+.B file://
+URIs and
+.B trash://
+are accepted; a remote
+.B file://
+host is rejected.
+.TP
+.B \-\-select " " PATH
+Open the parent of
+.I PATH
+and select it.
+.TP
+.B \-\-new\-window
+Start a separate top-level window instead of forwarding the open.
+.TP
+.B \-\-new\-tab
+Forward the open into a tab in the running instance (the default for a desktop
+open).
+.TP
+.B \-\-
+End option parsing; every later argument is a path or URI.
+.TP
+.BI \-\-left " DIR"
+.TQ
+.BI \-\-right " DIR"
+Initial directories, overriding the saved session.
+.TP
+.BI \-\-w " N"
+.TQ
+.BI \-\-h " N"
+Initial window size in logical pixels (default 1600x1000).
+.TP
+.B \-\-mode " detailed|thumbs"
+Initial view for new panes.
+.TP
+.B \-\-sort " name|size|date|type"
+Initial sort.
+.TP
+.B \-\-no\-session
+Do not restore the saved session.
+.TP
+.BI \-\-cache\-dir " DIR"
+Thumbnail cache directory (default
+.IR $XDG_CACHE_HOME/millscale/thumbs ).
+.TP
+.BI \-\-cache\-mb " N"
+Disk cache budget in MiB.
+.TP
+.B \-\-no\-cache
+Run without the persistent thumbnail cache.
+.TP
+.B \-\-clear\-cache
+Clear a Millscale-owned cache directory at startup.
+.TP
+.BI \-\-content\-workers " N"
+Decoder worker-pool override for this run.
+.TP
+.BI \-\-worker\-mem\-mb " N"
+Hard aggregate decoder-worker address-space cap in MiB.
+.TP
+.B \-\-dump " FILE"
+Write telemetry JSON on exit.
+.TP
+.BR \-h ", " \-\-help
+Print help text.
+.SH ENVIRONMENT
+.TP
+.B HOME
+Base for the home directory and the default session/Trash locations.
+.TP
+.B XDG_CONFIG_HOME
+Configuration root (default
+.IR $HOME/.config ).
+.TP
+.B XDG_CACHE_HOME
+Cache root (default
+.IR $HOME/.cache ).
+.TP
+.B XDG_RUNTIME_DIR
+Per-user runtime directory.
+.TP
+.B DBUS_SESSION_BUS_ADDRESS
+Session bus used for single-instance forwarding and
+.BR org.freedesktop.FileManager1 .
+Without it, each launch is an independent process.
+.TP
+.B EDITOR ", " VISUAL
+Editor resolved by F4 when no editor is configured.
+.TP
+.B MILLSCALE_NO_CONFIG
+Skip loading and saving configuration and sessions.
+.TP
+.B MILLSCALE_HIGH_CONTRAST
+Set to
+.B 1
+to request the High Contrast palette.
+.SH FILES
+.TP
+.I $XDG_CONFIG_HOME/millscale/config
+User configuration.
+.TP
+.I $XDG_CONFIG_HOME/millscale/session
+Saved panes, tabs and view state.
+.TP
+.I $XDG_CACHE_HOME/millscale/thumbs
+Disposable thumbnail cache.
+.TP
+.I $XDG_DATA_HOME/Trash
+Freedesktop Trash.
+.SH SEE ALSO
+.BR gio (1),
+.BR xdg-open (1),
+.BR desktop-file-validate (1).
+.PP
+Full documentation: https://github.com/sphildreth/millscale/tree/main/docs
+.SH BUGS
+Report issues at https://github.com/sphildreth/millscale/issues

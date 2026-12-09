@@ -1,13 +1,17 @@
 # Packaging, reproducibility and clean-room verification (MS-301)
 
-Status: local packaging pipeline implemented and verified 2026-11-29. Nothing has
-been published; local artifacts only.
+Status: local packaging pipeline implemented and verified 2026-12-09 for RPM and
+Debian binary packages. Nothing has been published or signed; local artifacts
+only.
 
 ## Layout
 
 | Path | Purpose |
 |---|---|
-| `contrib/millscale.spec` | Fedora source-RPM definition. Builds with `cargo build --locked --release --bins`, installs the binary, desktop entry, AppStream metainfo and 512 px icon. |
+| `contrib/millscale.spec` | Fedora source-RPM definition. Builds offline from the vendored tarball with `cargo build --locked --release --bins`, installs the binary, desktop entry, AppStream metainfo, man page and all hicolor icons. |
+| `debian/` | Debian source package: `control`, `rules`, `changelog`, `copyright`, `source/format`, `watch`, autopkgtest and `README.source`. |
+| `scripts/make-vendored-source.sh` | Build the offline source tarball (tracked tree + `vendor/` + `.cargo/config.toml`) used by both package formats. |
+| `scripts/check-packaging-deb.sh`, `scripts/check-packaging-rpm.sh` | Container-side build, lint, install, validate and remove gates. |
 | `contrib/millscale.desktop` | Desktop entry (`Categories=System;FileManager;FileTools;`, `StartupWMClass=Millscale`, `%U`, New Window/New Tab Actions). |
 | `contrib/org.millscale.Millscale.metainfo.xml` | AppStream metadata with the `millscale.desktop` launchable. |
 | `assets/icons/png/06-app-orange/millscale-512.png` | Installed hicolor icon. |
@@ -15,7 +19,9 @@ been published; local artifacts only.
 | `scripts/cleanroom-rpm.sh` | Rootless clean-room Fedora root: bootstrap, build, install, desktop validation, `--help`, uninstall. |
 | `THIRD_PARTY.md`, `vendor/wmv-decoder/LICENSE` | Third-party provenance and the vendored MPL-2.0 text, installed by both package formats and copied into release tarballs. |
 
-`dist/` is generated, ignored by Git, and never published.
+`dist/` is generated, ignored by Git, and never published. The vendored source
+tarball is large (about 66 MB compressed) and is generated rather than committed;
+`scripts/make-vendored-source.sh` writes it under `dist/source/`.
 
 ## Reproducible build
 

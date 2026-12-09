@@ -25,6 +25,12 @@ in [`design/PACKAGING.md`](design/PACKAGING.md).
 
 - The Wayland `app_id` is now `millscale`, matching the installed
   `millscale.desktop` file; the X11 class remains `Millscale`.
+- Packaging is repository-ready: the RPM builds offline from a vendored source
+  tarball, validates the desktop entry/AppStream metadata and runs the binary in
+  `%check`; a Debian source package (`debian/`) builds with
+  `CARGO_NET_OFFLINE=true`; both install all hicolor icon sizes and a man page.
+  `scripts/make-vendored-source.sh` produces the source tarball, and CI builds,
+  lints, installs, validates and removes both formats in clean containers.
 
 ### Security
 

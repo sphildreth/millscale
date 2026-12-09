@@ -20,6 +20,22 @@ the same change, and do not accept a Proposed record on the maintainer's behalf.
 `python3 scripts/do-precheck.py` includes the ADR validator; a failure blocks
 completion.
 
+## Packaging checks
+
+The Debian and Fedora package paths are verified offline from one vendored
+source tarball:
+
+```bash
+scripts/make-vendored-source.sh
+# In a clean Debian container with cargo/rustc, debhelper and lintian:
+scripts/check-packaging-deb.sh
+# In a clean Fedora container with rpm-build, cargo/rust and appstream:
+scripts/check-packaging-rpm.sh
+```
+
+Do not publish or sign artifacts from a development session; publication is a
+maintainer release action.
+
 ## Continuous integration
 
 CI runs the same `scripts/check.sh` gate on Ubuntu 24.04 and on Fedora (the

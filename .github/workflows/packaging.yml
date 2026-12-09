@@ -1,0 +1,54 @@
+name: Packaging
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  deb:
+    runs-on: ubuntu-24.04
+    container: debian:trixie-slim
+    timeout-minutes: 60
+    steps:
+      - name: Install git and packaging dependencies
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            build-essential debhelper cargo rustc dpkg-dev lintian ca-certificates curl git \
+            libwayland-dev libxkbcommon-dev pkg-config desktop-file-utils appstream \
+            fonts-dejavu-core
+      - uses: actions/checkout@v4
+      - name: Mark checkout safe for git
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - name: Install the pinned Rust toolchain
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+            | sh -s -- -y --profile minimal
+          . "$HOME/.cargo/env"
+          rustc -Vv
+      - name: Build, lint, install and remove the DEB
+        shell: bash
+        run: |
+          . "$HOME/.cargo/env"
+          bash scripts/check-packaging-deb.sh
+
+  rpm:
+    runs-on: ubuntu-24.04
+    container: fedora:latest
+    timeout-minutes: 60
+    steps:
+      - name: Install git and packaging dependencies
+        run: |
+          dnf install -y git tar gzip rpm-build cargo rust gcc gcc-c++ make \
+            pkgconf-pkg-config wayland-devel libxkbcommon-devel ca-certificates \
+            desktop-file-utils appstream dejavu-sans-fonts
+      - uses: actions/checkout@v4
+      - name: Mark checkout safe for git
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - name: Build, install, validate and remove the RPM
+        run: bash scripts/check-packaging-rpm.sh

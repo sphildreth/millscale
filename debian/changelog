@@ -1,0 +1,7 @@
+millscale (2026.12.9-1) unstable; urgency=medium
+
+  * Package the 2026.12.9 CalVer release: native X11/Wayland file manager,
+    bounded thumbnails, operation queue, Properties 2.0, search actions,
+    archive engine, Trash and desktop file-manager integration.
+
+ -- Steven Hildreth <sphildreth@gmail.com>  Wed, 09 Dec 2026 12:00:00 -0600

@@ -1,0 +1,36 @@
+#!/usr/bin/make -f
+# Build from a vendored crate tree. `scripts/make-vendored-source.sh` creates
+# the orig tarball with vendor/ and .cargo/config.toml; the build itself never
+# touches the network.
+export CARGO_NET_OFFLINE = true
+export CARGO_HOME = $(CURDIR)/debian/cargo-home
+
+%:
+	dh $@
+
+override_dh_auto_configure:
+	test -f Cargo.lock
+	test -d vendor || { \
+		echo "debian/rules: vendor/ is missing; build from the vendored source tarball" >&2; \
+		exit 1; }
+
+override_dh_auto_build:
+	cargo build --locked --release --bins
+
+override_dh_auto_test:
+	cargo test --locked --workspace --release
+
+override_dh_auto_install:
+	install -Dm755 target/release/millscale debian/millscale/usr/bin/millscale
+	install -Dm644 contrib/millscale.desktop \
+		debian/millscale/usr/share/applications/millscale.desktop
+	install -Dm644 contrib/org.millscale.Millscale.metainfo.xml \
+		debian/millscale/usr/share/metainfo/org.millscale.Millscale.metainfo.xml
+	for size in 16 24 32 48 64 96 128 256 512; do \
+		install -Dm644 assets/icons/png/06-app-orange/millscale-$$size.png \
+			debian/millscale/usr/share/icons/hicolor/$${size}x$${size}/apps/millscale.png; \
+	done
+
+override_dh_auto_clean:
+	cargo clean || true
+	rm -rf debian/cargo-home

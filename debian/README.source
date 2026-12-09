@@ -1,0 +1,16 @@
+Millscale uses a vendored crate tree for reproducible, offline package builds.
+
+Create the orig tarball with:
+
+    scripts/make-vendored-source.sh
+
+The generated tarball contains `vendor/` and `.cargo/config.toml` with the
+`crates-io` source replaced by the vendored tree. `debian/rules` exports
+`CARGO_NET_OFFLINE=true` and fails early if `vendor/` is missing.
+
+The package is built with `dpkg-buildpackage -us -uc -b` from that tarball.
+`lintian` and `autopkgtest` are the review gates; `debian/tests/control` checks
+that the installed binary starts and that its desktop metadata is valid.
+
+The upstream version is CalVer (`YYYY.M.D`); the Debian revision is `-1` for
+the first packaging of each upstream release.

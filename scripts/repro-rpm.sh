@@ -17,7 +17,12 @@ tarball="millscale-$version.tar.gz"
 
 rm -rf "$work" "$dist"
 mkdir -p "$work/SOURCES" "$work/top"/{BUILD,BUILDROOT,RPMS,SRPMS,SPECS} "$work/tmp" "$dist"
-git archive --format=tar.gz --prefix="millscale-$version/" -o "$work/SOURCES/$tarball" "$commit"
+if [ -n "${MILLSCALE_SOURCE_TARBALL:-}" ]; then
+  cp "$MILLSCALE_SOURCE_TARBALL" "$work/SOURCES/$tarball"
+else
+  SOURCE_DATE_EPOCH=$epoch bash scripts/make-vendored-source.sh \
+    "$work/SOURCES/$tarball"
+fi
 
 export SOURCE_DATE_EPOCH=$epoch
 # The spec names Fedora build requirements (`cargo`, `rust`, `wayland-devel`).

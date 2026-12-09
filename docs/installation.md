@@ -162,8 +162,41 @@ scripts/build-deb.sh                 # dist/deb/millscale_<version>_amd64.deb
 scripts/check-deb.sh                 # install/run/remove in a disposable root
 ```
 
-The DEB installs `/usr/bin/millscale`, a desktop entry, the 512 px icon, the MIT
-copyright, `THIRD_PARTY.md` and the vendored `wmv-decoder` MPL-2.0 license text.
-The RPM installs the same notices under its license/doc directories. The packages
-are byte-reproducible. No package is published or signed by the
-build scripts; publication is a maintainer action.
+The DEB installs `/usr/bin/millscale`, the desktop entry, the AppStream
+metainfo, the man page, all hicolor icon sizes, the MIT copyright,
+`THIRD_PARTY.md` and the vendored `wmv-decoder` MPL-2.0 license text. The RPM
+installs the same files under its license/doc directories. The packages are
+byte-reproducible. No package is published or signed by the build scripts;
+publication is a maintainer action.
+
+### Distribution source packages
+
+Build one offline source tarball with the vendored crates and a
+`.cargo/config.toml` source replacement:
+
+```bash
+scripts/make-vendored-source.sh
+# dist/source/millscale-<version>.tar.gz
+```
+
+Debian:
+
+```bash
+tar -xzf dist/source/millscale-<version>.tar.gz
+cd millscale-<version>
+dpkg-buildpackage -us -uc -b -d
+lintian --fail-on error ../millscale_*.deb
+```
+
+Fedora:
+
+```bash
+rpmbuild -bb --nodeps   --define "_sourcedir $PWD/dist/source"   --define "millscale_version <version>" contrib/millscale.spec
+```
+
+The source package builds with `CARGO_NET_OFFLINE=true` and fails early if
+`vendor/` is missing. `debian/tests/control` runs the installed binary's help
+path; the RPM `%check` validates the desktop entry, AppStream metadata and the
+binary. CI runs both build/install/remove paths in clean Debian and Fedora
+containers (`scripts/check-packaging-deb.sh`,
+`scripts/check-packaging-rpm.sh`).

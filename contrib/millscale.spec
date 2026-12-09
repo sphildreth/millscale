@@ -1,7 +1,5 @@
-# Source RPM template. Build with scripts/repro-rpm.sh (reproducible local
-# build) or scripts/cleanroom-rpm.sh (rootless clean-room root); no network at
-# runtime. SOURCE_DATE_EPOCH and use_source_date_epoch_as_buildtime are set by
-# both scripts so build and file timestamps are clamped.
+# Fedora source-RPM definition. Build from the vendored source tarball produced
+# by scripts/make-vendored-source.sh; the build itself is offline.
 Name:           millscale
 %{!?millscale_version:%global millscale_version 2026.12.9}
 Version:        %{millscale_version}
@@ -9,44 +7,56 @@ Release:        1%{?dist}
 Summary:        Native Rust multi-pane file manager
 License:        MIT
 URL:            https://github.com/sphildreth/millscale
-Source0:        %{name}-%{version}.tar.gz
+# The release asset contains the upstream tree plus vendor/ and
+# .cargo/config.toml, so the build needs no network.
+Source0:        https://github.com/sphildreth/millscale/releases/download/v%{version}/%{name}-%{version}.tar.gz
+ExclusiveArch:  x86_64
 BuildRequires:  cargo rust
 BuildRequires:  wayland-devel libxkbcommon-devel
+BuildRequires:  desktop-file-utils appstream
 Requires:       hicolor-icon-theme
 Requires:       xdg-utils
 
 %description
-Millscale is a native Rust, X11 file manager with multi-pane browsing,
-in-process thumbnails, bookmarks, file operations, Trash and archive support.
+Millscale is a native Rust, X11 and Wayland file manager with multi-pane
+browsing, in-process thumbnails, bookmarks, safe file operations, Trash,
+archive support and desktop file-manager integration. Decoding and filesystem
+work run on bounded workers.
 
 %prep
-%setup -q
+%autosetup -n %{name}-%{version}
 
 %build
+export CARGO_NET_OFFLINE=true
 cargo build --locked --release --bins
+
+%check
+desktop-file-validate contrib/millscale.desktop
+appstreamcli validate --no-net contrib/org.millscale.Millscale.metainfo.xml
+./target/release/millscale --help >/dev/null
 
 %install
 install -Dm755 target/release/millscale %{buildroot}%{_bindir}/millscale
-# The application re-execs itself as the decoder worker; no separate helper is
-# required in the packaged layout.
-install -Dm644 contrib/millscale.desktop %{buildroot}%{_datadir}/applications/millscale.desktop
+install -Dm644 contrib/millscale.desktop \
+  %{buildroot}%{_datadir}/applications/millscale.desktop
 install -Dm644 contrib/org.millscale.Millscale.metainfo.xml \
   %{buildroot}%{_datadir}/metainfo/org.millscale.Millscale.metainfo.xml
-# Install the approved application mark from the checked-in icon set.
-install -Dm644 assets/icons/png/06-app-orange/millscale-512.png \
-  %{buildroot}%{_datadir}/icons/hicolor/512x512/apps/millscale.png
+install -Dm644 contrib/millscale.1 %{buildroot}%{_mandir}/man1/millscale.1
+for size in 16 24 32 48 64 96 128 256 512; do
+  install -Dm644 assets/icons/png/06-app-orange/millscale-$size.png \
+    %{buildroot}%{_datadir}/icons/hicolor/${size}x${size}/apps/millscale.png
+done
 
 %files
 %{_bindir}/millscale
 %{_datadir}/applications/millscale.desktop
 %{_datadir}/metainfo/org.millscale.Millscale.metainfo.xml
-%{_datadir}/icons/hicolor/512x512/apps/millscale.png
+%{_mandir}/man1/millscale.1*
+%{_datadir}/icons/hicolor/*/apps/millscale.png
 %license LICENSE
 %doc THIRD_PARTY.md vendor/wmv-decoder/LICENSE
 
 %changelog
-* Sun Nov 29 2026 Millscale maintainer <maintainer@example.invalid> - 0.0.1-1
-- Initial file-manager alpha package; version aligned with Cargo.
-  Build evidence: two byte-identical local builds with SOURCE_DATE_EPOCH, and a
-  rootless clean-room chroot build with install/uninstall verification
-  (design/development/evidence/PACKAGING-2026-11-29.md).
+* Wed Dec 09 2026 Steven Hildreth <sphildreth@gmail.com> - 2026.12.9-1
+- CalVer 2026.12.9: operation queue, Properties 2.0, search actions, archive
+  metadata, desktop file-manager integration, AppStream and man page.

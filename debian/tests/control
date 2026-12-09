@@ -1,0 +1,4 @@
+Tests: smoke
+Depends: millscale, desktop-file-utils, appstream
+Restrictions: allow-stderr
+Test-Command: millscale --help

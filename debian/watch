@@ -1,0 +1,2 @@
+version=4
+https://github.com/sphildreth/millscale/tags https://github.com/sphildreth/millscale/archive/refs/tags/v(\d+\.\d+\.\d+)\.tar\.gz

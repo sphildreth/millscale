@@ -1,0 +1,27 @@
+Source: millscale
+Section: utils
+Priority: optional
+Maintainer: Steven Hildreth <sphildreth@gmail.com>
+Build-Depends: debhelper-compat (= 13),
+               cargo,
+               rustc,
+               libwayland-dev,
+               libxkbcommon-dev,
+               pkg-config,
+               desktop-file-utils,
+               appstream
+Standards-Version: 4.7.0
+Rules-Requires-Root: no
+Homepage: https://github.com/sphildreth/millscale
+Vcs-Git: https://github.com/sphildreth/millscale.git
+Vcs-Browser: https://github.com/sphildreth/millscale
+
+Package: millscale
+Architecture: any
+Depends: ${shlibs:Depends}, ${misc:Depends}, xdg-utils, hicolor-icon-theme
+Description: native multi-pane file manager for X11 and Wayland
+ Millscale is a GTK-free, pure-Rust file manager with native X11 and Wayland
+ backends. It provides multi-pane tabs, in-process thumbnails, Quick Look,
+ safe file operations, the freedesktop Trash, archive browsing, bookmarks, a
+ command palette and desktop file-manager integration. Decoding and filesystem
+ work run on bounded workers, and deletion is recoverable by default.
