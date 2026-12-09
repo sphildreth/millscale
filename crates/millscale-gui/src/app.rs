@@ -1436,6 +1436,15 @@ pub struct OpProgress {
     pub handle: crate::ops::Handle,
 }
 
+pub struct OpReport {
+    pub summary: String,
+    pub error: Option<String>,
+    pub items: Vec<(PathBuf, crate::ops::ItemOutcome, Option<String>)>,
+    pub failed: Vec<PathBuf>,
+    pub plan: Option<crate::ops::Plan>,
+    pub scroll: usize,
+}
+
 #[derive(Default)]
 pub struct MenuState {
     pub sel: usize,
@@ -1675,6 +1684,13 @@ pub struct App {
     pub confirm: Option<ConfirmState>,
     pub conflict: Option<ConflictState>,
     pub progress: Option<OpProgress>,
+    /// Per-item results for the most recent copy/move, used by the report and
+    /// retry path.
+    pub op_items: Vec<(PathBuf, crate::ops::ItemOutcome, Option<String>)>,
+    pub report: Option<OpReport>,
+    op_plan: Option<crate::ops::Plan>,
+    op_started: Instant,
+    op_queue: std::collections::VecDeque<crate::ops::Plan>,
     pub trash: Option<TrashState>,
     pub trash_loading: bool,
     pub archive_list: Option<ArchiveListState>,
@@ -1958,6 +1974,11 @@ impl App {
             confirm: None,
             conflict: None,
             progress: None,
+            op_items: Vec::new(),
+            report: None,
+            op_plan: None,
+            op_started: Instant::now(),
+            op_queue: std::collections::VecDeque::new(),
             trash: None,
             trash_loading: false,
             archive_list: None,
@@ -5747,6 +5768,33 @@ impl App {
         self.start_plan(crate::ops::Plan::duplicate(sources, dir));
     }
 
+    fn start_next_queued(&mut self) {
+        if self.progress.is_some() || self.report.is_some() {
+            return;
+        }
+        if let Some(plan) = self.op_queue.pop_front() {
+            self.start_plan(plan);
+        }
+    }
+
+    fn retry_failed(&mut self) {
+        let Some(report) = self.report.take() else {
+            return;
+        };
+        let Some(mut plan) = report.plan.clone() else {
+            return;
+        };
+        if report.failed.is_empty()
+            || !matches!(plan.kind, crate::ops::Kind::Copy | crate::ops::Kind::Move)
+        {
+            self.report = Some(report);
+            return;
+        }
+        plan.sources = report.failed.clone();
+        self.overlay = Overlay::None;
+        self.start_plan(plan);
+    }
+
     fn clean_temp(&mut self) {
         let Some(tab) = self.active_tab() else {
             return;
@@ -5768,6 +5816,20 @@ impl App {
     }
 
     fn start_plan(&mut self, plan: crate::ops::Plan) {
+        if self.progress.is_some() || self.report.is_some() {
+            if self.op_queue.len() >= 8 {
+                self.set_msg("Operation queue is full (8); wait or cancel", true);
+                return;
+            }
+            self.op_queue.push_back(plan);
+            let n = self.op_queue.len();
+            self.set_msg(&format!("Operation queued ({n} waiting)"), false);
+            return;
+        }
+        self.op_items.clear();
+        self.report = None;
+        self.op_plan = Some(plan.clone());
+        self.op_started = Instant::now();
         let waker = self.x.waker();
         let notify: Option<crate::platform::Notify> = Some(Arc::new(move || waker.wake()));
         let handle = crate::ops::start_with_waker(plan, self.op_tx.clone(), notify);
@@ -5813,6 +5875,13 @@ impl App {
 
     fn handle_op_msg(&mut self, msg: crate::ops::Msg) {
         match msg {
+            crate::ops::Msg::Item {
+                path,
+                outcome,
+                reason,
+            } => {
+                self.op_items.push((path, outcome, reason));
+            }
             crate::ops::Msg::Progress {
                 done,
                 total,
@@ -5915,7 +5984,27 @@ impl App {
                     self.overlay = Overlay::None;
                 }
                 self.archive_list_handle = None;
-                self.set_msg(&crate::ops::completion_text(&summary), false);
+                let text = crate::ops::completion_text(&summary);
+                let items = std::mem::take(&mut self.op_items);
+                if !items.is_empty() {
+                    let failed = items
+                        .iter()
+                        .filter(|(_, outcome, _)| *outcome == crate::ops::ItemOutcome::Failed)
+                        .map(|(path, _, _)| path.clone())
+                        .collect();
+                    self.report = Some(OpReport {
+                        summary: text,
+                        error: None,
+                        items,
+                        failed,
+                        plan: self.op_plan.take(),
+                        scroll: 0,
+                    });
+                    self.overlay = Overlay::Operation;
+                } else {
+                    self.set_msg(&text, false);
+                    self.start_next_queued();
+                }
             }
             crate::ops::Msg::Failed { error, journal } => {
                 // A failed operation may still have reversed-capable actions
@@ -5925,7 +6014,26 @@ impl App {
                 self.conflict = None;
                 self.overlay = Overlay::None;
                 self.refresh_all();
-                self.set_msg(&format!("File operation failed: {error}"), true);
+                let items = std::mem::take(&mut self.op_items);
+                if !items.is_empty() {
+                    let failed = items
+                        .iter()
+                        .filter(|(_, outcome, _)| *outcome == crate::ops::ItemOutcome::Failed)
+                        .map(|(path, _, _)| path.clone())
+                        .collect();
+                    self.report = Some(OpReport {
+                        summary: "File operation failed".into(),
+                        error: Some(error),
+                        items,
+                        failed,
+                        plan: self.op_plan.take(),
+                        scroll: 0,
+                    });
+                    self.overlay = Overlay::Operation;
+                } else {
+                    self.set_msg(&format!("File operation failed: {error}"), true);
+                    self.start_next_queued();
+                }
             }
             crate::ops::Msg::Refused { error, journal } => {
                 // Nothing changed, so keep the listing and multi-selection.
@@ -5936,6 +6044,7 @@ impl App {
                 self.conflict = None;
                 self.overlay = Overlay::None;
                 self.set_msg(&format!("File operation refused: {error}"), true);
+                self.start_next_queued();
                 self.invalidate_all();
             }
             crate::ops::Msg::Cancelled { journal } => {
@@ -5945,6 +6054,7 @@ impl App {
                 self.overlay = Overlay::None;
                 self.refresh_all();
                 self.set_msg("File operation cancelled", false);
+                self.start_next_queued();
             }
             crate::ops::Msg::JournalDone {
                 direction,
@@ -8537,6 +8647,9 @@ impl App {
                 if self.operation_cancel_rect(r).contains(x, y) {
                     return Hover::DialogButton(0);
                 }
+                if self.report.is_some() && self.operation_retry_rect(r).contains(x, y) {
+                    return Hover::DialogButton(1);
+                }
                 Hover::None
             }
             Overlay::Trash => {
@@ -10645,15 +10758,50 @@ impl App {
                 _ => {
                     let ch = char::from_u32(sym).map(|c| c.to_ascii_lowercase());
                     match ch {
-                        Some('r') => self.answer_conflict(crate::ops::Policy::Replace),
-                        Some('s') => self.answer_conflict(crate::ops::Policy::Skip),
-                        Some('k') => self.answer_conflict(crate::ops::Policy::KeepBoth),
+                        Some('r') => self.answer_conflict(if shift {
+                            crate::ops::Policy::ReplaceAll
+                        } else {
+                            crate::ops::Policy::Replace
+                        }),
+                        Some('s') => self.answer_conflict(if shift {
+                            crate::ops::Policy::SkipAll
+                        } else {
+                            crate::ops::Policy::Skip
+                        }),
+                        Some('k') => self.answer_conflict(if shift {
+                            crate::ops::Policy::KeepBothAll
+                        } else {
+                            crate::ops::Policy::KeepBoth
+                        }),
                         _ => {}
                     }
                 }
             },
             Overlay::Operation => {
-                if sym == KEY_ESCAPE
+                if self.report.is_some() {
+                    match sym {
+                        KEY_ESCAPE => {
+                            self.report = None;
+                            self.overlay = Overlay::None;
+                            self.start_next_queued();
+                            self.invalidate_all();
+                        }
+                        KEY_UP => {
+                            if let Some(report) = &mut self.report {
+                                report.scroll = report.scroll.saturating_sub(1);
+                            }
+                            self.invalidate_all();
+                        }
+                        KEY_DOWN => {
+                            if let Some(report) = &mut self.report {
+                                report.scroll += 1;
+                            }
+                            self.invalidate_all();
+                        }
+                        0x72 => self.retry_failed(),
+                        _ => {}
+                    }
+                } else if sym == KEY_ESCAPE
                     && let Some(p) = &self.progress
                 {
                     p.handle
@@ -11589,12 +11737,19 @@ impl App {
             }
             Overlay::Operation => {
                 let r = self.operation_rect();
-                if self.operation_cancel_rect(r).contains(x, y)
-                    && let Some(p) = &self.progress
-                {
-                    p.handle
-                        .cancel
-                        .store(true, std::sync::atomic::Ordering::Relaxed);
+                if self.operation_cancel_rect(r).contains(x, y) {
+                    if self.report.is_some() {
+                        self.report = None;
+                        self.overlay = Overlay::None;
+                        self.start_next_queued();
+                    } else if let Some(p) = &self.progress {
+                        p.handle
+                            .cancel
+                            .store(true, std::sync::atomic::Ordering::Relaxed);
+                    }
+                    self.invalidate_all();
+                } else if self.report.is_some() && self.operation_retry_rect(r).contains(x, y) {
+                    self.retry_failed();
                 }
             }
             Overlay::BatchRename => {
@@ -12315,6 +12470,10 @@ impl App {
 
     pub fn operation_cancel_rect(&self, r: Rect) -> Rect {
         Rect::new(r.right() - 132, r.bottom() - 48, 112, 30)
+    }
+
+    pub fn operation_retry_rect(&self, r: Rect) -> Rect {
+        Rect::new(r.right() - 272, r.bottom() - 48, 132, 30)
     }
 
     pub fn trash_rect(&self) -> Rect {
@@ -15453,6 +15612,63 @@ mod tests {
     }
 
     #[test]
+    fn operation_queue_is_bounded_while_an_operation_runs() {
+        let mut app = test_app(1200, 800);
+        app.progress = Some(OpProgress {
+            done: 0,
+            total: 1,
+            current: "working".into(),
+            handle: crate::ops::Handle {
+                cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            },
+        });
+        for _ in 0..9 {
+            app.start_plan(crate::ops::Plan::copy(Vec::new(), PathBuf::from("/tmp")));
+        }
+        assert_eq!(app.op_queue.len(), 8);
+        let (text, error) = app.status_text().expect("queue full status");
+        assert!(text.contains("queue is full"), "{text}");
+        assert!(error);
+    }
+
+    #[test]
+    fn operation_report_keeps_failed_items_for_retry() {
+        let mut app = test_app(1200, 800);
+        let failed = PathBuf::from("/tmp/ms-missing");
+        app.op_items = vec![
+            (
+                failed.clone(),
+                crate::ops::ItemOutcome::Failed,
+                Some("gone".into()),
+            ),
+            (
+                PathBuf::from("/tmp/ms-ok"),
+                crate::ops::ItemOutcome::Done,
+                None,
+            ),
+        ];
+        app.op_plan = Some(crate::ops::Plan::copy(
+            vec![failed.clone()],
+            PathBuf::from("/tmp"),
+        ));
+        app.handle_op_msg(crate::ops::Msg::Done {
+            summary: crate::ops::Summary {
+                completed: 1,
+                skipped: 0,
+                failed: 1,
+                bytes: 4,
+                ..crate::ops::Summary::default()
+            },
+            journal: crate::ops::Journal::default(),
+        });
+        assert!(matches!(app.overlay, Overlay::Operation));
+        let report = app.report.as_ref().expect("report");
+        assert_eq!(report.failed, vec![failed]);
+        assert!(report.plan.is_some());
+        assert_eq!(report.items.len(), 2);
+    }
+
+    #[test]
     fn temp_candidates_open_a_permanent_delete_confirmation() {
         let mut app = test_app(1200, 800);
         app.handle_op_msg(crate::ops::Msg::TempCandidates {
@@ -15675,6 +15891,11 @@ mod tests {
             confirm: None,
             conflict: None,
             progress: None,
+            op_items: Vec::new(),
+            report: None,
+            op_plan: None,
+            op_started: Instant::now(),
+            op_queue: std::collections::VecDeque::new(),
             trash: None,
             trash_loading: false,
             archive_list: None,

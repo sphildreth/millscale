@@ -4773,7 +4773,7 @@ fn draw_conflict(app: &App, p: &mut Pen) {
         false,
         r.x + 20,
         r.y + 82,
-        "R replace · S skip · K keep both · Esc cancel. This choice applies to the current conflict.",
+        "R replace · Shift+R replace all · S skip · Shift+S skip all · K keep both · Shift+K keep all · Esc cancel.",
         r.w - 40,
         th::TEXT_FAINT,
     );
@@ -4798,6 +4798,10 @@ fn draw_conflict(app: &App, p: &mut Pen) {
 }
 
 fn draw_operation(app: &App, p: &mut Pen) {
+    if let Some(report) = &app.report {
+        draw_op_report(app, p, report);
+        return;
+    }
     let Some(op) = &app.progress else { return };
     scrim(p, app.x.w as i32, app.x.h as i32);
     let r = app.operation_rect();
@@ -4843,6 +4847,82 @@ fn draw_operation(app: &App, p: &mut Pen) {
         cancel,
         "Cancel",
         app.hover == Hover::DialogButton(0),
+        false,
+    );
+}
+
+fn draw_op_report(app: &App, p: &mut Pen, report: &crate::app::OpReport) {
+    scrim(p, app.x.w as i32, app.x.h as i32);
+    let r = app.operation_rect();
+    dialog_head(app, p, r, Icon::Copy, "Operation report");
+    p.text_fit(
+        p.m.type_.body,
+        false,
+        r.x + 20,
+        r.y + 58,
+        &report.summary,
+        r.w - 40,
+        th::TEXT,
+    );
+    let mut y = r.y + 84;
+    if let Some(error) = &report.error {
+        p.text_fit(p.m.type_.tiny, false, r.x + 20, y, error, r.w - 40, th::ERR);
+        y += 20;
+    }
+    p.text(
+        p.m.type_.tiny,
+        false,
+        r.x + 20,
+        y,
+        "Outcome",
+        th::TEXT_FAINT,
+    );
+    p.text(p.m.type_.tiny, false, r.x + 92, y, "Item", th::TEXT_FAINT);
+    y += 16;
+    let row_h = 18;
+    let max_rows = ((r.bottom() - 56 - y) / row_h).max(1) as usize;
+    p.clip(Rect::new(r.x + 16, y, r.w - 32, max_rows as i32 * row_h));
+    for (path, outcome, reason) in report.items.iter().skip(report.scroll).take(max_rows) {
+        let (label, colour) = match outcome {
+            crate::ops::ItemOutcome::Done => ("done", th::OK),
+            crate::ops::ItemOutcome::Skipped => ("skipped", th::TEXT_DIM),
+            crate::ops::ItemOutcome::Failed => ("failed", th::ERR),
+        };
+        p.text(p.m.type_.tiny, false, r.x + 20, y, label, colour);
+        let detail = match reason {
+            Some(reason) => format!("{} — {reason}", path.display()),
+            None => path.display().to_string(),
+        };
+        p.text_fit(
+            p.m.type_.tiny,
+            false,
+            r.x + 92,
+            y,
+            &detail,
+            r.w - 116,
+            th::TEXT,
+        );
+        y += row_h;
+    }
+    p.unclip();
+    let can_retry = !report.failed.is_empty()
+        && report.plan.as_ref().is_some_and(|plan| {
+            matches!(plan.kind, crate::ops::Kind::Copy | crate::ops::Kind::Move)
+        });
+    if can_retry {
+        dialog_button(
+            p,
+            app.operation_retry_rect(r),
+            "Retry failed",
+            app.hover == crate::app::Hover::DialogButton(1),
+            true,
+        );
+    }
+    dialog_button(
+        p,
+        app.operation_cancel_rect(r),
+        "Close",
+        app.hover == crate::app::Hover::DialogButton(0),
         false,
     );
 }

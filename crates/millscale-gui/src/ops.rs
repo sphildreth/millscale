@@ -31,7 +31,35 @@ pub enum Policy {
     Replace,
     Skip,
     KeepBoth,
+    ReplaceAll,
+    SkipAll,
+    KeepBothAll,
     Cancel,
+}
+
+impl Policy {
+    fn base(self) -> Self {
+        match self {
+            Policy::ReplaceAll => Policy::Replace,
+            Policy::SkipAll => Policy::Skip,
+            Policy::KeepBothAll => Policy::KeepBoth,
+            other => other,
+        }
+    }
+
+    fn is_all(self) -> bool {
+        matches!(
+            self,
+            Policy::ReplaceAll | Policy::SkipAll | Policy::KeepBothAll
+        )
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ItemOutcome {
+    Done,
+    Skipped,
+    Failed,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -303,6 +331,7 @@ impl FidelitySummary {
 pub struct Summary {
     pub completed: usize,
     pub skipped: usize,
+    pub failed: usize,
     pub bytes: u64,
     pub fidelity: FidelitySummary,
 }
@@ -448,6 +477,13 @@ pub enum Msg {
         done: u32,
         total: u32,
         current: String,
+    },
+    /// One top-level item's outcome, streamed so the UI can show a per-item
+    /// report and retry only what failed.
+    Item {
+        path: PathBuf,
+        outcome: ItemOutcome,
+        reason: Option<String>,
     },
     NeedPolicy {
         conflicts: Vec<PathBuf>,
@@ -734,7 +770,7 @@ fn new_folder(
         .filter(|s| !s.is_empty())
         .ok_or_else(|| OpError::Failed("Folder name is empty".into()))?;
     let target = dir.join(name);
-    let target = resolve_conflict(&target, plan, _tx, cancel)?;
+    let target = resolve_conflict(&target, plan, _tx, cancel, &mut None)?;
     let Some(target) = target else {
         return Ok(Summary {
             completed: 0,
@@ -855,7 +891,7 @@ fn rename(
             ..Summary::default()
         });
     }
-    let target = resolve_conflict(&target, plan, tx, cancel)?;
+    let target = resolve_conflict(&target, plan, tx, cancel, &mut None)?;
     let Some(target) = target else {
         return Ok(Summary {
             completed: 0,
@@ -1170,6 +1206,7 @@ fn transfer(
         links: &mut links,
         policy: &policy,
         fidelity: &mut fidelity,
+        sticky: None,
     };
     for (i, source) in plan.sources.iter().enumerate() {
         check_cancel(cancel)?;
@@ -1191,13 +1228,33 @@ fn transfer(
                 source.display()
             )));
         }
-        let result = transfer_one(source, &target, &mut ctx)?;
-        match result {
-            OneResult::Done(bytes) => {
+        match transfer_one(source, &target, &mut ctx) {
+            Ok(OneResult::Done(bytes)) => {
                 summary.completed += 1;
                 summary.bytes += bytes;
+                let _ = tx.send(Msg::Item {
+                    path: source.clone(),
+                    outcome: ItemOutcome::Done,
+                    reason: None,
+                });
             }
-            OneResult::Skipped => summary.skipped += 1,
+            Ok(OneResult::Skipped) => {
+                summary.skipped += 1;
+                let _ = tx.send(Msg::Item {
+                    path: source.clone(),
+                    outcome: ItemOutcome::Skipped,
+                    reason: None,
+                });
+            }
+            Err(OpError::Cancelled) => return Err(OpError::Cancelled),
+            Err(OpError::Refused(reason)) | Err(OpError::Failed(reason)) => {
+                summary.failed += 1;
+                let _ = tx.send(Msg::Item {
+                    path: source.clone(),
+                    outcome: ItemOutcome::Failed,
+                    reason: Some(reason),
+                });
+            }
         }
     }
     let _ = tx.send(Msg::Progress {
@@ -1206,6 +1263,12 @@ fn transfer(
         current: String::new(),
     });
     summary.fidelity = fidelity;
+    if summary.completed == 0 && summary.failed > 0 {
+        return Err(OpError::Failed(format!(
+            "all {} item(s) failed; nothing was committed",
+            summary.failed
+        )));
+    }
     Ok(summary)
 }
 
@@ -1225,6 +1288,7 @@ struct TransferCtx<'a> {
     links: &'a mut HashMap<LinkKey, PathBuf>,
     policy: &'a CopyPolicy,
     fidelity: &'a mut FidelitySummary,
+    sticky: Option<Policy>,
 }
 
 fn transfer_one(source: &Path, target: &Path, ctx: &mut TransferCtx) -> Result<OneResult, OpError> {
@@ -1265,7 +1329,8 @@ fn transfer_one(source: &Path, target: &Path, ctx: &mut TransferCtx) -> Result<O
             target.to_path_buf()
         }
     } else {
-        let Some(target) = resolve_conflict(target, ctx.plan, ctx.tx, ctx.cancel)? else {
+        let Some(target) = resolve_conflict(target, ctx.plan, ctx.tx, ctx.cancel, &mut ctx.sticky)?
+        else {
             return Ok(OneResult::Skipped);
         };
         target
@@ -1483,10 +1548,14 @@ fn resolve_conflict(
     _plan: &Plan,
     tx: &Sender<Msg>,
     cancel: &AtomicBool,
+    sticky: &mut Option<Policy>,
 ) -> Result<Option<PathBuf>, OpError> {
     check_cancel(cancel)?;
     if fs::symlink_metadata(target).is_err() {
         return Ok(Some(target.to_path_buf()));
+    }
+    if let Some(policy) = *sticky {
+        return apply_policy(policy, target);
     }
     let (ptx, prx) = mpsc::channel();
     if tx
@@ -1499,11 +1568,18 @@ fn resolve_conflict(
         return Err(OpError::Cancelled);
     }
     let policy = prx.recv().map_err(|_| OpError::Cancelled)?;
+    if policy.is_all() {
+        *sticky = Some(policy.base());
+    }
+    apply_policy(policy.base(), target)
+}
+
+fn apply_policy(policy: Policy, target: &Path) -> Result<Option<PathBuf>, OpError> {
     match policy {
         Policy::Cancel => Err(OpError::Cancelled),
-        Policy::Skip => Ok(None),
-        Policy::KeepBoth => Ok(Some(unique_path(target))),
-        Policy::Replace => Ok(Some(target.to_path_buf())),
+        Policy::Skip | Policy::SkipAll => Ok(None),
+        Policy::KeepBoth | Policy::KeepBothAll => Ok(Some(unique_path(target))),
+        Policy::Replace | Policy::ReplaceAll => Ok(Some(target.to_path_buf())),
     }
 }
 
@@ -1622,7 +1698,7 @@ fn compress(
         return Err(OpError::Failed("Enter a single archive filename".into()));
     }
     let target = dir.join(name);
-    let Some(target) = resolve_conflict(&target, plan, tx, cancel)? else {
+    let Some(target) = resolve_conflict(&target, plan, tx, cancel, &mut None)? else {
         return Ok(Summary {
             completed: 0,
             skipped: 1,
@@ -1840,7 +1916,7 @@ fn extract(
         .filter(|s| !s.is_empty())
         .unwrap_or("extracted");
     let target = dir.join(name);
-    let Some(target) = resolve_conflict(&target, plan, tx, cancel)? else {
+    let Some(target) = resolve_conflict(&target, plan, tx, cancel, &mut None)? else {
         return Ok(Summary {
             completed: 0,
             skipped: 1,
@@ -1912,7 +1988,7 @@ fn extract_entries(
         .filter(|s| !s.is_empty())
         .unwrap_or("extracted");
     let target = dir.join(name);
-    let Some(target) = resolve_conflict(&target, plan, tx, cancel)? else {
+    let Some(target) = resolve_conflict(&target, plan, tx, cancel, &mut None)? else {
         return Ok(Summary {
             completed: 0,
             skipped: 1,
@@ -2576,9 +2652,11 @@ pub fn start_trash_restore(entries: Vec<TrashEntry>, tx: Sender<Msg>) -> Handle 
                         });
                         return;
                     }
-                    Ok(Policy::Skip) => continue,
-                    Ok(Policy::KeepBoth) => target = unique_path(&entry.original),
-                    Ok(Policy::Replace) => {}
+                    Ok(Policy::Skip | Policy::SkipAll) => continue,
+                    Ok(Policy::KeepBoth | Policy::KeepBothAll) => {
+                        target = unique_path(&entry.original)
+                    }
+                    Ok(Policy::Replace | Policy::ReplaceAll) => {}
                 }
             }
             if let Err(e) = fs::create_dir_all(parent) {
@@ -2725,9 +2803,9 @@ pub fn start_trash_restore_to(
                         });
                         return;
                     }
-                    Ok(Policy::Skip) => continue,
-                    Ok(Policy::KeepBoth) => target = unique_path(&target),
-                    Ok(Policy::Replace) => {
+                    Ok(Policy::Skip | Policy::SkipAll) => continue,
+                    Ok(Policy::KeepBoth | Policy::KeepBothAll) => target = unique_path(&target),
+                    Ok(Policy::Replace | Policy::ReplaceAll) => {
                         if let Err(e) = remove_path(&target) {
                             let _ = tx.send(Msg::Failed {
                                 error: match e {
@@ -3459,6 +3537,7 @@ mod tests {
                 Msg::JournalDone { .. } => panic!("unexpected journal result"),
                 Msg::ArchivePreview { .. } => panic!("unexpected archive preview"),
                 Msg::TempCandidates { .. } => panic!("unexpected temp candidates"),
+                Msg::Item { .. } => {}
             }
         }
     }
@@ -3480,6 +3559,105 @@ mod tests {
         // Home Trash records are user-owned and may legitimately point anywhere
         // absolute and clean.
         assert!(validate_restore_path(Path::new("/home/u/doc.txt"), None).is_ok());
+    }
+
+    #[test]
+    fn apply_to_all_resolves_every_remaining_conflict() {
+        let root = temp("apply-all");
+        let src = root.join("src");
+        let dest = root.join("dest");
+        fs::create_dir_all(&src).unwrap();
+        fs::create_dir_all(&dest).unwrap();
+        let a = src.join("a.txt");
+        let b = src.join("b.txt");
+        fs::write(&a, b"new-a").unwrap();
+        fs::write(&b, b"new-b").unwrap();
+        fs::write(dest.join("a.txt"), b"old-a").unwrap();
+        fs::write(dest.join("b.txt"), b"old-b").unwrap();
+
+        let (tx, rx) = mpsc::channel();
+        let _h = start(Plan::copy(vec![a, b], dest.clone()), tx);
+        let mut asked = 0;
+        let mut done = 0;
+        loop {
+            match rx.recv_timeout(Duration::from_secs(5)).unwrap() {
+                Msg::NeedPolicy { responder, .. } => {
+                    asked += 1;
+                    responder.send(Policy::ReplaceAll).unwrap();
+                }
+                Msg::Item {
+                    outcome: ItemOutcome::Done,
+                    ..
+                } => done += 1,
+                Msg::Item { .. } => {}
+                Msg::Done { summary, .. } => {
+                    assert_eq!(asked, 1, "one apply-to-all answer covers both conflicts");
+                    assert_eq!(done, 2);
+                    assert_eq!(summary.completed, 2);
+                    assert_eq!(summary.failed, 0);
+                    break;
+                }
+                Msg::Failed { error, .. } => panic!("{error}"),
+                Msg::Refused { error, .. } => panic!("refused: {error}"),
+                Msg::Cancelled { .. } => panic!("cancelled"),
+                Msg::Progress { .. } => {}
+                Msg::TrashEntries { .. } | Msg::ArchiveListing { .. } => {}
+                Msg::ArchivePreview { .. } | Msg::TempCandidates { .. } => {}
+                Msg::JournalDone { .. } => panic!("unexpected journal result"),
+            }
+        }
+        assert_eq!(fs::read(dest.join("a.txt")).unwrap(), b"new-a");
+        assert_eq!(fs::read(dest.join("b.txt")).unwrap(), b"new-b");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_failed_item_is_reported_and_the_rest_continue() {
+        let root = temp("item-failure");
+        let src = root.join("present.txt");
+        let dest = root.join("dest");
+        fs::create_dir_all(&dest).unwrap();
+        fs::write(&src, b"data").unwrap();
+        let missing = root.join("missing.txt");
+
+        let (tx, rx) = mpsc::channel();
+        let _h = start(Plan::copy(vec![missing.clone(), src], dest.clone()), tx);
+        let mut failed = Vec::new();
+        let mut done = 0;
+        loop {
+            match rx.recv_timeout(Duration::from_secs(5)).unwrap() {
+                Msg::Item {
+                    path,
+                    outcome: ItemOutcome::Failed,
+                    reason,
+                } => {
+                    failed.push(path);
+                    assert!(reason.is_some());
+                }
+                Msg::Item {
+                    outcome: ItemOutcome::Done,
+                    ..
+                } => done += 1,
+                Msg::Item { .. } => {}
+                Msg::Done { summary, .. } => {
+                    assert_eq!(done, 1);
+                    assert_eq!(failed, vec![missing]);
+                    assert_eq!(summary.completed, 1);
+                    assert_eq!(summary.failed, 1);
+                    break;
+                }
+                Msg::Failed { error, .. } => panic!("{error}"),
+                Msg::Refused { error, .. } => panic!("refused: {error}"),
+                Msg::Cancelled { .. } => panic!("cancelled"),
+                Msg::Progress { .. } | Msg::NeedPolicy { .. } => {}
+                Msg::TrashEntries { .. } | Msg::ArchiveListing { .. } => {}
+                Msg::ArchivePreview { .. } | Msg::TempCandidates { .. } => {}
+                Msg::JournalDone { .. } => panic!("unexpected journal result"),
+            }
+        }
+        assert!(dest.join("present.txt").exists());
+        assert!(!dest.join("missing.txt").exists());
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -4420,6 +4598,7 @@ mod tests {
         let text = completion_text(&Summary {
             completed: 3,
             skipped: 0,
+            failed: 0,
             bytes: 9,
             fidelity,
         });
@@ -4442,6 +4621,7 @@ mod tests {
         let text = completion_text(&Summary {
             completed: 1,
             skipped: 0,
+            failed: 0,
             bytes: 0,
             fidelity: FidelitySummary::default(),
         });
@@ -4453,6 +4633,7 @@ mod tests {
         let text = completion_text(&Summary {
             completed: 1,
             skipped: 0,
+            failed: 0,
             bytes: 24,
             fidelity: FidelitySummary {
                 items: 1,
@@ -4780,6 +4961,7 @@ mod tests {
                 Msg::JournalDone { .. } => panic!("unexpected journal result"),
                 Msg::ArchivePreview { .. } => panic!("unexpected archive preview"),
                 Msg::TempCandidates { .. } => panic!("unexpected temp candidates"),
+                Msg::Item { .. } => {}
             }
         }
     }

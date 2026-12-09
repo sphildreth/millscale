@@ -55,7 +55,9 @@ filesystem change. The same setting covers every operation, including Move to
 Trash, `Shift+Delete`, Empty Trash and Delete from Trash.
 
 Destination conflicts always ask for a decision, whichever way the setting is
-set. Copy/move never silently overwrites.
+set. Copy/move never silently overwrites. In the conflict dialog, `Shift+R`,
+`Shift+S` and `Shift+K` apply Replace, Skip or Keep both to every remaining
+conflict in the operation; plain `R`/`S`/`K` apply to the current one only.
 
 When a destination already exists, Millscale asks for a decision:
 
@@ -67,6 +69,18 @@ When a destination already exists, Millscale asks for a decision:
 The worker asks as conflicts are encountered. Earlier completed items remain
 completed; the final status reports completed, skipped and failed work. A
 cancelled move does not delete a source that has not been committed.
+
+## Operation queue and report
+
+While one operation runs, a new plan is queued instead of replacing it (at most
+eight waiting entries; overflow is refused with a message). When the active
+operation finishes, the queue is shown as a per-item report: completed, skipped
+and failed rows with a reason. `Retry failed` starts a new plan containing only
+the failed copy/move items; completed items are not repeated. Closing the report
+starts the next queued operation.
+
+The report is process-local: a crash loses queued entries, and the existing
+staging rules still guarantee that no partial destination is published.
 
 ## Safety rules
 
