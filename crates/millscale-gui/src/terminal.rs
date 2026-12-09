@@ -106,11 +106,7 @@ mod tests {
         // wait on because `spawn_in` returns its handle. The old 1 s budget with
         // an unconditional `read_to_string(...).unwrap()` failed as a confusing
         // "No such file or directory" whenever the scheduler was busy.
-        std::fs::write(
-            &fake,
-            b"#!/bin/sh\npwd > \"$0.cwd\"\n: > \"$0.done\"\n",
-        )
-        .unwrap();
+        std::fs::write(&fake, b"#!/bin/sh\npwd > \"$0.cwd\"\n: > \"$0.done\"\n").unwrap();
         std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
         let launch = spawn_in(&dir, Some(&fake)).unwrap();
         assert_eq!(launch.program, fake);
