@@ -27,6 +27,7 @@ fn context() -> &'static RuntimeContext {
     CTX.get_or_init(|| {
         let mut ctx = RuntimeContext::new();
         oxideav_mkv::register(&mut ctx);
+        oxideav_mpegts::register(&mut ctx);
         oxideav_avi::register(&mut ctx);
         oxideav_mp4::register(&mut ctx);
         oxideav_h264::register(&mut ctx);
@@ -41,6 +42,7 @@ fn container_name(c: crate::Container) -> Option<&'static str> {
         crate::Container::Matroska => Some("matroska"),
         crate::Container::Avi => Some("avi"),
         crate::Container::Mp4 => Some("mp4"),
+        crate::Container::MpegTs => Some("mpegts"),
         _ => None,
     }
 }

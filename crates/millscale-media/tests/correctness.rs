@@ -452,9 +452,62 @@ fn mkv_h264_decodes() {
     )
     .expect("MKV/H.264");
     assert_eq!((t.src_width, t.src_height), (320, 180));
-    assert!(t.codec.contains("H.264"), "{}", t.codec);
+    assert!(
+        t.codec
+            .to_ascii_lowercase()
+            .replace('.', "")
+            .contains("h264"),
+        "{}",
+        t.codec
+    );
     assert!(t.duration_ms >= 900, "duration {}", t.duration_ms);
     assert!(t.rgb.as_chunks::<3>().0.windows(2).any(|w| w[0] != w[1]));
+}
+
+#[test]
+fn mpegts_h264_decodes() {
+    let t = thumbnail(
+        &fixtures().join("ts_h264_320x180_1s.ts"),
+        ThumbParams {
+            width: 160,
+            height: 90,
+            position_pct: 25,
+        },
+    )
+    .expect("MPEG-TS/H.264");
+    assert_eq!((t.src_width, t.src_height), (320, 180));
+    assert!(
+        t.codec
+            .to_ascii_lowercase()
+            .replace('.', "")
+            .contains("h264"),
+        "{}",
+        t.codec
+    );
+    assert!(t.duration_ms >= 900, "duration {}", t.duration_ms);
+    assert!(t.rgb.as_chunks::<3>().0.windows(2).any(|w| w[0] != w[1]));
+}
+
+#[test]
+fn mov_h264_decodes() {
+    let t = thumbnail(
+        &fixtures().join("mov_h264_320x180_1s.mov"),
+        ThumbParams {
+            width: 160,
+            height: 90,
+            position_pct: 25,
+        },
+    )
+    .expect("MOV/H.264");
+    assert_eq!((t.src_width, t.src_height), (320, 180));
+    assert!(
+        t.codec
+            .to_ascii_lowercase()
+            .replace('.', "")
+            .contains("h264"),
+        "{}",
+        t.codec
+    );
 }
 
 #[test]
@@ -469,7 +522,14 @@ fn avi_h264_decodes() {
     )
     .expect("AVI/H.264");
     assert_eq!((t.src_width, t.src_height), (320, 180));
-    assert!(t.codec.contains("H.264"), "{}", t.codec);
+    assert!(
+        t.codec
+            .to_ascii_lowercase()
+            .replace('.', "")
+            .contains("h264"),
+        "{}",
+        t.codec
+    );
 }
 
 #[test]
@@ -527,6 +587,14 @@ fn new_container_sniffing() {
     assert_eq!(
         sniff(&fixtures().join("avi_h264_320x180_1s.avi")).unwrap(),
         Container::Avi
+    );
+    assert_eq!(
+        sniff(&fixtures().join("ts_h264_320x180_1s.ts")).unwrap(),
+        Container::MpegTs
+    );
+    assert_eq!(
+        sniff(&fixtures().join("mov_h264_320x180_1s.mov")).unwrap(),
+        Container::Mp4
     );
 }
 

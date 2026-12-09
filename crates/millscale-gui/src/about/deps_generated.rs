@@ -11,7 +11,7 @@
 pub const FORMAT_VERSION: u32 = 1;
 pub const TARGETS: &[&str] = &["aarch64-unknown-linux-gnu", "x86_64-unknown-linux-gnu"];
 pub const ROOT_VERSION: &str = "2026.12.9";
-pub const LOCK_DIGEST: &str = "139d2ae03ce02f80";
+pub const LOCK_DIGEST: &str = "f0092c62c4c57312";
 
 /// One third-party Rust crate in the resolved runtime graph.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -142,6 +142,14 @@ pub static DIRECT: &[CrateEntry] = &[
         license: Some("MIT"),
         repository: Some("https://github.com/OxideAV/oxideav-mpeg4video"),
         homepage: Some("https://github.com/OxideAV/oxideav-mpeg4video"),
+        crates_io: true,
+    },
+    CrateEntry {
+        name: "oxideav-mpegts",
+        version: "0.0.4",
+        license: Some("MIT"),
+        repository: Some("https://github.com/OxideAV/oxideav-mpegts"),
+        homepage: Some("https://github.com/OxideAV/oxideav-mpegts"),
         crates_io: true,
     },
     CrateEntry {
@@ -822,6 +830,14 @@ pub static TRANSITIVE: &[CrateEntry] = &[
         license: Some("MIT"),
         repository: Some("https://github.com/OxideAV/oxideav-mpeg4video"),
         homepage: Some("https://github.com/OxideAV/oxideav-mpeg4video"),
+        crates_io: true,
+    },
+    CrateEntry {
+        name: "oxideav-mpegts",
+        version: "0.0.4",
+        license: Some("MIT"),
+        repository: Some("https://github.com/OxideAV/oxideav-mpegts"),
+        homepage: Some("https://github.com/OxideAV/oxideav-mpegts"),
         crates_io: true,
     },
     CrateEntry {

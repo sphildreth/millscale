@@ -25,7 +25,7 @@ a visible reason. EXIF orientation is applied before display.
 
 | Container / codec | Status |
 |---|---|
-| MP4 + H.264 (AVC) | Supported: purpose-built MP4 demuxer, sample-table bounds, multi-slice reconstruction, aligned planes, YUV-plane resize before RGB |
+| MP4/MOV + H.264 (AVC) | Supported: purpose-built MP4 demuxer, sample-table bounds, multi-slice reconstruction, aligned planes, YUV-plane resize before RGB. `.mov` is the same ISO-BMFF family and is tested |
 | MP4 + HEVC (H.265) | Supported: OxideAV HEVC decoder over the generic container path; 8-bit 4:2:0 |
 | Matroska/MKV + H.264 | Supported: OxideAV demuxer, keyframe seek, bounded packet read |
 | Matroska/MKV + HEVC | Supported: 8-bit 4:2:0 |
@@ -35,8 +35,9 @@ a visible reason. EXIF orientation is applied before display.
 | ASF/WMV2 | Supported: Simple Index random access; bounded unindexed fallback; keyframe only |
 | ASF/WMV1 | Supported for keyframe thumbnails through a dedicated WMV1 picture-header path plus the MS-MPEG4 v3 macroblock layer. P pictures are not decoded (the thumbnail path only decodes keyframes); multi-slice and Advanced Intra Coding streams report an explicit error instead of a corrupt picture |
 | ASF/WMV3, VC-1 | Keyframe extraction verified against FFmpeg on public test samples at 50.9/50.1 dB PSNR (real samples are not redistributed); B-frames, interlaced and additional profiles remain outside the tested matrix |
+| MPEG-TS + H.264 | Supported: 188-byte packet sync detection, OxideAV MPEG-TS demuxer and the generic H.264 path; keyframe only |
+| WebM + VP8/VP9/AV1 | Not supported (no VP8/VP9/AV1 decoder in this build) |
 | Fragmented MP4 | Not supported (explicit error) |
-| MOV, WebM (VP8/VP9/AV1), MPEG-TS | Not supported |
 
 Symbolic links are listed with their own type and are never followed by the media or
 text preview pipeline; open the link target explicitly with the desktop if a preview

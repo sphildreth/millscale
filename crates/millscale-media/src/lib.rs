@@ -108,18 +108,22 @@ pub enum Container {
     Asf,
     Matroska,
     Avi,
+    MpegTs,
     Unknown,
 }
 
 pub fn sniff(path: &Path) -> Result<Container> {
     use std::io::Read;
     let mut f = std::fs::File::open(path).map_err(|e| MediaError::Io(e.to_string()))?;
-    let mut head = [0u8; 16];
+    let mut head = [0u8; 377];
     let n = f
         .read(&mut head)
         .map_err(|e| MediaError::Io(e.to_string()))?;
     if n < 12 {
         return Err(MediaError::Malformed("file too short".into()));
+    }
+    if n >= 377 && head[0] == 0x47 && head[188] == 0x47 && head[376] == 0x47 {
+        return Ok(Container::MpegTs);
     }
     Ok(if &head[4..8] == b"ftyp" {
         Container::Mp4
@@ -160,7 +164,7 @@ pub fn thumbnail(path: &Path, p: ThumbParams) -> Result<Thumb> {
             Err(_) => generic::decode_keyframe(path, container, p.position_pct)?,
         },
         Container::Asf => asf_wmv::decode_keyframe(path, p.position_pct)?,
-        Container::Matroska | Container::Avi => {
+        Container::Matroska | Container::Avi | Container::MpegTs => {
             generic::decode_keyframe(path, container, p.position_pct)?
         }
         other => return Err(MediaError::Unsupported(format!("container {other:?}"))),

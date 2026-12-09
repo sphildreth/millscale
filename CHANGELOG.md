@@ -12,6 +12,10 @@ in [`design/PACKAGING.md`](design/PACKAGING.md).
 
 ### Added
 
+- **MPEG-TS and MOV thumbnails.** MPEG-TS/H.264 is recognised by its 188-byte
+  packet sync and decoded through the bounded OxideAV path; `.mov` is handled by
+  the existing ISO-BMFF/H.264 path. Both have synthetic fixture tests.
+
 - **Administrator file changes.** **Change permissions/owner as
   administrator…**, **Rename as administrator…**, **Delete as administrator…**,
   **Edit ACL as administrator…** and **Edit extended attribute…** run fixed
