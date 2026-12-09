@@ -27,6 +27,7 @@ pub enum Format {
     Tiff,
     Svg,
     Audio,
+    Jxl,
     Unknown,
 }
 
@@ -41,6 +42,7 @@ impl Format {
             Format::Tiff => "tiff",
             Format::Svg => "svg",
             Format::Audio => "audio",
+            Format::Jxl => "jxl",
             Format::Unknown => "?",
         }
     }
@@ -93,6 +95,19 @@ pub fn probe_path(path: &Path) -> std::io::Result<Probe> {
     {
         return Ok(Probe {
             format: Format::Svg,
+            width,
+            height,
+            orientation: 1,
+            exif_thumb: None,
+        });
+    }
+    if path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("jxl"))
+        && let Some((width, height)) = crate::jxl::probe(path)
+    {
+        return Ok(Probe {
+            format: Format::Jxl,
             width,
             height,
             orientation: 1,

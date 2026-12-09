@@ -18,6 +18,9 @@ in [`design/PACKAGING.md`](design/PACKAGING.md).
   live pyatspi client verified the application, pane rows and selection. Orca
   end-to-end testing remains open.
 
+- **JPEG XL thumbnails.** `.jxl` stills decode through the pure-Rust
+  `jxl-oxide` decoder, bounded to 64 MP and rendered as sRGB ARGB.
+
 - **Audio cover art.** MP3/FLAC/Ogg/Opus/M4A/AAC/WAV/WavPack/APE/MPC/AIFF tags
   are read with the pure-Rust `lofty` crate; an embedded cover is shown as the
   thumbnail/preview. Audio is not decoded or played.

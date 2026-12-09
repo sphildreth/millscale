@@ -15,6 +15,7 @@ decoder path and tests exist.
 | BMP | `.bmp` | Bounded |
 | TIFF | `.tif`, `.tiff` | Bounded |
 | SVG | `.svg` | Pure-Rust `usvg`/`resvg` parse and rasterise; source capped at 8 MiB, external fonts/images are not fetched, output clipped to the thumbnail box |
+| JPEG XL | `.jxl` | Pure-Rust `jxl-oxide`; one still keyframe, bounded to 64 MP, sRGB output |
 
 PNG, WebP, GIF, TIFF and SVG keep straight alpha (`0xAARRGGBB`, cache version 9) and
 composite live over the active theme surface instead of a baked background.
