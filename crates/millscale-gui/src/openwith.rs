@@ -1056,7 +1056,7 @@ mod tests {
         fs::write(
             &script,
             format!(
-                "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\nsync 2>/dev/null || true\n: > '{}'\n",
+                "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\n: > '{}'\n",
                 out.display(),
                 done.display()
             ),
