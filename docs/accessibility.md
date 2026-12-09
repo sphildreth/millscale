@@ -35,9 +35,9 @@ selected row/focus, the status line and an open dialog. A 100k-entry listing is
 not turned into 100k D-Bus nodes; screen readers can read the visible window and
 use Millscale's own navigation for more.
 
-The current adapter is **read-only**: AT-SPI activation actions are not wired
-yet, so Orca users navigate with Millscale's keyboard commands. Orca
-end-to-end verification and AT-SPI action activation remain open.
+AT-SPI **Focus** and **Click** actions are wired: focus moves the active pane
+or row, and click activates the selected row. Other actions are ignored. Orca
+end-to-end verification and the remaining action set are still open.
 
 ## Not supported yet
 

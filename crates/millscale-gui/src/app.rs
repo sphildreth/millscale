@@ -1910,6 +1910,7 @@ pub struct App {
     pub ipc: Option<ipc::Ipc>,
     /// AT-SPI/AccessKit bridge for the custom-painted UI.
     a11y: Option<crate::accessibility::Service>,
+    a11y_actions: Option<std::sync::mpsc::Receiver<crate::accessibility::Request>>,
     a11y_tick: Instant,
     /// One bounded GVFS connect/disconnect is allowed at a time.
     gvfs_busy: bool,
@@ -2229,6 +2230,7 @@ impl App {
             pending_activate: false,
             ipc: None,
             a11y: None,
+            a11y_actions: None,
             a11y_tick: Instant::now(),
             gvfs_busy: false,
             gvfs_id: 0,
@@ -2412,9 +2414,10 @@ impl App {
             let notify: crate::platform::Notify = std::sync::Arc::new(move || waker.wake());
             app.ipc = ipc::serve(notify);
         }
-        let mut a11y = crate::accessibility::Service::new();
+        let (mut a11y, a11y_actions) = crate::accessibility::Service::new();
         a11y.set_bounds(app.x.w, app.x.h);
         app.a11y = Some(a11y);
+        app.a11y_actions = Some(a11y_actions);
         if let Some(marker) = crate::opjournal::take_stale() {
             app.set_msg(
                 &format!(
@@ -16011,7 +16014,43 @@ impl App {
         }
     }
 
+    fn apply_accessibility_action(&mut self, action: crate::accessibility::Request) {
+        use crate::accessibility::Request;
+        let leaves = self.visible_panes();
+        match action {
+            Request::FocusPane(p) => {
+                if let Some(&id) = leaves.get(p) {
+                    self.active = id;
+                    self.invalidate_all();
+                }
+            }
+            Request::FocusRow(p, r) | Request::ClickRow(p, r) => {
+                let Some(&id) = leaves.get(p) else { return };
+                self.active = id;
+                let click = matches!(action, Request::ClickRow(..));
+                if let Some(tab) = self.active_tab_mut()
+                    && tab.len() > 0
+                {
+                    tab.sel = r.min(tab.len() - 1);
+                    tab.select_cursor();
+                }
+                self.invalidate_all();
+                if click {
+                    self.activate_selection();
+                }
+            }
+        }
+    }
+
     fn update_accessibility(&mut self) {
+        let actions: Vec<_> = self
+            .a11y_actions
+            .as_ref()
+            .map(|rx| rx.try_iter().collect())
+            .unwrap_or_default();
+        for action in actions {
+            self.apply_accessibility_action(action);
+        }
         if self.a11y_tick.elapsed() < Duration::from_millis(250) {
             return;
         }
@@ -17221,6 +17260,18 @@ mod tests {
     }
 
     #[test]
+    fn accessibility_focus_action_moves_the_selection() {
+        let mut app = test_app(800, 600);
+        install_many_entries(&mut app, 3);
+        let (tx, rx) = std::sync::mpsc::channel();
+        tx.send(crate::accessibility::Request::FocusRow(0, 2))
+            .unwrap();
+        app.a11y_actions = Some(rx);
+        app.update_accessibility();
+        assert_eq!(app.active_tab().unwrap().sel, 2);
+    }
+
+    #[test]
     fn accessibility_snapshot_projects_the_active_listing() {
         let mut app = test_app(800, 600);
         install_many_entries(&mut app, 3);
@@ -17751,6 +17802,7 @@ mod tests {
             pending_activate: false,
             ipc: None,
             a11y: None,
+            a11y_actions: None,
             a11y_tick: Instant::now(),
             gvfs_busy: false,
             gvfs_id: 0,

@@ -10,11 +10,12 @@
 //! The tree is intentionally a projection, not a second model: row text comes
 //! from the same listing the renderer uses, and focus follows the app cursor.
 
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 
 use accesskit::{
-    ActionHandler, ActionRequest, ActivationHandler, DeactivationHandler, Node, NodeId, Rect, Role,
-    TreeId, TreeInfo, TreeUpdate,
+    Action, ActionHandler, ActionRequest, ActivationHandler, DeactivationHandler, Node, NodeId,
+    Rect, Role, TreeId, TreeInfo, TreeUpdate,
 };
 use nexaccess_unix::Adapter;
 
@@ -55,6 +56,40 @@ const DIALOG: NodeId = NodeId(3);
 const PANE_BASE: u64 = 100;
 const ROW_BASE: u64 = 10_000;
 
+/// A user action requested by assistive technology.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Request {
+    FocusPane(usize),
+    FocusRow(usize, usize),
+    ClickRow(usize, usize),
+}
+
+/// A decoded tree target: pane index within the visible leaves, or a row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Target {
+    Pane(usize),
+    Row(usize, usize),
+}
+
+pub fn target(id: NodeId) -> Option<Target> {
+    let n = id.0;
+    if (PANE_BASE..PANE_BASE + 100).contains(&n) {
+        return Some(Target::Pane((n - PANE_BASE) as usize));
+    }
+    if n >= ROW_BASE + 1_000 {
+        let rel = n - ROW_BASE;
+        let pane = (rel / 1_000) as usize - 1;
+        let row = (rel % 1_000) as usize;
+        return Some(Target::Row(pane, row));
+    }
+    None
+}
+
+/// Decode a row/action target to the visible pane and row index.
+fn row_or_pane(id: NodeId) -> Option<Target> {
+    target(id)
+}
+
 /// Publishes snapshots over the AT-SPI bus through the AccessKit adapter.
 pub struct Service {
     adapter: Adapter,
@@ -62,16 +97,17 @@ pub struct Service {
 }
 
 impl Service {
-    pub fn new() -> Self {
+    pub fn new() -> (Self, Receiver<Request>) {
         let latest = Arc::new(Mutex::new(None));
+        let (tx, rx) = channel();
         let adapter = Adapter::new(
             Activation {
                 latest: latest.clone(),
             },
-            NoActions,
+            Actions(tx),
             NoDeactivation,
         );
-        Self { adapter, latest }
+        (Self { adapter, latest }, rx)
     }
 
     pub fn update(&mut self, snapshot: &Snapshot) {
@@ -103,9 +139,21 @@ impl ActivationHandler for Activation {
     }
 }
 
-struct NoActions;
-impl ActionHandler for NoActions {
-    fn do_action(&mut self, _request: ActionRequest) {}
+struct Actions(Sender<Request>);
+
+impl ActionHandler for Actions {
+    fn do_action(&mut self, request: ActionRequest) {
+        let Some(target) = row_or_pane(request.target_node) else {
+            return;
+        };
+        let req = match (request.action, target) {
+            (Action::Focus, Target::Pane(p)) => Request::FocusPane(p),
+            (Action::Focus, Target::Row(p, r)) => Request::FocusRow(p, r),
+            (Action::Click, Target::Row(p, r)) => Request::ClickRow(p, r),
+            _ => return,
+        };
+        let _ = self.0.send(req);
+    }
 }
 
 struct NoDeactivation;
@@ -146,12 +194,15 @@ pub fn build(s: &Snapshot) -> TreeUpdate {
         children.push(pane_id);
         let mut node = Node::new(Role::List);
         node.set_label(pane.label.clone());
+        node.add_action(Action::Focus);
         let mut row_ids = Vec::new();
         for (ri, row) in pane.rows.iter().take(MAX_ROWS).enumerate() {
             let id = NodeId(ROW_BASE + 1_000 * (pi as u64 + 1) + ri as u64);
             let mut r = Node::new(Role::ListItem);
             r.set_label(row.name.clone());
             r.set_selected(row.selected);
+            r.add_action(Action::Focus);
+            r.add_action(Action::Click);
             nodes.push((id, r));
             row_ids.push(id);
         }
@@ -238,6 +289,8 @@ mod tests {
         let row = node(NodeId(ROW_BASE + 1_000));
         assert_eq!(row.label(), Some("a.txt"));
         assert_eq!(row.is_selected(), Some(true));
+        assert!(row.supports_action(Action::Focus));
+        assert!(row.supports_action(Action::Click));
         assert_eq!(update.focus, NodeId(ROW_BASE + 1_000));
     }
 
