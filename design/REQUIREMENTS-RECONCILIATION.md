@@ -530,9 +530,10 @@ M3 work. Proposed order after the current M1 gates:
 4. **M4:** MS-208 network mounted locations (may be pulled into M3 if MS-032
    isolation evidence lands), MS-209 bounded discovery, MS-210 custom actions.
 
-MS-108 (aggregate memory ceiling) remains an M1 open item and is a prerequisite
-for claiming that XXL thumbnails respect the resource contract under multi-pane
-load. MS-203 remains the Wayland/HiDPI gate.
+MS-108 (aggregate memory ceiling) is implemented under ADR 0013; its tests are
+in `engine::tests` and the acceptance matrix. It is no longer an open item, and
+this paragraph is retained only as the correction. MS-203 remains the
+Wayland/HiDPI gate.
 
 ## 8. Risks and blockers
 
