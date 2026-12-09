@@ -169,6 +169,40 @@ installs the same files under its license/doc directories. The packages are
 byte-reproducible. No package is published or signed by the build scripts;
 publication is a maintainer action.
 
+### Signed third-party channels
+
+`scripts/make-apt-repo.sh` and `scripts/make-dnf-repo.sh` build signed
+apt/dnf repositories from the built `.deb`/`.rpm` using a maintainer-owned
+OpenPGP key. `scripts/check-apt-repo.sh` and `scripts/check-dnf-repo.sh` install,
+validate and remove the package from those repositories in clean containers;
+`scripts/test-signing-key.sh` creates a throwaway test key for CI.
+
+The repositories are not published yet. When the maintainer publishes them, the
+documented setup is:
+
+```bash
+# apt (Debian/Ubuntu)
+curl -fsSL https://download.example.invalid/millscale/RPM-GPG-KEY-millscale.asc \
+  | sudo gpg --dearmor -o /usr/share/keyrings/millscale-archive-keyring.gpg
+echo "deb [signed-by=/usr/share/keyrings/millscale-archive-keyring.gpg] \
+  https://download.example.invalid/millscale/apt stable main" \
+  | sudo tee /etc/apt/sources.list.d/millscale.list
+sudo apt update && sudo apt install millscale
+
+# dnf (Fedora)
+sudo rpm --import https://download.example.invalid/millscale/RPM-GPG-KEY-millscale
+sudo curl -fsSL https://download.example.invalid/millscale/millscale.repo \
+  -o /etc/yum.repos.d/millscale.repo
+sudo dnf install millscale
+```
+
+The key fingerprint and the real host are **not yet published**; the placeholder
+host above is deliberately invalid. COPR/PPA/Flathub publication requires
+maintainer accounts, a signing key and explicit authorization
+(`design/development/DISTRIBUTION-DECISION.md`), and is not performed by these
+scripts. Flatpak manifest: `contrib/flatpak/org.millscale.Millscale.json`;
+COPR/PPA notes: `contrib/copr/README.md`, `contrib/ppa/README.md`.
+
 ### Distribution source packages
 
 Build one offline source tarball with the vendored crates and a

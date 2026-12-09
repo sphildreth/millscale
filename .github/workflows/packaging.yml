@@ -21,7 +21,7 @@ jobs:
           DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
             build-essential debhelper cargo rustc dpkg-dev lintian ca-certificates curl git \
             libwayland-dev libxkbcommon-dev pkg-config desktop-file-utils appstream \
-            fonts-dejavu-core
+            apt-utils gnupg fonts-dejavu-core
       - uses: actions/checkout@v4
       - name: Mark checkout safe for git
         run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
@@ -36,6 +36,13 @@ jobs:
         run: |
           . "$HOME/.cargo/env"
           bash scripts/check-packaging-deb.sh
+      - name: Signed apt channel smoke
+        shell: bash
+        run: |
+          export GNUPGHOME=/tmp/millscale-gnupg
+          key=$(bash scripts/test-signing-key.sh)
+          GPG_KEY_ID="$key" bash scripts/make-apt-repo.sh
+          REPO="$PWD/dist/channels/apt" bash scripts/check-apt-repo.sh
 
   rpm:
     runs-on: ubuntu-24.04
@@ -46,9 +53,16 @@ jobs:
         run: |
           dnf install -y git tar gzip rpm-build cargo rust gcc gcc-c++ make \
             pkgconf-pkg-config wayland-devel libxkbcommon-devel ca-certificates \
-            desktop-file-utils appstream dejavu-sans-fonts
+            desktop-file-utils appstream createrepo_c rpm-sign gnupg2 dejavu-sans-fonts
       - uses: actions/checkout@v4
       - name: Mark checkout safe for git
         run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
       - name: Build, install, validate and remove the RPM
         run: bash scripts/check-packaging-rpm.sh
+      - name: Signed dnf channel smoke
+        shell: bash
+        run: |
+          export GNUPGHOME=/tmp/millscale-gnupg
+          key=$(bash scripts/test-signing-key.sh)
+          GPG_KEY_ID="$key" bash scripts/make-dnf-repo.sh
+          REPO="$PWD/dist/channels/dnf" bash scripts/check-dnf-repo.sh

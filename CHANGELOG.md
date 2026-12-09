@@ -12,6 +12,12 @@ in [`design/PACKAGING.md`](design/PACKAGING.md).
 
 ### Added
 
+- **Signed channel automation.** `scripts/make-apt-repo.sh` and
+  `scripts/make-dnf-repo.sh` build signed apt/dnf repositories from the package
+  artifacts; container checks install, validate and remove from them. A Flatpak
+  manifest and COPR/PPA notes are included. Public hosting, key fingerprint and
+  Flathub/COPR/PPA accounts remain maintainer-gated and are not published.
+
 - **Removable devices, phones and cameras.** The Devices sidebar now includes
   removable media and GVFS MTP/PTP volumes discovered from `lsblk` and
   `gio mount -li`, with Mount/Unmount/Eject commands through udisks2 or GVFS.

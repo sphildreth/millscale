@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# Create a throwaway OpenPGP key in $GNUPGHOME for channel-repository tests.
+# Prints the key ID on stdout. Never use this key for a real release.
+set -euo pipefail
+[ -n "${GNUPGHOME:-}" ] || { echo "set GNUPGHOME to a disposable directory" >&2; exit 2; }
+mkdir -p "$GNUPGHOME"
+chmod 700 "$GNUPGHOME"
+if ! gpg --batch --list-secret-keys --with-colons 2>/dev/null | grep -q '^sec:'; then
+  gpg --batch --passphrase '' --quick-gen-key \
+    'Millscale Channel Test <test@example.invalid>' default default never >/dev/null 2>&1
+fi
+gpg --list-secret-keys --with-colons 2>/dev/null | awk -F: '/^sec/{print $5; exit}'
