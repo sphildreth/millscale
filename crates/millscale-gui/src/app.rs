@@ -13159,6 +13159,17 @@ impl App {
                     self.fs_dirty.entry(p).or_insert_with(Instant::now);
                 }
             }
+            Msg::WorkerFailed { pool, detail } => {
+                self.set_msg(&format!("Background {pool} worker failed: {detail}"), true);
+            }
+            Msg::WorkerStalled { pool, seconds } => {
+                self.set_msg(
+                    &format!(
+                        "Background {pool} worker has been busy for {seconds}s; press Ctrl+R to retry or restart Millscale"
+                    ),
+                    true,
+                );
+            }
             Msg::Action { result } => match result {
                 crate::actions::ActionOutcome::Exited {
                     code: Some(0),
@@ -14879,6 +14890,26 @@ mod tests {
             0,
             "Type sorting depends on filename extension, not statx"
         );
+    }
+
+    #[test]
+    fn worker_failure_and_stall_are_reported_without_panicking() {
+        let mut app = test_app(1200, 800);
+        app.handle_msg(crate::work::Msg::WorkerFailed {
+            pool: "scan",
+            detail: "boom".into(),
+        });
+        let (text, error) = app.status_text().expect("failure status");
+        assert!(text.contains("scan") && text.contains("boom"), "{text}");
+        assert!(error);
+
+        app.handle_msg(crate::work::Msg::WorkerStalled {
+            pool: "metadata",
+            seconds: 301,
+        });
+        let (text, error) = app.status_text().expect("stall status");
+        assert!(text.contains("metadata") && text.contains("301"), "{text}");
+        assert!(error);
     }
 
     #[test]

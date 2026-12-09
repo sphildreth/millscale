@@ -74,8 +74,11 @@ or publish crates during foundation work.
   video decodes run in a same-binary Rust worker process with kernel limits, a
   wall-clock deadline, bounded IPC and kill/reap/restart recovery; no separately
   installed tools. The release profile uses `panic=unwind`; process isolation, not
-  `catch_unwind`, is the containment boundary. Enforce hard limits and safe worker
-  recovery before claiming hostile-input safety.
+  `catch_unwind`, is the containment boundary for untrusted media. GUI-owned
+  scan/metadata/preview/operation threads are a separate boundary: they catch
+  panics, tolerate poisoned channels and report a stall, but a blocked kernel call
+  is not preempted. Enforce hard limits and safe worker recovery before claiming
+  hostile-input safety.
 - Missing/unsupported/corrupt/budget-limited/cancelled/transient are distinct states.
   Retry transient failures with bounded backoff. Never retry indefinitely at idle.
 

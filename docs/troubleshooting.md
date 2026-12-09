@@ -172,6 +172,19 @@ effective on a Millscale-owned cache.
 - The F-key strip, diagnostics sampling and sidebar devices do not poll the
   filesystem continuously; there is no background indexer.
 
+## A background worker failed
+
+Directory scans, metadata batches, previews and file operations run on
+GUI-owned threads. A panic in one of those threads is caught and reported in
+the status bar; it does not abort the process, and the pool's remaining workers
+keep serving requests. A request that stays inside the kernel for more than
+five minutes is reported as stalled instead of waiting silently. Linux cannot
+preempt a blocked syscall, so closing and reopening the tab (or restarting
+Millscale) is the recovery path if every worker is stuck.
+
+This is containment for programming faults, not a hostile-input boundary.
+Untrusted media still runs in the isolated decoder process described below.
+
 ## A worker was terminated / restarted
 
 Decoding runs in an isolated child process. A malformed or hostile file that hangs,

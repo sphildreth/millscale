@@ -12,6 +12,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt, symlink};
+use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -525,11 +526,57 @@ pub fn start_with_waker(
 ) -> Handle {
     let cancel = Arc::new(AtomicBool::new(false));
     let c = cancel.clone();
-    std::thread::Builder::new()
-        .name("ms-file-op".into())
-        .spawn(move || run(plan, tx, c, notify))
-        .expect("spawn file-operation worker");
+    let fail = tx.clone();
+    let fail_notify = notify.clone();
+    spawn_op("ms-file-op", fail, fail_notify, move || {
+        run(plan, tx, c, notify)
+    });
     Handle { cancel }
+}
+
+/// Start one operation worker without letting a panic or a failed spawn take
+/// the process down or leave the progress overlay permanently open. The
+/// worker's own terminal message is unchanged; this only adds a failure path.
+fn spawn_op<F>(
+    name: &'static str,
+    fail: Sender<Msg>,
+    notify: Option<crate::platform::Notify>,
+    body: F,
+) where
+    F: FnOnce() + Send + 'static,
+{
+    let fail_in = fail.clone();
+    let wake = notify.clone();
+    let spawned = std::thread::Builder::new()
+        .name(name.into())
+        .spawn(move || {
+            let outcome = panic::catch_unwind(AssertUnwindSafe(body));
+            if let Err(payload) = outcome {
+                let detail = if let Some(text) = payload.downcast_ref::<&str>() {
+                    (*text).to_string()
+                } else if let Some(text) = payload.downcast_ref::<String>() {
+                    text.clone()
+                } else {
+                    "unknown panic".to_string()
+                };
+                let _ = fail_in.send(Msg::Failed {
+                    error: format!("{name} worker panicked: {detail}"),
+                    journal: Journal::default(),
+                });
+                if let Some(n) = &wake {
+                    n();
+                }
+            }
+        });
+    if let Err(e) = spawned {
+        let _ = fail.send(Msg::Failed {
+            error: format!("cannot start {name} worker: {e}"),
+            journal: Journal::default(),
+        });
+        if let Some(n) = &notify {
+            n();
+        }
+    }
 }
 
 fn run(
@@ -2201,58 +2248,57 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
 /// a trashed file.
 pub fn start_trash_list(tx: Sender<Msg>) -> Handle {
     let cancel = Arc::new(AtomicBool::new(false));
-    std::thread::Builder::new()
-        .name("ms-trash-list".into())
-        .spawn(move || {
-            let result: Result<(Vec<TrashEntry>, usize), String> = {
-                let mut out = Vec::new();
-                let mut malformed = 0usize;
-                for root in trash_roots() {
-                    let files = root.join("files");
-                    let info = root.join("info");
-                    let Ok(rd) = fs::read_dir(&files) else {
+    let fail = tx.clone();
+    spawn_op("ms-trash-list", fail, None, move || {
+        let result: Result<(Vec<TrashEntry>, usize), String> = {
+            let mut out = Vec::new();
+            let mut malformed = 0usize;
+            for root in trash_roots() {
+                let files = root.join("files");
+                let info = root.join("info");
+                let Ok(rd) = fs::read_dir(&files) else {
+                    continue;
+                };
+                for entry in rd.flatten() {
+                    if out.len() >= 10_000 {
+                        break;
+                    }
+                    let name = entry.file_name().to_string_lossy().to_string();
+                    let info_path = info.join(format!("{name}.trashinfo"));
+                    let Some(original) = read_trash_original(&info_path) else {
+                        malformed += 1;
                         continue;
                     };
-                    for entry in rd.flatten() {
-                        if out.len() >= 10_000 {
-                            break;
-                        }
-                        let name = entry.file_name().to_string_lossy().to_string();
-                        let info_path = info.join(format!("{name}.trashinfo"));
-                        let Some(original) = read_trash_original(&info_path) else {
-                            malformed += 1;
-                            continue;
-                        };
-                        let date = read_info_limited(&info_path)
-                            .and_then(|t| {
-                                t.lines()
-                                    .find(|l| l.starts_with("DeletionDate="))
-                                    .map(|l| normalize_trash_date(&l[13..]))
-                            })
-                            .unwrap_or_default();
-                        let size = fs::symlink_metadata(entry.path())
-                            .map(|m| if m.is_dir() { 0 } else { m.len() })
-                            .unwrap_or(0);
-                        out.push(TrashEntry {
-                            name,
-                            path: entry.path(),
-                            info: info_path,
-                            raw_original: original.to_str().is_none(),
-                            original,
-                            date,
-                            size,
-                            restore_prefix: restore_prefix_for(&root),
-                        });
-                    }
+                    let date = read_info_limited(&info_path)
+                        .and_then(|t| {
+                            t.lines()
+                                .find(|l| l.starts_with("DeletionDate="))
+                                .map(|l| normalize_trash_date(&l[13..]))
+                        })
+                        .unwrap_or_default();
+                    let size = fs::symlink_metadata(entry.path())
+                        .map(|m| if m.is_dir() { 0 } else { m.len() })
+                        .unwrap_or(0);
+                    out.push(TrashEntry {
+                        name,
+                        path: entry.path(),
+                        info: info_path,
+                        raw_original: original.to_str().is_none(),
+                        original,
+                        date,
+                        size,
+                        restore_prefix: restore_prefix_for(&root),
+                    });
                 }
-                out.sort_by(|a, b| {
-                    trash_date_key(&b.date)
-                        .cmp(&trash_date_key(&a.date))
-                        .then_with(|| a.name.cmp(&b.name))
-                });
-                Ok((out, malformed))
-            };
-            let (entries, error) = match result {
+            }
+            out.sort_by(|a, b| {
+                trash_date_key(&b.date)
+                    .cmp(&trash_date_key(&a.date))
+                    .then_with(|| a.name.cmp(&b.name))
+            });
+            Ok((out, malformed))
+        };
+        let (entries, error) = match result {
                 Ok((v, malformed)) => (
                     v,
                     (malformed > 0).then(|| {
@@ -2261,9 +2307,8 @@ pub fn start_trash_list(tx: Sender<Msg>) -> Handle {
                 ),
                 Err(e) => (Vec::new(), Some(e)),
             };
-            let _ = tx.send(Msg::TrashEntries { entries, error });
-        })
-        .expect("spawn trash-list worker");
+        let _ = tx.send(Msg::TrashEntries { entries, error });
+    });
     Handle { cancel }
 }
 
@@ -2333,107 +2378,105 @@ fn validate_restore_path(original: &Path, prefix: Option<&Path>) -> Result<(), S
 pub fn start_trash_restore(entries: Vec<TrashEntry>, tx: Sender<Msg>) -> Handle {
     let cancel = Arc::new(AtomicBool::new(false));
     let c = cancel.clone();
-    std::thread::Builder::new()
-        .name("ms-trash-restore".into())
-        .spawn(move || {
-            let mut done = 0usize;
-            for (i, entry) in entries.into_iter().enumerate() {
-                if c.load(Ordering::Relaxed) {
+    let fail = tx.clone();
+    spawn_op("ms-trash-restore", fail, None, move || {
+        let mut done = 0usize;
+        for (i, entry) in entries.into_iter().enumerate() {
+            if c.load(Ordering::Relaxed) {
+                let _ = tx.send(Msg::Cancelled {
+                    journal: Journal::default(),
+                });
+                return;
+            }
+            let _ = tx.send(Msg::Progress {
+                done: i as u32,
+                total: 1,
+                current: entry.original.display().to_string(),
+            });
+            if let Err(reason) =
+                validate_restore_path(&entry.original, entry.restore_prefix.as_deref())
+            {
+                let _ = tx.send(Msg::Failed {
+                    error: format!("refusing to restore {}: {reason}", entry.name),
+                    journal: Journal::default(),
+                });
+                return;
+            }
+            let parent = entry.original.parent().unwrap_or_else(|| Path::new("/"));
+            let conflict = fs::symlink_metadata(&entry.original).is_ok();
+            let mut target = entry.original.clone();
+            if conflict {
+                let (ptx, prx) = mpsc::channel();
+                if tx
+                    .send(Msg::NeedPolicy {
+                        conflicts: vec![entry.original.clone()],
+                        responder: ptx,
+                    })
+                    .is_err()
+                {
                     let _ = tx.send(Msg::Cancelled {
                         journal: Journal::default(),
                     });
                     return;
                 }
-                let _ = tx.send(Msg::Progress {
-                    done: i as u32,
-                    total: 1,
-                    current: entry.original.display().to_string(),
-                });
-                if let Err(reason) =
-                    validate_restore_path(&entry.original, entry.restore_prefix.as_deref())
-                {
-                    let _ = tx.send(Msg::Failed {
-                        error: format!("refusing to restore {}: {reason}", entry.name),
-                        journal: Journal::default(),
-                    });
-                    return;
-                }
-                let parent = entry.original.parent().unwrap_or_else(|| Path::new("/"));
-                let conflict = fs::symlink_metadata(&entry.original).is_ok();
-                let mut target = entry.original.clone();
-                if conflict {
-                    let (ptx, prx) = mpsc::channel();
-                    if tx
-                        .send(Msg::NeedPolicy {
-                            conflicts: vec![entry.original.clone()],
-                            responder: ptx,
-                        })
-                        .is_err()
-                    {
+                match prx.recv() {
+                    Ok(Policy::Cancel) | Err(_) => {
                         let _ = tx.send(Msg::Cancelled {
                             journal: Journal::default(),
                         });
                         return;
                     }
-                    match prx.recv() {
-                        Ok(Policy::Cancel) | Err(_) => {
-                            let _ = tx.send(Msg::Cancelled {
-                                journal: Journal::default(),
-                            });
-                            return;
-                        }
-                        Ok(Policy::Skip) => continue,
-                        Ok(Policy::KeepBoth) => target = unique_path(&entry.original),
-                        Ok(Policy::Replace) => {}
-                    }
-                }
-                if let Err(e) = fs::create_dir_all(parent) {
-                    let _ = tx.send(Msg::Failed {
-                        error: e.to_string(),
-                        journal: Journal::default(),
-                    });
-                    return;
-                }
-                if fs::symlink_metadata(&target).is_ok()
-                    && let Err(e) = remove_path(&target)
-                {
-                    let _ = tx.send(Msg::Failed {
-                        error: match e {
-                            OpError::Failed(s) | OpError::Refused(s) => s,
-                            OpError::Cancelled => "cancelled".into(),
-                        },
-                        journal: Journal::default(),
-                    });
-                    return;
-                }
-                match fs::rename(&entry.path, &target) {
-                    Ok(()) => {
-                        let _ = fs::remove_file(&entry.info);
-                        done += 1;
-                    }
-                    Err(e) => {
-                        // Cross-device fallback is deliberately not used: the
-                        // source is already in the trash and a partial copy must
-                        // not look like a successful restore.
-                        let _ = tx.send(Msg::Failed {
-                            error: format!("cannot restore {}: {e}", entry.original.display()),
-                            journal: Journal::default(),
-                        });
-                        return;
-                    }
+                    Ok(Policy::Skip) => continue,
+                    Ok(Policy::KeepBoth) => target = unique_path(&entry.original),
+                    Ok(Policy::Replace) => {}
                 }
             }
-            let _ = tx.send(Msg::Done {
-                summary: Summary {
-                    completed: done,
-                    skipped: 0,
-                    bytes: 0,
-                    ..Summary::default()
-                },
-                journal: Journal::default(),
-            });
-        })
-        .expect("spawn trash-restore worker");
+            if let Err(e) = fs::create_dir_all(parent) {
+                let _ = tx.send(Msg::Failed {
+                    error: e.to_string(),
+                    journal: Journal::default(),
+                });
+                return;
+            }
+            if fs::symlink_metadata(&target).is_ok()
+                && let Err(e) = remove_path(&target)
+            {
+                let _ = tx.send(Msg::Failed {
+                    error: match e {
+                        OpError::Failed(s) | OpError::Refused(s) => s,
+                        OpError::Cancelled => "cancelled".into(),
+                    },
+                    journal: Journal::default(),
+                });
+                return;
+            }
+            match fs::rename(&entry.path, &target) {
+                Ok(()) => {
+                    let _ = fs::remove_file(&entry.info);
+                    done += 1;
+                }
+                Err(e) => {
+                    // Cross-device fallback is deliberately not used: the
+                    // source is already in the trash and a partial copy must
+                    // not look like a successful restore.
+                    let _ = tx.send(Msg::Failed {
+                        error: format!("cannot restore {}: {e}", entry.original.display()),
+                        journal: Journal::default(),
+                    });
+                    return;
+                }
+            }
+        }
+        let _ = tx.send(Msg::Done {
+            summary: Summary {
+                completed: done,
+                skipped: 0,
+                bytes: 0,
+                ..Summary::default()
+            },
+            journal: Journal::default(),
+        });
+    });
     Handle { cancel }
 }
 
@@ -2441,46 +2484,44 @@ pub fn start_trash_restore(entries: Vec<TrashEntry>, tx: Sender<Msg>) -> Handle 
 pub fn start_trash_delete(entries: Vec<TrashEntry>, tx: Sender<Msg>) -> Handle {
     let cancel = Arc::new(AtomicBool::new(false));
     let c = cancel.clone();
-    std::thread::Builder::new()
-        .name("ms-trash-delete".into())
-        .spawn(move || {
-            let mut done = 0usize;
-            for (i, entry) in entries.into_iter().enumerate() {
-                if c.load(Ordering::Relaxed) {
-                    let _ = tx.send(Msg::Cancelled {
-                        journal: Journal::default(),
-                    });
-                    return;
-                }
-                let _ = tx.send(Msg::Progress {
-                    done: i as u32,
-                    total: 1,
-                    current: entry.name.clone(),
+    let fail = tx.clone();
+    spawn_op("ms-trash-delete", fail, None, move || {
+        let mut done = 0usize;
+        for (i, entry) in entries.into_iter().enumerate() {
+            if c.load(Ordering::Relaxed) {
+                let _ = tx.send(Msg::Cancelled {
+                    journal: Journal::default(),
                 });
-                if let Err(e) = remove_path(&entry.path) {
-                    let _ = tx.send(Msg::Failed {
-                        error: match e {
-                            OpError::Failed(s) | OpError::Refused(s) => s,
-                            OpError::Cancelled => "cancelled".into(),
-                        },
-                        journal: Journal::default(),
-                    });
-                    return;
-                }
-                let _ = fs::remove_file(&entry.info);
-                done += 1;
+                return;
             }
-            let _ = tx.send(Msg::Done {
-                summary: Summary {
-                    completed: done,
-                    skipped: 0,
-                    bytes: 0,
-                    ..Summary::default()
-                },
-                journal: Journal::default(),
+            let _ = tx.send(Msg::Progress {
+                done: i as u32,
+                total: 1,
+                current: entry.name.clone(),
             });
-        })
-        .expect("spawn trash-delete worker");
+            if let Err(e) = remove_path(&entry.path) {
+                let _ = tx.send(Msg::Failed {
+                    error: match e {
+                        OpError::Failed(s) | OpError::Refused(s) => s,
+                        OpError::Cancelled => "cancelled".into(),
+                    },
+                    journal: Journal::default(),
+                });
+                return;
+            }
+            let _ = fs::remove_file(&entry.info);
+            done += 1;
+        }
+        let _ = tx.send(Msg::Done {
+            summary: Summary {
+                completed: done,
+                skipped: 0,
+                bytes: 0,
+                ..Summary::default()
+            },
+            journal: Journal::default(),
+        });
+    });
     Handle { cancel }
 }
 
@@ -2492,97 +2533,95 @@ pub fn start_trash_restore_to(
 ) -> Handle {
     let cancel = Arc::new(AtomicBool::new(false));
     let c = cancel.clone();
-    std::thread::Builder::new()
-        .name("ms-trash-restore-to".into())
-        .spawn(move || {
-            let mut done = 0usize;
-            for (i, entry) in entries.into_iter().enumerate() {
-                if c.load(Ordering::Relaxed) {
+    let fail = tx.clone();
+    spawn_op("ms-trash-restore-to", fail, None, move || {
+        let mut done = 0usize;
+        for (i, entry) in entries.into_iter().enumerate() {
+            if c.load(Ordering::Relaxed) {
+                let _ = tx.send(Msg::Cancelled {
+                    journal: Journal::default(),
+                });
+                return;
+            }
+            let _ = tx.send(Msg::Progress {
+                done: i as u32,
+                total: 1,
+                current: entry.name.clone(),
+            });
+            let name = entry
+                .path
+                .file_name()
+                .map(|s| s.to_os_string())
+                .unwrap_or_else(|| "restored".into());
+            let mut target = dest_dir.join(name);
+            if fs::symlink_metadata(&target).is_ok() {
+                let (ptx, prx) = mpsc::channel();
+                if tx
+                    .send(Msg::NeedPolicy {
+                        conflicts: vec![target.clone()],
+                        responder: ptx,
+                    })
+                    .is_err()
+                {
                     let _ = tx.send(Msg::Cancelled {
                         journal: Journal::default(),
                     });
                     return;
                 }
-                let _ = tx.send(Msg::Progress {
-                    done: i as u32,
-                    total: 1,
-                    current: entry.name.clone(),
-                });
-                let name = entry
-                    .path
-                    .file_name()
-                    .map(|s| s.to_os_string())
-                    .unwrap_or_else(|| "restored".into());
-                let mut target = dest_dir.join(name);
-                if fs::symlink_metadata(&target).is_ok() {
-                    let (ptx, prx) = mpsc::channel();
-                    if tx
-                        .send(Msg::NeedPolicy {
-                            conflicts: vec![target.clone()],
-                            responder: ptx,
-                        })
-                        .is_err()
-                    {
+                match prx.recv() {
+                    Ok(Policy::Cancel) | Err(_) => {
                         let _ = tx.send(Msg::Cancelled {
                             journal: Journal::default(),
                         });
                         return;
                     }
-                    match prx.recv() {
-                        Ok(Policy::Cancel) | Err(_) => {
-                            let _ = tx.send(Msg::Cancelled {
+                    Ok(Policy::Skip) => continue,
+                    Ok(Policy::KeepBoth) => target = unique_path(&target),
+                    Ok(Policy::Replace) => {
+                        if let Err(e) = remove_path(&target) {
+                            let _ = tx.send(Msg::Failed {
+                                error: match e {
+                                    OpError::Failed(s) | OpError::Refused(s) => s,
+                                    OpError::Cancelled => "cancelled".into(),
+                                },
                                 journal: Journal::default(),
                             });
                             return;
                         }
-                        Ok(Policy::Skip) => continue,
-                        Ok(Policy::KeepBoth) => target = unique_path(&target),
-                        Ok(Policy::Replace) => {
-                            if let Err(e) = remove_path(&target) {
-                                let _ = tx.send(Msg::Failed {
-                                    error: match e {
-                                        OpError::Failed(s) | OpError::Refused(s) => s,
-                                        OpError::Cancelled => "cancelled".into(),
-                                    },
-                                    journal: Journal::default(),
-                                });
-                                return;
-                            }
-                        }
                     }
                 }
-                if let Err(e) = fs::create_dir_all(&dest_dir) {
+            }
+            if let Err(e) = fs::create_dir_all(&dest_dir) {
+                let _ = tx.send(Msg::Failed {
+                    error: e.to_string(),
+                    journal: Journal::default(),
+                });
+                return;
+            }
+            match fs::rename(&entry.path, &target) {
+                Ok(()) => {
+                    let _ = fs::remove_file(&entry.info);
+                    done += 1;
+                }
+                Err(e) => {
                     let _ = tx.send(Msg::Failed {
-                        error: e.to_string(),
+                        error: format!("cannot restore {}: {e}", entry.name),
                         journal: Journal::default(),
                     });
                     return;
                 }
-                match fs::rename(&entry.path, &target) {
-                    Ok(()) => {
-                        let _ = fs::remove_file(&entry.info);
-                        done += 1;
-                    }
-                    Err(e) => {
-                        let _ = tx.send(Msg::Failed {
-                            error: format!("cannot restore {}: {e}", entry.name),
-                            journal: Journal::default(),
-                        });
-                        return;
-                    }
-                }
             }
-            let _ = tx.send(Msg::Done {
-                summary: Summary {
-                    completed: done,
-                    skipped: 0,
-                    bytes: 0,
-                    ..Summary::default()
-                },
-                journal: Journal::default(),
-            });
-        })
-        .expect("spawn trash-restore-to worker");
+        }
+        let _ = tx.send(Msg::Done {
+            summary: Summary {
+                completed: done,
+                skipped: 0,
+                bytes: 0,
+                ..Summary::default()
+            },
+            journal: Journal::default(),
+        });
+    });
     Handle { cancel }
 }
 
@@ -2654,47 +2693,45 @@ fn empty_trash_contents(root: &Path, cancel: &AtomicBool) -> Result<usize, Strin
 pub fn start_empty_trash(tx: Sender<Msg>) -> Handle {
     let cancel = Arc::new(AtomicBool::new(false));
     let c = cancel.clone();
-    std::thread::Builder::new()
-        .name("ms-trash-empty".into())
-        .spawn(move || {
-            let result = (|| -> Result<usize, String> {
-                // Empty Trash is intentionally home-only. Mounted trash roots are
-                // browsable and can be emptied item-by-item; a single button must
-                // not silently sweep unrelated mounted filesystems (incident
-                // 2026-11-29: the pre-fix implementation swept every reachable
-                // mount and destroyed data on /mnt/incoming).
-                let root = trash_root().map_err(|e| match e {
-                    OpError::Failed(s) | OpError::Refused(s) => s,
-                    OpError::Cancelled => "cancelled".into(),
-                })?;
-                empty_trash_contents(&root, &c)
-            })();
-            match result {
-                Ok(n) => {
-                    let _ = tx.send(Msg::Done {
-                        summary: Summary {
-                            completed: n,
-                            skipped: 0,
-                            bytes: 0,
-                            ..Summary::default()
-                        },
-                        journal: Journal::default(),
-                    });
-                }
-                Err(e) if e == "cancelled" => {
-                    let _ = tx.send(Msg::Cancelled {
-                        journal: Journal::default(),
-                    });
-                }
-                Err(e) => {
-                    let _ = tx.send(Msg::Failed {
-                        error: e,
-                        journal: Journal::default(),
-                    });
-                }
+    let fail = tx.clone();
+    spawn_op("ms-trash-empty", fail, None, move || {
+        let result = (|| -> Result<usize, String> {
+            // Empty Trash is intentionally home-only. Mounted trash roots are
+            // browsable and can be emptied item-by-item; a single button must
+            // not silently sweep unrelated mounted filesystems (incident
+            // 2026-11-29: the pre-fix implementation swept every reachable
+            // mount and destroyed data on /mnt/incoming).
+            let root = trash_root().map_err(|e| match e {
+                OpError::Failed(s) | OpError::Refused(s) => s,
+                OpError::Cancelled => "cancelled".into(),
+            })?;
+            empty_trash_contents(&root, &c)
+        })();
+        match result {
+            Ok(n) => {
+                let _ = tx.send(Msg::Done {
+                    summary: Summary {
+                        completed: n,
+                        skipped: 0,
+                        bytes: 0,
+                        ..Summary::default()
+                    },
+                    journal: Journal::default(),
+                });
             }
-        })
-        .expect("spawn trash-empty worker");
+            Err(e) if e == "cancelled" => {
+                let _ = tx.send(Msg::Cancelled {
+                    journal: Journal::default(),
+                });
+            }
+            Err(e) => {
+                let _ = tx.send(Msg::Failed {
+                    error: e,
+                    journal: Journal::default(),
+                });
+            }
+        }
+    });
     Handle { cancel }
 }
 
@@ -2708,34 +2745,32 @@ const ARCHIVE_LIST_MAX: usize = 10_000;
 pub fn start_archive_list(archive: PathBuf, token: u64, tx: Sender<Msg>) -> Handle {
     let cancel = Arc::new(AtomicBool::new(false));
     let c = cancel.clone();
-    std::thread::Builder::new()
-        .name("ms-archive-list".into())
-        .spawn(move || {
-            let before = archive_identity(&archive);
-            let result = list_archive(&archive, &c);
-            let after = archive_identity(&archive);
-            let (entries, truncated, error) = if before != after {
-                (
-                    Vec::new(),
-                    false,
-                    Some("archive changed while it was being read".into()),
-                )
-            } else {
-                match result {
-                    Ok((entries, truncated)) => (entries, truncated, None),
-                    Err(e) => (Vec::new(), false, Some(e)),
-                }
-            };
-            let _ = tx.send(Msg::ArchiveListing {
-                archive,
-                token,
-                identity: after,
-                entries,
-                truncated,
-                error,
-            });
-        })
-        .expect("spawn archive-list worker");
+    let fail = tx.clone();
+    spawn_op("ms-archive-list", fail, None, move || {
+        let before = archive_identity(&archive);
+        let result = list_archive(&archive, &c);
+        let after = archive_identity(&archive);
+        let (entries, truncated, error) = if before != after {
+            (
+                Vec::new(),
+                false,
+                Some("archive changed while it was being read".into()),
+            )
+        } else {
+            match result {
+                Ok((entries, truncated)) => (entries, truncated, None),
+                Err(e) => (Vec::new(), false, Some(e)),
+            }
+        };
+        let _ = tx.send(Msg::ArchiveListing {
+            archive,
+            token,
+            identity: after,
+            entries,
+            truncated,
+            error,
+        });
+    });
     Handle { cancel }
 }
 
@@ -2756,23 +2791,21 @@ pub fn start_archive_preview(
 ) -> Handle {
     let cancel = Arc::new(AtomicBool::new(false));
     let c = cancel.clone();
-    std::thread::Builder::new()
-        .name("ms-archive-preview".into())
-        .spawn(move || {
-            let result = if c.load(Ordering::Relaxed) {
-                Err("cancelled".into())
-            } else if identity.is_some() && archive_identity(&archive) != identity {
-                Err("archive changed since it was listed".into())
-            } else {
-                preview_entry(&archive, index, &name)
-            };
-            let _ = tx.send(Msg::ArchivePreview {
-                token,
-                index,
-                result,
-            });
-        })
-        .expect("spawn archive-preview worker");
+    let fail = tx.clone();
+    spawn_op("ms-archive-preview", fail, None, move || {
+        let result = if c.load(Ordering::Relaxed) {
+            Err("cancelled".into())
+        } else if identity.is_some() && archive_identity(&archive) != identity {
+            Err("archive changed since it was listed".into())
+        } else {
+            preview_entry(&archive, index, &name)
+        };
+        let _ = tx.send(Msg::ArchivePreview {
+            token,
+            index,
+            result,
+        });
+    });
     Handle { cancel }
 }
 
@@ -2978,69 +3011,67 @@ pub fn start_journal(
 ) -> Handle {
     let cancel = Arc::new(AtomicBool::new(false));
     let c = cancel.clone();
-    std::thread::Builder::new()
-        .name("ms-file-journal".into())
-        .spawn(move || {
-            let total = match direction {
-                Direction::Undo => entry.undo.len(),
-                Direction::Redo => entry.redo.len(),
-            };
-            let verb = if direction == Direction::Undo {
-                "Undoing"
-            } else {
-                "Redoing"
-            };
-            let mut completed = 0usize;
-            let mut error = None;
-            let mut entry = entry;
-            if direction == Direction::Undo {
-                for i in 0..entry.undo.len() {
-                    if c.load(Ordering::Relaxed) {
-                        error = Some("cancelled".into());
-                        break;
-                    }
-                    let _ = tx.send(Msg::Progress {
-                        done: completed as u32,
-                        total: total as u32,
-                        current: format!("{verb} {}…", entry.label),
-                    });
-                    let action = &entry.undo[entry.undo.len() - 1 - i];
-                    if let Err(e) = undo_one(action) {
-                        error = Some(e);
-                        break;
-                    }
-                    completed += 1;
+    let fail = tx.clone();
+    spawn_op("ms-file-journal", fail, None, move || {
+        let total = match direction {
+            Direction::Undo => entry.undo.len(),
+            Direction::Redo => entry.redo.len(),
+        };
+        let verb = if direction == Direction::Undo {
+            "Undoing"
+        } else {
+            "Redoing"
+        };
+        let mut completed = 0usize;
+        let mut error = None;
+        let mut entry = entry;
+        if direction == Direction::Undo {
+            for i in 0..entry.undo.len() {
+                if c.load(Ordering::Relaxed) {
+                    error = Some("cancelled".into());
+                    break;
                 }
-            } else {
-                for i in 0..entry.redo.len() {
-                    if c.load(Ordering::Relaxed) {
-                        error = Some("cancelled".into());
-                        break;
-                    }
-                    let _ = tx.send(Msg::Progress {
-                        done: completed as u32,
-                        total: total as u32,
-                        current: format!("{verb} {}…", entry.label),
-                    });
-                    let action = entry.redo[i].clone();
-                    if let Err(e) = redo_one(&action, &mut entry, i) {
-                        error = Some(e);
-                        break;
-                    }
-                    completed += 1;
+                let _ = tx.send(Msg::Progress {
+                    done: completed as u32,
+                    total: total as u32,
+                    current: format!("{verb} {}…", entry.label),
+                });
+                let action = &entry.undo[entry.undo.len() - 1 - i];
+                if let Err(e) = undo_one(action) {
+                    error = Some(e);
+                    break;
                 }
+                completed += 1;
             }
-            let _ = tx.send(Msg::JournalDone {
-                direction,
-                entry,
-                completed,
-                error,
-            });
-            if let Some(n) = &notify {
-                n();
+        } else {
+            for i in 0..entry.redo.len() {
+                if c.load(Ordering::Relaxed) {
+                    error = Some("cancelled".into());
+                    break;
+                }
+                let _ = tx.send(Msg::Progress {
+                    done: completed as u32,
+                    total: total as u32,
+                    current: format!("{verb} {}…", entry.label),
+                });
+                let action = entry.redo[i].clone();
+                if let Err(e) = redo_one(&action, &mut entry, i) {
+                    error = Some(e);
+                    break;
+                }
+                completed += 1;
             }
-        })
-        .expect("spawn journal worker");
+        }
+        let _ = tx.send(Msg::JournalDone {
+            direction,
+            entry,
+            completed,
+            error,
+        });
+        if let Some(n) = &notify {
+            n();
+        }
+    });
     Handle { cancel }
 }
 
@@ -3298,6 +3329,19 @@ mod tests {
         // Home Trash records are user-owned and may legitimately point anywhere
         // absolute and clean.
         assert!(validate_restore_path(Path::new("/home/u/doc.txt"), None).is_ok());
+    }
+
+    #[test]
+    fn a_panicking_operation_worker_reports_failure() {
+        let (tx, rx) = mpsc::channel();
+        spawn_op("test-op", tx, None, || panic!("boom"));
+        match rx.recv_timeout(Duration::from_secs(2)).unwrap() {
+            Msg::Failed { error, .. } => {
+                assert!(error.contains("test-op"), "{error}");
+                assert!(error.contains("boom"), "{error}");
+            }
+            _ => panic!("a panicking worker must report Failed"),
+        }
     }
 
     #[test]

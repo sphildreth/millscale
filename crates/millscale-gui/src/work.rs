@@ -8,10 +8,11 @@
 
 use std::collections::HashMap;
 use std::io::Read;
+use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use millscale_index::SortedIndex;
 use millscale_io::NameTable;
@@ -65,6 +66,13 @@ pub enum Msg {
     Action {
         result: crate::actions::ActionOutcome,
     },
+    /// A background worker panicked or could not be started. The pool keeps
+    /// its remaining workers; the app reports the failure instead of aborting.
+    WorkerFailed { pool: &'static str, detail: String },
+    /// A worker has held one request for longer than [`WORKER_STALL`]. The
+    /// request is not preemptible (a blocked kernel call cannot be cancelled),
+    /// but the UI reports the condition instead of waiting silently forever.
+    WorkerStalled { pool: &'static str, seconds: u64 },
 }
 
 enum AuxReq {
@@ -154,6 +162,122 @@ impl MsgTx {
     }
 }
 
+/// A single request that runs longer than this is surfaced as stalled. Five
+/// minutes is well beyond any local scan or metadata batch, and still short
+/// enough that a hung network mount is reported while the app is in use.
+const WORKER_STALL: Duration = Duration::from_secs(300);
+const MONITOR_TICK: Duration = Duration::from_millis(100);
+
+#[derive(Default)]
+struct PoolState {
+    busy: usize,
+    since: Option<Instant>,
+    reported: bool,
+}
+
+/// Watches one pool for a request that never comes back. It cannot preempt a
+/// blocked kernel call (Linux offers no safe way to cancel one), but it stops
+/// the UI from waiting silently forever and names the pool.
+struct PoolMonitor {
+    pool: &'static str,
+    state: Mutex<PoolState>,
+    timeout: Duration,
+    shutdown: Arc<AtomicBool>,
+    tx: MsgTx,
+}
+
+impl PoolMonitor {
+    fn new(pool: &'static str, tx: MsgTx, timeout: Duration, shutdown: Arc<AtomicBool>) -> Self {
+        Self {
+            pool,
+            state: Mutex::new(PoolState::default()),
+            timeout,
+            shutdown,
+            tx,
+        }
+    }
+
+    fn enter(&self) -> BusyGuard<'_> {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.busy += 1;
+        if state.busy == 1 {
+            state.since = Some(Instant::now());
+            state.reported = false;
+        }
+        BusyGuard(self)
+    }
+
+    fn leave(&self) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.busy = state.busy.saturating_sub(1);
+        if state.busy == 0 {
+            state.since = None;
+            state.reported = false;
+        }
+    }
+
+    /// Returns the stalled duration once per busy episode.
+    fn check(&self) -> Option<u64> {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let start = state.since?;
+        if !state.reported && start.elapsed() >= self.timeout {
+            state.reported = true;
+            return Some(start.elapsed().as_secs());
+        }
+        None
+    }
+
+    fn failure(&self, payload: Box<dyn std::any::Any + Send>) {
+        let _ = self.tx.send(Msg::WorkerFailed {
+            pool: self.pool,
+            detail: panic_detail(payload),
+        });
+    }
+}
+
+struct BusyGuard<'a>(&'a PoolMonitor);
+
+impl Drop for BusyGuard<'_> {
+    fn drop(&mut self) {
+        self.0.leave();
+    }
+}
+
+fn spawn_monitor(monitor: Arc<PoolMonitor>) {
+    let _ = std::thread::Builder::new()
+        .name(format!("ms-watch-{}", monitor.pool))
+        .spawn(move || {
+            while !monitor.shutdown.load(Ordering::Relaxed) {
+                std::thread::sleep(MONITOR_TICK);
+                if let Some(seconds) = monitor.check() {
+                    let _ = monitor.tx.send(Msg::WorkerStalled {
+                        pool: monitor.pool,
+                        seconds,
+                    });
+                }
+            }
+        });
+}
+
+fn panic_detail(payload: Box<dyn std::any::Any + Send>) -> String {
+    if let Some(text) = payload.downcast_ref::<&str>() {
+        (*text).to_string()
+    } else if let Some(text) = payload.downcast_ref::<String>() {
+        text.clone()
+    } else {
+        "unknown panic".to_string()
+    }
+}
+
+/// Take the next request without poisoning the pool when a worker panicked
+/// while holding the receiver lock.
+fn lock_recv<T>(rx: &Mutex<mpsc::Receiver<T>>) -> Option<T> {
+    rx.lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .recv()
+        .ok()
+}
+
 pub struct Work {
     scan_tx: mpsc::Sender<ScanReq>,
     msg_tx: mpsc::Sender<Msg>,
@@ -166,8 +290,17 @@ pub struct Work {
     pending_meta: Arc<AtomicUsize>,
     pending_text: Arc<AtomicUsize>,
     pending_probe: Arc<AtomicUsize>,
+    shutdown: Arc<AtomicBool>,
     pub scan_cap: usize,
     pub meta_cap: usize,
+}
+
+impl Drop for Work {
+    fn drop(&mut self) {
+        // Watchdog threads exit within one tick. They are detached because the
+        // app is ending; joining here would block the last frame for no gain.
+        self.shutdown.store(true, Ordering::Relaxed);
+    }
 }
 
 impl Work {
@@ -198,6 +331,15 @@ impl Work {
     ) -> (Work, mpsc::Receiver<Msg>) {
         let (tx, rx) = mpsc::channel::<Msg>();
         let msg_tx = tx.clone();
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let monitor_tx = MsgTx {
+            tx: msg_tx.clone(),
+            notify: notify.clone(),
+        };
+        let fail_tx = MsgTx {
+            tx: msg_tx.clone(),
+            notify: notify.clone(),
+        };
         let gens = Arc::new(Generations::new());
         let pending_scan = Arc::new(AtomicUsize::new(0));
         let pending_meta = Arc::new(AtomicUsize::new(0));
@@ -207,6 +349,13 @@ impl Work {
 
         let (scan_tx, scan_rx) = mpsc::channel::<ScanReq>();
         let scan_rx = Arc::new(Mutex::new(scan_rx));
+        let scan_monitor = Arc::new(PoolMonitor::new(
+            "scan",
+            monitor_tx.clone(),
+            WORKER_STALL,
+            shutdown.clone(),
+        ));
+        spawn_monitor(scan_monitor.clone());
         for i in 0..scan_workers.max(1) {
             let rx = scan_rx.clone();
             let tx = MsgTx {
@@ -215,50 +364,67 @@ impl Work {
             };
             let gens = gens.clone();
             let pending = pending_scan.clone();
-            std::thread::Builder::new()
+            let monitor = scan_monitor.clone();
+            let fail = fail_tx.clone();
+            let spawned = std::thread::Builder::new()
                 .name(format!("ms-scan-{i}"))
                 .spawn(move || {
-                    loop {
-                        let req = match rx.lock().unwrap().recv() {
-                            Ok(r) => r,
-                            Err(_) => return,
-                        };
-                        pending.fetch_sub(1, Ordering::Relaxed);
-                        if !gens.is_current(req.key, req.generation) {
-                            continue;
+                    let outcome = panic::catch_unwind(AssertUnwindSafe(|| {
+                        loop {
+                            let Some(req) = lock_recv(&rx) else { return };
+                            pending.fetch_sub(1, Ordering::Relaxed);
+                            if !gens.is_current(req.key, req.generation) {
+                                continue;
+                            }
+                            let _busy = monitor.enter();
+                            let t0 = Instant::now();
+                            let (table, err) = match scan_dir(&req.path) {
+                                Ok(t) => (t, None),
+                                Err(e) => (NameTable::default(), Some(e)),
+                            };
+                            let enum_ms = t0.elapsed().as_secs_f64() * 1000.0;
+                            let order: Vec<u32> = if req.sort_by_name {
+                                // Move the built order: no clone of a million-entry index.
+                                SortedIndex::build(&table).order
+                            } else {
+                                (0..table.len() as u32).collect()
+                            };
+                            if tx
+                                .send(Msg::Scanned {
+                                    key: req.key,
+                                    generation: req.generation,
+                                    table,
+                                    order,
+                                    enum_ms,
+                                    err,
+                                })
+                                .is_err()
+                            {
+                                return;
+                            }
                         }
-                        let t0 = Instant::now();
-                        let (table, err) = match scan_dir(&req.path) {
-                            Ok(t) => (t, None),
-                            Err(e) => (NameTable::default(), Some(e)),
-                        };
-                        let enum_ms = t0.elapsed().as_secs_f64() * 1000.0;
-                        let order: Vec<u32> = if req.sort_by_name {
-                            // Move the built order: no clone of a million-entry index.
-                            SortedIndex::build(&table).order
-                        } else {
-                            (0..table.len() as u32).collect()
-                        };
-                        if tx
-                            .send(Msg::Scanned {
-                                key: req.key,
-                                generation: req.generation,
-                                table,
-                                order,
-                                enum_ms,
-                                err,
-                            })
-                            .is_err()
-                        {
-                            return;
-                        }
+                    }));
+                    if let Err(payload) = outcome {
+                        monitor.failure(payload);
                     }
-                })
-                .expect("spawn scan worker");
+                });
+            if let Err(e) = spawned {
+                let _ = fail.send(Msg::WorkerFailed {
+                    pool: "scan",
+                    detail: e.to_string(),
+                });
+            }
         }
 
         let (meta_tx, meta_rx) = mpsc::channel::<MetaReq>();
         let meta_rx = Arc::new(Mutex::new(meta_rx));
+        let meta_monitor = Arc::new(PoolMonitor::new(
+            "metadata",
+            monitor_tx.clone(),
+            WORKER_STALL,
+            shutdown.clone(),
+        ));
+        spawn_monitor(meta_monitor.clone());
         for i in 0..meta_workers.max(1) {
             let rx = meta_rx.clone();
             let tx = MsgTx {
@@ -267,39 +433,56 @@ impl Work {
             };
             let gens = gens.clone();
             let pending = pending_meta.clone();
-            std::thread::Builder::new()
+            let monitor = meta_monitor.clone();
+            let fail = fail_tx.clone();
+            let spawned = std::thread::Builder::new()
                 .name(format!("ms-meta-{i}"))
                 .spawn(move || {
-                    loop {
-                        let req = match rx.lock().unwrap().recv() {
-                            Ok(r) => r,
-                            Err(_) => return,
-                        };
-                        pending.fetch_sub(1, Ordering::Relaxed);
-                        if !gens.is_current(req.key, req.generation) {
-                            continue;
+                    let outcome = panic::catch_unwind(AssertUnwindSafe(|| {
+                        loop {
+                            let Some(req) = lock_recv(&rx) else { return };
+                            pending.fetch_sub(1, Ordering::Relaxed);
+                            if !gens.is_current(req.key, req.generation) {
+                                continue;
+                            }
+                            let _busy = monitor.enter();
+                            let t0 = Instant::now();
+                            let items = stat_batch(&req.dir, &req.items);
+                            let meta_ms = t0.elapsed().as_secs_f64() * 1000.0;
+                            if tx
+                                .send(Msg::Meta {
+                                    key: req.key,
+                                    generation: req.generation,
+                                    items,
+                                    meta_ms,
+                                })
+                                .is_err()
+                            {
+                                return;
+                            }
                         }
-                        let t0 = Instant::now();
-                        let items = stat_batch(&req.dir, &req.items);
-                        let meta_ms = t0.elapsed().as_secs_f64() * 1000.0;
-                        if tx
-                            .send(Msg::Meta {
-                                key: req.key,
-                                generation: req.generation,
-                                items,
-                                meta_ms,
-                            })
-                            .is_err()
-                        {
-                            return;
-                        }
+                    }));
+                    if let Err(payload) = outcome {
+                        monitor.failure(payload);
                     }
-                })
-                .expect("spawn meta worker");
+                });
+            if let Err(e) = spawned {
+                let _ = fail.send(Msg::WorkerFailed {
+                    pool: "metadata",
+                    detail: e.to_string(),
+                });
+            }
         }
 
         let (text_tx, text_rx) = mpsc::channel::<TextReq>();
         let text_rx = Arc::new(Mutex::new(text_rx));
+        let text_monitor = Arc::new(PoolMonitor::new(
+            "preview",
+            monitor_tx.clone(),
+            WORKER_STALL,
+            shutdown.clone(),
+        ));
+        spawn_monitor(text_monitor.clone());
         for i in 0..text_workers.max(1) {
             let rx = text_rx.clone();
             let tx = MsgTx {
@@ -308,87 +491,116 @@ impl Work {
             };
             let gens = gens.clone();
             let pending = pending_text.clone();
-            std::thread::Builder::new()
+            let monitor = text_monitor.clone();
+            let fail = fail_tx.clone();
+            let spawned = std::thread::Builder::new()
                 .name(format!("ms-preview-{i}"))
                 .spawn(move || {
-                    loop {
-                        let req = match rx.lock().unwrap().recv() {
-                            Ok(r) => r,
-                            Err(_) => return,
-                        };
-                        pending.fetch_sub(1, Ordering::Relaxed);
-                        if !gens.is_current(req.key, req.generation) {
-                            continue;
+                    let outcome = panic::catch_unwind(AssertUnwindSafe(|| {
+                        loop {
+                            let Some(req) = lock_recv(&rx) else { return };
+                            pending.fetch_sub(1, Ordering::Relaxed);
+                            if !gens.is_current(req.key, req.generation) {
+                                continue;
+                            }
+                            let _busy = monitor.enter();
+                            let result = read_text_preview(&req.path, req.max_bytes);
+                            if tx
+                                .send(Msg::Text {
+                                    key: req.key,
+                                    generation: req.generation,
+                                    nonce: req.nonce,
+                                    path: req.path,
+                                    result,
+                                })
+                                .is_err()
+                            {
+                                return;
+                            }
                         }
-                        let result = read_text_preview(&req.path, req.max_bytes);
-                        if tx
-                            .send(Msg::Text {
-                                key: req.key,
-                                generation: req.generation,
-                                nonce: req.nonce,
-                                path: req.path,
-                                result,
-                            })
-                            .is_err()
-                        {
-                            return;
-                        }
+                    }));
+                    if let Err(payload) = outcome {
+                        monitor.failure(payload);
                     }
-                })
-                .expect("spawn text worker");
+                });
+            if let Err(e) = spawned {
+                let _ = fail.send(Msg::WorkerFailed {
+                    pool: "preview",
+                    detail: e.to_string(),
+                });
+            }
         }
 
         let pending_probe = Arc::new(AtomicUsize::new(0));
         let (aux_tx, aux_rx) = mpsc::channel::<AuxReq>();
         let aux_rx = Arc::new(Mutex::new(aux_rx));
+        let aux_monitor = Arc::new(PoolMonitor::new(
+            "auxiliary",
+            monitor_tx,
+            WORKER_STALL,
+            shutdown.clone(),
+        ));
+        spawn_monitor(aux_monitor.clone());
         for i in 0..2 {
             let rx = aux_rx.clone();
             let tx = MsgTx {
                 tx: tx.clone(),
                 notify: notify.clone(),
             };
-            std::thread::Builder::new()
+            let monitor = aux_monitor.clone();
+            let fail = fail_tx.clone();
+            let spawned = std::thread::Builder::new()
                 .name(format!("ms-aux-{i}"))
                 .spawn(move || {
-                    loop {
-                        let req = match rx.lock().unwrap().recv() {
-                            Ok(r) => r,
-                            Err(_) => return,
-                        };
-                        match req {
-                            AuxReq::Probe { generation, paths } => {
-                                let items = paths
-                                    .iter()
-                                    .enumerate()
-                                    .map(|(i, p)| {
-                                        (
-                                            i,
-                                            std::fs::metadata(p)
-                                                .map(|m| m.is_dir())
-                                                .unwrap_or(false),
-                                        )
-                                    })
-                                    .collect();
-                                if tx.send(Msg::Bookmarks { generation, items }).is_err() {
-                                    return;
+                    let outcome = panic::catch_unwind(AssertUnwindSafe(|| {
+                        loop {
+                            let Some(req) = lock_recv(&rx) else { return };
+                            let _busy = monitor.enter();
+                            match req {
+                                AuxReq::Probe { generation, paths } => {
+                                    let items = paths
+                                        .iter()
+                                        .enumerate()
+                                        .map(|(i, p)| {
+                                            (
+                                                i,
+                                                std::fs::metadata(p)
+                                                    .map(|m| m.is_dir())
+                                                    .unwrap_or(false),
+                                            )
+                                        })
+                                        .collect();
+                                    if tx.send(Msg::Bookmarks { generation, items }).is_err() {
+                                        return;
+                                    }
                                 }
-                            }
-                            AuxReq::Import { generation } => {
-                                let result = import_bookmarks();
-                                if tx.send(Msg::BookmarkImport { generation, result }).is_err() {
-                                    return;
+                                AuxReq::Import { generation } => {
+                                    let result = import_bookmarks();
+                                    if tx.send(Msg::BookmarkImport { generation, result }).is_err()
+                                    {
+                                        return;
+                                    }
                                 }
-                            }
-                            AuxReq::Terminal { dir, program } => {
-                                let result = crate::terminal::spawn_in(&dir, program.as_deref());
-                                if tx.send(Msg::Terminal { result }).is_err() {
-                                    return;
+                                AuxReq::Terminal { dir, program } => {
+                                    let result =
+                                        crate::terminal::spawn_in(&dir, program.as_deref());
+                                    if tx.send(Msg::Terminal { result }).is_err() {
+                                        return;
+                                    }
                                 }
                             }
                         }
+                    }));
+                    if let Err(payload) = outcome {
+                        monitor.failure(payload);
                     }
-                })
-                .expect("spawn aux worker");
+                });
+            if let Err(e) = spawned {
+                let _ = fail.send(Msg::WorkerFailed {
+                    pool: "auxiliary",
+                    detail: e.to_string(),
+                });
+            }
         }
 
         (
@@ -404,6 +616,7 @@ impl Work {
                 pending_meta,
                 pending_text,
                 pending_probe,
+                shutdown,
                 scan_cap,
                 meta_cap,
             },
@@ -694,6 +907,60 @@ mod tests {
         assert!(read_text_preview(&bin, 100).is_err());
         assert!(read_text_preview(&dir, 100).is_err());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn monitor(seconds: u64) -> (Arc<PoolMonitor>, mpsc::Receiver<Msg>) {
+        let (tx, rx) = mpsc::channel();
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let monitor = Arc::new(PoolMonitor::new(
+            "test",
+            MsgTx { tx, notify: None },
+            Duration::from_secs(seconds),
+            shutdown,
+        ));
+        (monitor, rx)
+    }
+
+    #[test]
+    fn a_panicking_handler_is_reported_without_poisoning_the_pool() {
+        let (monitor, rx) = monitor(60);
+        let payload = panic::catch_unwind(|| panic!("boom")).unwrap_err();
+        monitor.failure(payload);
+        match rx.recv_timeout(Duration::from_secs(1)).unwrap() {
+            Msg::WorkerFailed { pool, detail } => {
+                assert_eq!(pool, "test");
+                assert!(detail.contains("boom"), "{detail}");
+            }
+            other => panic!("unexpected message: {:?}", std::mem::discriminant(&other)),
+        }
+    }
+
+    #[test]
+    fn a_poisoned_receiver_still_serves_queued_requests() {
+        let (tx, rx) = mpsc::channel::<u8>();
+        tx.send(7).unwrap();
+        let rx = Arc::new(Mutex::new(rx));
+        let poisoned = rx.clone();
+        let _ = panic::catch_unwind(AssertUnwindSafe(|| {
+            let _guard = poisoned.lock().unwrap();
+            panic!("poison the receiver");
+        }));
+        assert_eq!(lock_recv(&rx), Some(7));
+    }
+
+    #[test]
+    fn a_handler_past_the_deadline_reports_one_stall() {
+        let (monitor, rx) = monitor(0);
+        // A zero timeout makes the check deterministic without sleeping for
+        // the production five-minute budget.
+        spawn_monitor(monitor.clone());
+        let _busy = monitor.enter();
+        match rx.recv_timeout(Duration::from_secs(2)).unwrap() {
+            Msg::WorkerStalled { pool, .. } => assert_eq!(pool, "test"),
+            other => panic!("unexpected message: {:?}", std::mem::discriminant(&other)),
+        }
+        // One report per busy episode: the monitor must not spam the status bar.
+        assert!(rx.recv_timeout(Duration::from_millis(150)).is_err());
     }
 
     #[test]
