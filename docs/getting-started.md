@@ -88,7 +88,11 @@ remembered per tab.
 - `Space` opens Quick Look for the selection; `F3` opens the larger viewer. Both render bounded text and support Markdown (including offline Mermaid), JSON tree/pretty/raw, JSONL and highlighted source; use the wheel/PageUp/PageDown to scroll, click-drag or Up/Down (+Shift) to select lines, Ctrl+A to select all and Ctrl+C to copy exact source.
 - Quick Look shows a large still, name, path, size, type, dimensions, modified time,
   and for video the duration and codec when reported.
-- Text files show at most 512 KiB from the head; binary files are refused.
+- Text files show at most 512 KiB from the head; binary files are refused as
+  text but can be shown as a bounded 64 KiB hex dump with `x`.
+- Image viewer: `+`/`-` zoom, `0` resets zoom and pan, `Shift`+arrows pan, `r`
+  rotates a quarter turn clockwise. Zoom, pan and rotation reset when you move
+  to the next file.
 - `Open externally` is an explicit button in Quick Look and an `Open externally`
   command in the command palette. It uses the desktop default application and is
   never used to generate previews.

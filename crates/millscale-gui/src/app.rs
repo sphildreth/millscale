@@ -1200,6 +1200,13 @@ pub struct QuickState {
     pub raw: bool,
     /// JSON display: tree (true) or pretty formatted (false).
     pub json_tree: bool,
+    /// Image viewer: fit multiplier, pixel pan and quarter-turn rotation.
+    pub zoom: f32,
+    pub pan: (i32, i32),
+    pub rotation: u8,
+    pub rotated: Option<(Vec<crate::gfx::Px>, u32, u32)>,
+    /// Show a bounded hex dump instead of "No preview available".
+    pub hex: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -3281,6 +3288,11 @@ impl App {
             sel: None,
             raw: false,
             json_tree: true,
+            zoom: 1.0,
+            pan: (0, 0),
+            rotation: 0,
+            rotated: None,
+            hex: false,
         });
         self.overlay = Overlay::Quick;
         // Thumbnail requests are paused while the preview is open; any queued
@@ -3303,6 +3315,7 @@ impl App {
                 nonce,
                 path,
                 max_bytes: 512 * 1024,
+                hex: false,
             });
             if !ok && let Some(q) = &mut self.quick {
                 q.text = Some(Err("text preview queue is busy".into()));
@@ -10471,6 +10484,7 @@ impl App {
                             self.invalidate_all();
                         }
                         0x63 if ctrl => self.quick_copy(),
+                        0x78 => self.toggle_hex(),
                         0x74 => {
                             if let Some(q) = &mut self.quick
                                 && let Some(doc) = &q.doc
@@ -10504,8 +10518,53 @@ impl App {
                             self.overlay = Overlay::None;
                             self.quick = None;
                         }
+                        KEY_LEFT if shift => {
+                            if let Some(q) = &mut self.quick {
+                                q.pan.0 -= 20;
+                            }
+                            self.invalidate_all();
+                        }
+                        KEY_RIGHT if shift => {
+                            if let Some(q) = &mut self.quick {
+                                q.pan.0 += 20;
+                            }
+                            self.invalidate_all();
+                        }
+                        KEY_UP if shift => {
+                            if let Some(q) = &mut self.quick {
+                                q.pan.1 -= 20;
+                            }
+                            self.invalidate_all();
+                        }
+                        KEY_DOWN if shift => {
+                            if let Some(q) = &mut self.quick {
+                                q.pan.1 += 20;
+                            }
+                            self.invalidate_all();
+                        }
                         KEY_LEFT => self.quick_step(-1),
                         KEY_RIGHT => self.quick_step(1),
+                        0x2b | 0x3d => {
+                            if let Some(q) = &mut self.quick {
+                                q.zoom = (q.zoom * 1.25).min(8.0);
+                            }
+                            self.invalidate_all();
+                        }
+                        0x2d => {
+                            if let Some(q) = &mut self.quick {
+                                q.zoom = (q.zoom / 1.25).max(0.1);
+                            }
+                            self.invalidate_all();
+                        }
+                        0x30 => {
+                            if let Some(q) = &mut self.quick {
+                                q.zoom = 1.0;
+                                q.pan = (0, 0);
+                            }
+                            self.invalidate_all();
+                        }
+                        0x72 => self.rotate_quick(),
+                        0x78 => self.toggle_hex(),
                         KEY_RETURN => self.run_command(Cmd::OpenExternal),
                         _ => {}
                     }
@@ -11278,6 +11337,11 @@ impl App {
             q.entry = entry;
             q.text = None;
             q.text_nonce = text_nonce;
+            q.zoom = 1.0;
+            q.pan = (0, 0);
+            q.rotation = 0;
+            q.rotated = None;
+            q.hex = false;
         }
         self.request_quick_text();
         self.invalidate_all();
@@ -11311,6 +11375,7 @@ impl App {
             nonce,
             path,
             max_bytes: 512 * 1024,
+            hex: false,
         });
         if !ok
             && let Some(q) = &mut self.quick
@@ -11318,6 +11383,85 @@ impl App {
         {
             q.text = Some(Err("text preview queue is busy".into()));
         }
+    }
+
+    fn request_hex(&mut self) {
+        let Some(q) = &self.quick else { return };
+        let key = q.tab_key;
+        let entry = q.entry;
+        let nonce = q.text_nonce;
+        let Some(tab) = self.tab_by_key(key) else {
+            return;
+        };
+        if tab.len() == 0 {
+            return;
+        }
+        let pos = tab.view.iter().position(|&e| e == entry).unwrap_or(tab.sel);
+        if tab.is_dir(pos) {
+            return;
+        }
+        let path = tab.path(pos);
+        let tab_gen = tab.generation;
+        let ok = self.work.text(TextReq {
+            key,
+            generation: tab_gen,
+            nonce,
+            path,
+            max_bytes: 64 * 1024,
+            hex: true,
+        });
+        if !ok
+            && let Some(q) = &mut self.quick
+            && q.text_nonce == nonce
+        {
+            q.text = Some(Err("hex preview queue is busy".into()));
+        }
+    }
+
+    fn toggle_hex(&mut self) {
+        let Some(q) = &mut self.quick else { return };
+        let nonce = q.text_nonce.wrapping_add(1).max(1);
+        q.text_nonce = nonce;
+        q.text = None;
+        q.doc = None;
+        q.scroll = 0;
+        q.sel = None;
+        let hex = !q.hex;
+        q.hex = hex;
+        if hex {
+            self.request_hex();
+        } else {
+            self.request_quick_text();
+        }
+        self.invalidate_all();
+    }
+
+    fn rotate_quick(&mut self) {
+        let Some(q) = &self.quick else { return };
+        let key = q.tab_key;
+        let entry = q.entry;
+        let Some(tab) = self.tab_by_key(key) else {
+            return;
+        };
+        let pos = tab.view.iter().position(|&e| e == entry).unwrap_or(tab.sel);
+        let _pos = pos;
+        let source = if tab.preview_entry == Some(entry as usize) {
+            tab.preview_img.as_ref()
+        } else {
+            tab.thumb_px(entry as usize)
+        };
+        let Some((px, w, h)) = source else { return };
+        let (src, sw, sh) = if let Some((buf, bw, bh)) = &q.rotated {
+            (buf.clone(), *bw, *bh)
+        } else {
+            (px.to_vec(), *w, *h)
+        };
+        let (buf, bw, bh) = rotate_pixels(&src, sw, sh, 1);
+        if let Some(q) = &mut self.quick {
+            q.rotation = (q.rotation + 1) % 4;
+            q.rotated = Some((buf, bw, bh));
+        }
+        self.invalidate_all();
     }
 
     fn overlay_click(&mut self, x: i32, y: i32, _ctrl: bool) {
@@ -13364,7 +13508,12 @@ impl App {
                     if ok {
                         if let Some(q) = &mut self.quick {
                             if let Ok((text, _)) = &result {
-                                q.doc = Some(crate::textview::build(&path.to_string_lossy(), text));
+                                let name = if q.hex {
+                                    "hex.txt".to_string()
+                                } else {
+                                    path.to_string_lossy().to_string()
+                                };
+                                q.doc = Some(crate::textview::build(&name, text));
                             }
                             q.text = Some(result);
                             q.scroll = 0;
@@ -14558,6 +14707,32 @@ fn content_worker_count(args: &Args, cfg: &Config) -> usize {
     crate::config::clamp_workers(u32::try_from(requested).unwrap_or(u32::MAX)) as usize
 }
 
+/// Rotate a packed `Px` buffer clockwise by `turns` quarter-turns.
+fn rotate_pixels(
+    src: &[crate::gfx::Px],
+    w: u32,
+    h: u32,
+    turns: u8,
+) -> (Vec<crate::gfx::Px>, u32, u32) {
+    let turns = turns % 4;
+    if turns == 0 || w == 0 || h == 0 {
+        return (src.to_vec(), w, h);
+    }
+    let (nw, nh) = (h, w);
+    let mut out = vec![0; src.len()];
+    for y in 0..h {
+        for x in 0..w {
+            let (dx, dy) = match turns {
+                1 => (h - 1 - y, x),
+                2 => (w - 1 - x, h - 1 - y),
+                _ => (y, w - 1 - x),
+            };
+            out[(dy * nw + dx) as usize] = src[(y * w + x) as usize];
+        }
+    }
+    (out, nw, nh)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -15222,6 +15397,16 @@ mod tests {
     }
 
     #[test]
+    fn rotate_pixels_quarter_turns_clockwise() {
+        let src = [1u32, 2, 3, 4];
+        let (out, w, h) = rotate_pixels(&src, 2, 2, 1);
+        assert_eq!((w, h), (2, 2));
+        assert_eq!(out, vec![3, 1, 4, 2]);
+        let (out, _, _) = rotate_pixels(&src, 2, 2, 4);
+        assert_eq!(out, src);
+    }
+
+    #[test]
     fn high_contrast_is_detected_from_the_desktop_or_an_override() {
         assert!(desktop_high_contrast_from(Some("HighContrast"), false));
         assert!(desktop_high_contrast_from(Some("Adwaita:dark"), true));
@@ -15340,6 +15525,11 @@ mod tests {
             sel: None,
             raw: false,
             json_tree: false,
+            zoom: 1.0,
+            pan: (0, 0),
+            rotation: 0,
+            rotated: None,
+            hex: false,
         });
         assert_eq!(
             app.next_wait_ms(Instant::now()),

@@ -3097,10 +3097,17 @@ fn draw_quick(app: &App, p: &mut Pen) {
 
     let is_media = media_kind(&tab.ext(pos).to_ascii_lowercase());
     let e = q.entry as usize;
-    let thumb = if tab.preview_entry == Some(e) {
-        tab.preview_img.as_ref()
+    let thumb: Option<(&[crate::gfx::Px], u32, u32)> = if q.hex {
+        None
+    } else if let Some((buf, tw, th)) = &q.rotated {
+        Some((buf.as_slice(), *tw, *th))
+    } else if tab.preview_entry == Some(e) {
+        tab.preview_img
+            .as_ref()
+            .map(|(buf, tw, th)| (buf.as_slice(), *tw, *th))
     } else {
         tab.thumb_px(e)
+            .map(|(buf, tw, th)| (buf.as_slice(), *tw, *th))
     };
     if tab.is_dir(pos) {
         p.icon(
@@ -3119,15 +3126,16 @@ fn draw_quick(app: &App, p: &mut Pen) {
             th::TEXT_DIM,
         );
     } else if let Some((px, tw, th)) = thumb {
-        let (twl, thl) = p.image_size(*tw, *th);
+        let (twl, thl) = p.image_size(tw, th);
         let scale = (img_area.w as f64 / twl as f64)
             .min(img_area.h as f64 / thl as f64)
-            .min(1.0);
+            .min(1.0)
+            * q.zoom as f64;
         let dw = (twl as f64 * scale).round().max(1.0) as i32;
         let dh = (thl as f64 * scale).round().max(1.0) as i32;
-        let bx = img_area.x + (img_area.w - dw) / 2;
-        let by = img_area.y + (img_area.h - dh) / 2;
-        p.blit_scaled(bx, by, dw, dh, px, *tw, *th);
+        let bx = img_area.x + (img_area.w - dw) / 2 + q.pan.0;
+        let by = img_area.y + (img_area.h - dh) / 2 + q.pan.1;
+        p.blit_scaled(bx, by, dw, dh, px, tw, th);
     } else {
         match q.text.as_ref() {
             Some(Err(e)) => {

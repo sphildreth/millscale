@@ -164,6 +164,8 @@ Selection never changes the destination pane.
 `Space` opens Quick Look only when the file listing has focus; in a text field it
 inserts a space. `Escape` closes Quick Look first. While Quick Look is open,
 `←`/`→` step through the listing and `Enter` opens the current file externally.
+In the image viewer, `+`/`-` zoom, `0` resets, `Shift`+arrows pan, `r` rotates
+and `x` toggles a bounded hex dump.
 
 ### View and sorting
 

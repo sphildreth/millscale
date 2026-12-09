@@ -124,6 +124,8 @@ pub struct TextReq {
     pub nonce: u64,
     pub path: PathBuf,
     pub max_bytes: usize,
+    /// Render a bounded hex dump instead of rejecting binary content.
+    pub hex: bool,
 }
 
 /// Current generation per tab key. Entries are removed when a tab closes, so a
@@ -517,7 +519,11 @@ impl Work {
                                 continue;
                             }
                             let _busy = monitor.enter();
-                            let result = read_text_preview(&req.path, req.max_bytes);
+                            let result = if req.hex {
+                                read_hex_preview(&req.path, req.max_bytes)
+                            } else {
+                                read_text_preview(&req.path, req.max_bytes)
+                            };
                             if tx
                                 .send(Msg::Text {
                                     key: req.key,
@@ -863,6 +869,57 @@ fn read_text_preview(path: &Path, max_bytes: usize) -> Result<(String, bool), St
     Ok((String::from_utf8_lossy(&buf).into_owned(), truncated))
 }
 
+/// A bounded hex dump for the viewer. Sixteen bytes per line with an ASCII
+/// gutter; the caller caps `max_bytes` at 64 KiB.
+fn read_hex_preview(path: &Path, max_bytes: usize) -> Result<(String, bool), String> {
+    let md = std::fs::symlink_metadata(path).map_err(|e| e.to_string())?;
+    if !md.file_type().is_file() {
+        return Err("not a regular file".into());
+    }
+    let mut f = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    let mut buf = vec![0u8; max_bytes.saturating_add(1)];
+    let mut n = 0usize;
+    loop {
+        match f.read(&mut buf[n..]) {
+            Ok(0) => break,
+            Ok(k) => {
+                n += k;
+                if n >= buf.len() {
+                    break;
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    let truncated = n > max_bytes;
+    let data = &buf[..n.min(max_bytes)];
+    let mut out = String::with_capacity(data.len() * 4 + 32);
+    for (offset, chunk) in data.chunks(16).enumerate() {
+        out.push_str(&format!("{:08x}  ", offset * 16));
+        for i in 0..16 {
+            if let Some(byte) = chunk.get(i) {
+                out.push_str(&format!("{byte:02x} "));
+            } else {
+                out.push_str("   ");
+            }
+            if i == 7 {
+                out.push(' ');
+            }
+        }
+        out.push(' ');
+        for byte in chunk {
+            out.push(if byte.is_ascii_graphic() || *byte == b' ' {
+                *byte as char
+            } else {
+                '.'
+            });
+        }
+        out.push('\n');
+    }
+    Ok((out, truncated))
+}
+
 /// Linux `new_encode_dev` representation, matching the `st_dev` returned by
 /// `stat`/`statx`-derived `MetadataExt::dev()`. Encoding the major directly in
 /// the high 32 bits is only correct for device major 0.
@@ -949,6 +1006,23 @@ mod tests {
         assert_eq!(got.len(), 2);
         assert!(got.iter().find(|r| r.0 == 0).unwrap().6);
         assert!(!got.iter().find(|r| r.0 == 1).unwrap().6);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn hex_preview_is_bounded_and_formats_offsets_and_ascii() {
+        let dir = std::env::temp_dir().join(format!("ms-hex-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("a.bin");
+        std::fs::write(&path, b"AB\x00C").unwrap();
+        let (text, truncated) = read_hex_preview(&path, 64).unwrap();
+        assert!(!truncated);
+        assert!(text.contains("00000000  41 42 00 43"), "{text}");
+        assert!(text.contains("AB.C"), "{text}");
+        let (text, truncated) = read_hex_preview(&path, 2).unwrap();
+        assert!(truncated);
+        assert!(text.contains("00000000  41 42"), "{text}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
