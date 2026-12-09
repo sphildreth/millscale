@@ -995,6 +995,8 @@ pub enum EditTarget {
     BatchPattern,
     BatchStart,
     NewFolder,
+    NewFile,
+    Symlink,
     CompressZip,
     CompressTarGz,
     CompressTarZst,
@@ -2620,6 +2622,9 @@ impl App {
             Cmd::Rename => self.prompt_rename(),
             Cmd::BatchRename => self.prompt_batch_rename(),
             Cmd::NewFolder => self.start_edit_with_text(EditTarget::NewFolder, String::new()),
+            Cmd::NewFile => self.start_edit_with_text(EditTarget::NewFile, String::new()),
+            Cmd::Duplicate => self.duplicate_selection(),
+            Cmd::Symlink => self.start_edit_with_text(EditTarget::Symlink, String::new()),
             Cmd::CleanTemp => self.clean_temp(),
             Cmd::Copy => self.prompt_transfer(false),
             Cmd::Move => self.prompt_transfer(true),
@@ -3637,7 +3642,7 @@ impl App {
                 .filter(|t| t.len() > 0)
                 .map(|t| t.display_name(t.sel.min(t.len() - 1)))
                 .unwrap_or_default(),
-            EditTarget::NewFolder => String::new(),
+            EditTarget::NewFolder | EditTarget::NewFile | EditTarget::Symlink => String::new(),
             EditTarget::BatchPattern => self
                 .batch_rename
                 .as_ref()
@@ -3941,6 +3946,48 @@ impl App {
                     plan,
                     "New folder",
                     "Create a new directory in the active pane.",
+                    "Create",
+                );
+            }
+            EditTarget::NewFile => {
+                let Some(dir) = self.active_tab().map(|t| t.cwd.clone()) else {
+                    return;
+                };
+                let name = edit.text.trim().to_string();
+                if name.is_empty() {
+                    self.set_msg("File name is empty", true);
+                    self.invalidate_all();
+                    return;
+                }
+                let plan = crate::ops::Plan::new_file(dir, name);
+                self.request_confirm(
+                    plan,
+                    "New file",
+                    "Create an empty file in the active pane.",
+                    "Create",
+                );
+            }
+            EditTarget::Symlink => {
+                let Some(dir) = self.active_tab().map(|t| t.cwd.clone()) else {
+                    return;
+                };
+                let target = edit.text.trim();
+                if target.is_empty() {
+                    self.set_msg("Link target is empty", true);
+                    self.invalidate_all();
+                    return;
+                }
+                let target = PathBuf::from(target);
+                let Some(name) = target.file_name().map(|s| s.to_string_lossy().to_string()) else {
+                    self.set_msg("Enter a path with a name", true);
+                    self.invalidate_all();
+                    return;
+                };
+                let plan = crate::ops::Plan::symlink(target, dir, name);
+                self.request_confirm(
+                    plan,
+                    "Create link",
+                    "Create a symbolic link in the active pane.",
                     "Create",
                 );
             }
@@ -5612,6 +5659,18 @@ impl App {
         } else if let Some(plan) = c.plan {
             self.start_plan(plan);
         }
+    }
+
+    fn duplicate_selection(&mut self) {
+        let sources = self.operation_paths();
+        if sources.is_empty() {
+            self.set_msg("Nothing is selected", false);
+            return;
+        }
+        let Some(dir) = self.active_tab().map(|t| t.cwd.clone()) else {
+            return;
+        };
+        self.start_plan(crate::ops::Plan::duplicate(sources, dir));
     }
 
     fn clean_temp(&mut self) {
@@ -10235,6 +10294,8 @@ impl App {
             | EditTarget::TerminalPath
             | EditTarget::Rename
             | EditTarget::NewFolder
+            | EditTarget::NewFile
+            | EditTarget::Symlink
             | EditTarget::CompressZip
             | EditTarget::CompressTarGz
             | EditTarget::CompressTarZst

@@ -41,6 +41,9 @@ pub enum Kind {
     Rename,
     BatchRename,
     NewFolder,
+    NewFile,
+    Duplicate,
+    Symlink,
     Trash,
     Delete,
     CompressZip,
@@ -102,6 +105,39 @@ impl Plan {
             selection: Vec::new(),
             archive_identity: None,
         })
+    }
+    pub fn new_file(dir: PathBuf, name: String) -> Self {
+        Self {
+            kind: Kind::NewFile,
+            sources: Vec::new(),
+            dest_dir: Some(dir),
+            new_name: Some(name),
+            renames: Vec::new(),
+            selection: Vec::new(),
+            archive_identity: None,
+        }
+    }
+    pub fn duplicate(sources: Vec<PathBuf>, dest_dir: PathBuf) -> Self {
+        Self {
+            kind: Kind::Duplicate,
+            sources,
+            dest_dir: Some(dest_dir),
+            new_name: None,
+            renames: Vec::new(),
+            selection: Vec::new(),
+            archive_identity: None,
+        }
+    }
+    pub fn symlink(target: PathBuf, dir: PathBuf, name: String) -> Self {
+        Self {
+            kind: Kind::Symlink,
+            sources: vec![target],
+            dest_dir: Some(dir),
+            new_name: Some(name),
+            renames: Vec::new(),
+            selection: Vec::new(),
+            archive_identity: None,
+        }
     }
     pub fn new_folder(dest_dir: PathBuf, name: String) -> Self {
         Self {
@@ -617,6 +653,9 @@ fn plan_label(plan: &Plan) -> String {
         Kind::Move => "Move",
         Kind::Rename | Kind::BatchRename => "Rename",
         Kind::NewFolder => "New folder",
+        Kind::NewFile => "New file",
+        Kind::Duplicate => "Duplicate",
+        Kind::Symlink => "Create link",
         Kind::Trash => "Trash",
         Kind::Delete => "Delete",
         Kind::CompressZip | Kind::CompressTarGz | Kind::CompressTarZst => "Compress",
@@ -653,6 +692,9 @@ fn execute(
     check_cancel(cancel)?;
     match plan.kind {
         Kind::NewFolder => new_folder(plan, tx, cancel, journal),
+        Kind::NewFile => new_file(plan, journal),
+        Kind::Duplicate => transfer(plan, tx, cancel, journal),
+        Kind::Symlink => symlink_entry(plan, journal),
         Kind::Rename => rename(plan, tx, cancel, journal),
         Kind::BatchRename => batch_rename(plan, tx, cancel, journal),
         Kind::Copy | Kind::Move => transfer(plan, tx, cancel, journal),
@@ -710,6 +752,69 @@ fn new_folder(
         is_dir: true,
     });
     journal.redo.push(Redo::NewFolder { path: target });
+    Ok(Summary {
+        completed: 1,
+        skipped: 0,
+        bytes: 0,
+        ..Summary::default()
+    })
+}
+
+fn new_file(plan: &Plan, journal: &mut Journal) -> Result<Summary, OpError> {
+    let dir = plan
+        .dest_dir
+        .as_ref()
+        .ok_or_else(|| OpError::Failed("no destination directory".into()))?;
+    let name = plan
+        .new_name
+        .as_deref()
+        .ok_or_else(|| OpError::Failed("no file name".into()))?;
+    let name = validate_batch_name(name)?;
+    let target = dir.join(name);
+    let file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&target)?;
+    file.sync_all()?;
+    drop(file);
+    journal.undo.push(Undo::Remove {
+        path: target,
+        is_dir: false,
+    });
+    Ok(Summary {
+        completed: 1,
+        skipped: 0,
+        bytes: 0,
+        ..Summary::default()
+    })
+}
+
+fn symlink_entry(plan: &Plan, journal: &mut Journal) -> Result<Summary, OpError> {
+    let dir = plan
+        .dest_dir
+        .as_ref()
+        .ok_or_else(|| OpError::Failed("no destination directory".into()))?;
+    let name = plan
+        .new_name
+        .as_deref()
+        .ok_or_else(|| OpError::Failed("no link name".into()))?;
+    let name = validate_batch_name(name)?;
+    let target = plan
+        .sources
+        .first()
+        .ok_or_else(|| OpError::Failed("no link target".into()))?;
+    let link = dir.join(name);
+    if fs::symlink_metadata(&link).is_ok() {
+        return Err(OpError::Failed(format!(
+            "{} already exists",
+            link.display()
+        )));
+    }
+    std::os::unix::fs::symlink(target, &link)?;
+    journal.undo.push(Undo::Remove {
+        path: link,
+        is_dir: false,
+    });
     Ok(Summary {
         completed: 1,
         skipped: 0,
@@ -1127,7 +1232,7 @@ fn transfer_one(source: &Path, target: &Path, ctx: &mut TransferCtx) -> Result<O
     revalidate_source(source)?;
     let source_meta = fs::symlink_metadata(source)?;
     let target_meta = fs::symlink_metadata(target).ok();
-    let is_copy = ctx.plan.kind == Kind::Copy;
+    let is_copy = matches!(ctx.plan.kind, Kind::Copy | Kind::Duplicate);
 
     if let Some(tm) = &target_meta
         && source_meta.is_dir()
@@ -1152,8 +1257,18 @@ fn transfer_one(source: &Path, target: &Path, ctx: &mut TransferCtx) -> Result<O
         return Ok(OneResult::Done(bytes));
     }
 
-    let Some(target) = resolve_conflict(target, ctx.plan, ctx.tx, ctx.cancel)? else {
-        return Ok(OneResult::Skipped);
+    let target = if ctx.plan.kind == Kind::Duplicate {
+        // Duplicate never asks: an existing destination gets a Keep-both name.
+        if fs::symlink_metadata(target).is_ok() {
+            unique_path(target)
+        } else {
+            target.to_path_buf()
+        }
+    } else {
+        let Some(target) = resolve_conflict(target, ctx.plan, ctx.tx, ctx.cancel)? else {
+            return Ok(OneResult::Skipped);
+        };
+        target
     };
 
     if !is_copy && same_device(source, &target) {
@@ -3365,6 +3480,46 @@ mod tests {
         // Home Trash records are user-owned and may legitimately point anywhere
         // absolute and clean.
         assert!(validate_restore_path(Path::new("/home/u/doc.txt"), None).is_ok());
+    }
+
+    #[test]
+    fn new_file_duplicate_and_symlink_are_applied() {
+        let root = temp("create");
+        let src = root.join("a.txt");
+        fs::write(&src, b"hello").unwrap();
+
+        let (created, journal) = run_plan(
+            Plan::new_file(root.clone(), "new.txt".into()),
+            Policy::Replace,
+        );
+        assert_eq!(created.completed, 1);
+        assert_eq!(fs::read(root.join("new.txt")).unwrap(), b"");
+        assert!(matches!(
+            journal.undo[0],
+            Undo::Remove { is_dir: false, .. }
+        ));
+
+        let (duplicated, _) = run_plan(
+            Plan::duplicate(vec![src.clone()], root.clone()),
+            Policy::Replace,
+        );
+        assert_eq!(duplicated.completed, 1);
+        assert_eq!(fs::read(root.join("a (1).txt")).unwrap(), b"hello");
+
+        let link = root.join("link");
+        let (linked, _) = run_plan(
+            Plan::symlink(src.clone(), root.clone(), "link".into()),
+            Policy::Replace,
+        );
+        assert_eq!(linked.completed, 1);
+        assert!(
+            fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(fs::read_link(&link).unwrap(), src);
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

@@ -473,6 +473,11 @@ fn draw_edit_prompt(app: &App, p: &mut Pen, edit: &Edit) {
             "Enter a new name. The item stays in its current folder.",
         ),
         EditTarget::NewFolder => ("New folder", "Create a directory in the active pane."),
+        EditTarget::NewFile => ("New file", "Create an empty file in the active pane."),
+        EditTarget::Symlink => (
+            "Create link",
+            "Create a symbolic link. The target may be absolute or relative to this folder.",
+        ),
         EditTarget::CompressZip => (
             "Create ZIP archive",
             "Name the archive. The selected items are the sources.",
@@ -2365,6 +2370,9 @@ fn command_icon(cmd: commands::Cmd) -> Icon {
         ContextMenu => Icon::Menu,
         Quit => Icon::Close,
         CleanTemp => Icon::Trash,
+        NewFile => Icon::File,
+        Duplicate => Icon::Copy,
+        Symlink => Icon::Link,
     }
 }
 
