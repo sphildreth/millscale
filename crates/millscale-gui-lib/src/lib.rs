@@ -33,6 +33,8 @@ pub mod discover;
 pub mod geom;
 #[path = "../../millscale-gui/src/gfx.rs"]
 pub mod gfx;
+#[path = "../../millscale-gui/src/gvfs.rs"]
+pub mod gvfs;
 #[path = "../../millscale-gui/src/icons.rs"]
 pub mod icons;
 #[path = "../../millscale-gui/src/identity.rs"]

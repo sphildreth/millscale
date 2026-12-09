@@ -13,6 +13,7 @@ mod config;
 mod discover;
 mod geom;
 mod gfx;
+mod gvfs;
 mod icons;
 mod identity;
 mod ipc;

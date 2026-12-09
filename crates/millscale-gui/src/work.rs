@@ -73,6 +73,12 @@ pub enum Msg {
     /// request is not preemptible (a blocked kernel call cannot be cancelled),
     /// but the UI reports the condition instead of waiting silently forever.
     WorkerStalled { pool: &'static str, seconds: u64 },
+    /// Completion of one bounded GVFS connect/disconnect operation.
+    Gvfs {
+        id: u64,
+        op: crate::gvfs::Op,
+        result: Result<crate::gvfs::Outcome, String>,
+    },
     /// Rebuilt sidebar sections. Building them reads `/proc/self/mounts` and
     /// probes mount paths, so it runs here rather than in `App::new`.
     Sidebar {
@@ -98,6 +104,11 @@ enum AuxReq {
     BuildSidebar {
         generation: u64,
         network_paths: Vec<String>,
+    },
+    Gvfs {
+        id: u64,
+        op: crate::gvfs::Op,
+        target: String,
     },
 }
 
@@ -626,6 +637,12 @@ impl Work {
                                         return;
                                     }
                                 }
+                                AuxReq::Gvfs { id, op, target } => {
+                                    let result = crate::gvfs::run(op, &target);
+                                    if tx.send(Msg::Gvfs { id, op, result }).is_err() {
+                                        return;
+                                    }
+                                }
                             }
                         }
                     }));
@@ -735,6 +752,11 @@ impl Work {
     /// Rebuild the sidebar without touching the UI thread. At most one build
     /// is in flight; a slow mount therefore delays only the sidebar contents,
     /// never input or first paint.
+    /// Submit one GVFS operation. The caller enforces one-at-a-time.
+    pub fn gvfs(&self, id: u64, op: crate::gvfs::Op, target: String) -> bool {
+        self.aux_tx.send(AuxReq::Gvfs { id, op, target }).is_ok()
+    }
+
     pub fn build_sidebar(&self, generation: u64, network_paths: Vec<String>) -> bool {
         if self.pending_sidebar.load(Ordering::Relaxed) > 0 {
             return false;

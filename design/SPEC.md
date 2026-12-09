@@ -315,10 +315,13 @@ current-state evidence and sequencing are in
   existing `cifs`/`smb3`/`nfs`/`nfs4`/`fuse.sshfs` (and configurable additional)
   mounts plus reachable `/run/user/$UID/gvfs` mounts and user-entered absolute
   mount paths. Manual entry is always available.
-- Millscale never stores network credentials in configuration, never places them
-  in argv or logs, and does not bundle a credential store. Authentication and
-  connection are delegated to the OS/desktop mount and credential stack; a URI
-  that is not mounted produces an explanation, not a fake connection.
+- **Connect to Server** submits `smb://`, `sftp://`, `dav://`, `davs://` or
+  `ftp://` to the desktop GVFS layer (`gio mount`) on the auxiliary worker.
+  Authentication and credential storage are owned by GVFS and the session secret
+  service; Millscale never stores a credential in configuration, never places one
+  in argv or logs, and rejects a URI that embeds a password. A failed or timed-out
+  connection is explained, not fabricated as a local directory. **Disconnect
+  from Server** unmounts the GVFS mount containing the active folder.
 - Discovery is user-initiated, bounded, cancellable and never periodic or
   continuous. Results are ephemeral until the user saves a location. Slow or
   unreachable mounts run on isolated workers with per-mount backpressure; other

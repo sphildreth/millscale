@@ -12,6 +12,12 @@ in [`design/PACKAGING.md`](design/PACKAGING.md).
 
 ### Added
 
+- **Connect to Server over GVFS.** SMB, SFTP, WebDAV and FTP locations can be
+  mounted and disconnected from the path bar (`network.connect` /
+  `network.disconnect`). GVFS and the desktop keyring handle credentials;
+  Millscale rejects passwords embedded in a URI and logs none. Operations run on
+  the auxiliary worker with a 25-second deadline and actionable errors.
+
 - **Unicode-aware search and recent files.** Search name/content matching now
   uses Unicode lowercase for valid UTF-8 (`Ä` matches `ä`) and keeps the ASCII
   fast path for non-UTF-8 bytes. The sidebar gains a bounded, read-only

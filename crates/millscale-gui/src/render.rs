@@ -2316,7 +2316,9 @@ fn command_icon(cmd: commands::Cmd) -> Icon {
         Move => Icon::Move,
         NewFolder => Icon::Plus,
         Trash | OpenTrash | RestoreTrashTo | EmptyTrash => Icon::Trash,
-        AddNetworkLocation | RemoveNetworkLocation => Icon::Drive,
+        AddNetworkLocation | ConnectServer | DisconnectServer | RemoveNetworkLocation => {
+            Icon::Drive
+        }
         CompressZip | CompressTarGz | CompressTarZst | ExtractArchive | ListArchive => {
             Icon::Archive
         }

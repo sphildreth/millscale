@@ -1893,6 +1893,10 @@ pub struct App {
     pending_activate: bool,
     /// The desktop activation service, when this process owns the name.
     pub ipc: Option<ipc::Ipc>,
+    /// One bounded GVFS connect/disconnect is allowed at a time.
+    gvfs_busy: bool,
+    gvfs_id: u64,
+    gvfs_pending: Option<(u64, crate::gvfs::Op, String)>,
     foreign_paste_pending: bool,
     /// A `Ctrl+V` in a text field is waiting for the system clipboard owner to
     /// deliver plain text. The reply arrives as a SelectionNotify (X11) or
@@ -2196,6 +2200,9 @@ impl App {
             pending_props: None,
             pending_activate: false,
             ipc: None,
+            gvfs_busy: false,
+            gvfs_id: 0,
+            gvfs_pending: None,
             foreign_paste_pending: false,
             text_paste_pending: false,
             op_tx,
@@ -2822,6 +2829,25 @@ impl App {
                     None
                 }
             }
+            Cmd::ConnectServer => {
+                if self.gvfs_busy {
+                    Some("A network connection attempt is already running")
+                } else {
+                    None
+                }
+            }
+            Cmd::DisconnectServer => {
+                if self.gvfs_busy {
+                    Some("A network connection attempt is already running")
+                } else if self
+                    .active_tab()
+                    .is_none_or(|tab| crate::gvfs::path_to_uri(&tab.cwd).is_none())
+                {
+                    Some("Open a GVFS network folder first")
+                } else {
+                    None
+                }
+            }
             Cmd::RemoveNetworkLocation => {
                 if self.network_sel.is_none() {
                     Some("Choose a network location in the sidebar first")
@@ -3134,6 +3160,8 @@ impl App {
             Cmd::AddNetworkLocation => {
                 self.start_edit_with_text(EditTarget::AddNetwork, String::new())
             }
+            Cmd::ConnectServer => self.start_edit_with_text(EditTarget::Path, "smb://".to_string()),
+            Cmd::DisconnectServer => self.disconnect_server(),
             Cmd::RemoveNetworkLocation => self.remove_network_location(),
             Cmd::RestoreTrashTo => self.prompt_restore_to(),
             Cmd::EmptyTrash => self.empty_trash(),
@@ -4325,6 +4353,10 @@ impl App {
                     self.invalidate_all();
                     return;
                 }
+                if raw.contains("://") {
+                    self.connect_server(&raw);
+                    return;
+                }
                 let expanded = if let Some(rest) = raw.strip_prefix("~/") {
                     std::env::var_os("HOME")
                         .map(PathBuf::from)
@@ -4783,18 +4815,64 @@ impl App {
         }
     }
 
-    pub fn navigate(&mut self, path: PathBuf) {
-        // Schemes are never fabricated: an unmounted remote location gets an
-        // explanation instead of a fake navigation (MS-208).
-        if let Some(text) = path.to_str()
-            && let Some(scheme) = URL_SCHEMES.iter().find(|s| text.starts_with(*s))
-        {
+    fn connect_server(&mut self, target: &str) {
+        if self.gvfs_busy {
+            self.set_msg("A network connection attempt is already running", true);
+            return;
+        }
+        let uri = match crate::gvfs::validate_target(target) {
+            Ok(uri) => uri,
+            Err(e) => {
+                self.set_msg(&e, true);
+                return;
+            }
+        };
+        self.gvfs_id = self.gvfs_id.wrapping_add(1);
+        let id = self.gvfs_id;
+        self.gvfs_pending = Some((id, crate::gvfs::Op::Mount, uri.clone()));
+        if self.work.gvfs(id, crate::gvfs::Op::Mount, uri.clone()) {
+            self.gvfs_busy = true;
+            self.set_msg(&format!("Connecting to {uri}…"), false);
+        } else {
+            self.gvfs_pending = None;
+            self.set_msg("Background worker queue is busy; try again", true);
+        }
+    }
+
+    fn disconnect_server(&mut self) {
+        if self.gvfs_busy {
+            self.set_msg("A network connection attempt is already running", true);
+            return;
+        }
+        let Some(uri) = self
+            .active_tab()
+            .and_then(|tab| crate::gvfs::path_to_uri(&tab.cwd))
+        else {
             self.set_msg(
-                &format!(
-                    "{scheme} locations must be mounted first; mount the share, then open its absolute path (for example /run/user/$UID/gvfs or a manual mount point under /mnt)"
-                ),
+                "Open a GVFS network folder first (Connect to Server), then disconnect",
                 true,
             );
+            return;
+        };
+        self.gvfs_id = self.gvfs_id.wrapping_add(1);
+        let id = self.gvfs_id;
+        self.gvfs_pending = Some((id, crate::gvfs::Op::Unmount, uri.clone()));
+        if self.work.gvfs(id, crate::gvfs::Op::Unmount, uri.clone()) {
+            self.gvfs_busy = true;
+            self.set_msg(&format!("Disconnecting from {uri}…"), false);
+        } else {
+            self.gvfs_pending = None;
+            self.set_msg("Background worker queue is busy; try again", true);
+        }
+    }
+
+    pub fn navigate(&mut self, path: PathBuf) {
+        // Remote locations are mounted through GVFS instead of being
+        // fabricated as local paths (MS-29/MS-208).
+        if let Some(text) = path.to_str()
+            && text.contains("://")
+        {
+            self.connect_server(text);
             return;
         }
         let Some(key) = self.active_tab_key() else {
@@ -14469,6 +14547,42 @@ impl App {
                     self.fs_dirty.entry(p).or_insert_with(Instant::now);
                 }
             }
+            Msg::Gvfs { id, op, result } => {
+                if self.gvfs_pending.as_ref().map(|p| p.0) != Some(id) {
+                    return;
+                }
+                self.gvfs_pending = None;
+                self.gvfs_busy = false;
+                match result {
+                    Ok(out) => {
+                        self.sidebar_refresh = true;
+                        self.sidebar_gen = self.sidebar_gen.wrapping_add(1);
+                        match op {
+                            crate::gvfs::Op::Mount => {
+                                if let Some(path) = out.path {
+                                    self.navigate(path);
+                                } else if let Some(root) = crate::gvfs::root() {
+                                    self.navigate(root);
+                                }
+                                self.set_msg(&format!("Connected to {}", out.uri), false);
+                            }
+                            crate::gvfs::Op::Unmount => {
+                                let cwd = self.active_tab().map(|t| t.cwd.clone());
+                                if let (Some(root), Some(cwd)) = (crate::gvfs::root(), cwd)
+                                    && cwd.starts_with(root)
+                                {
+                                    let home = std::env::var_os("HOME")
+                                        .map(PathBuf::from)
+                                        .unwrap_or_else(|| PathBuf::from("/"));
+                                    self.navigate(home);
+                                }
+                                self.set_msg(&format!("Disconnected from {}", out.uri), false);
+                            }
+                        }
+                    }
+                    Err(e) => self.set_msg(&e, true),
+                }
+            }
             Msg::Sidebar {
                 generation,
                 places,
@@ -16510,6 +16624,36 @@ mod tests {
     }
 
     #[test]
+    fn connect_command_prefills_the_path_editor() {
+        let mut app = test_app(800, 600);
+        app.run_command(Cmd::ConnectServer);
+        let edit = app.edit.expect("path editor");
+        assert_eq!(edit.target, EditTarget::Path);
+        assert_eq!(edit.text, "smb://");
+        assert!(edit.select_all);
+    }
+
+    #[test]
+    fn disconnect_without_a_gvfs_folder_reports_an_actionable_message() {
+        let mut app = test_app(800, 600);
+        app.disconnect_server();
+        let (text, _, error) = app.msg.expect("status message");
+        assert!(error);
+        assert!(text.contains("GVFS network folder"), "{text}");
+    }
+
+    #[test]
+    fn a_second_connection_attempt_is_rejected_while_one_is_running() {
+        let mut app = test_app(800, 600);
+        app.gvfs_busy = true;
+        app.connect_server("smb://server/share");
+        let (text, _, error) = app.msg.expect("status message");
+        assert!(error);
+        assert!(text.contains("already running"), "{text}");
+        assert!(app.gvfs_pending.is_none());
+    }
+
+    #[test]
     fn recent_file_reveal_opens_the_parent_and_selects_the_entry() {
         let mut app = test_app(800, 600);
         let dir = launch_temp_dir("recent-reveal");
@@ -16897,6 +17041,9 @@ mod tests {
             pending_props: None,
             pending_activate: false,
             ipc: None,
+            gvfs_busy: false,
+            gvfs_id: 0,
+            gvfs_pending: None,
             foreign_paste_pending: false,
             text_paste_pending: false,
             op_tx,
@@ -18053,6 +18200,8 @@ pub fn menu_items() -> &'static [(Cmd, &'static str)] {
         (Cmd::SwapPanes, "Swap panes"),
         (Cmd::SyncDir, "Synchronize directory"),
         (Cmd::AddNetworkLocation, "Add network location…"),
+        (Cmd::ConnectServer, "Connect to Server…"),
+        (Cmd::DisconnectServer, "Disconnect from Server"),
         (Cmd::DiscoverShares, "Discover network shares…"),
         (Cmd::WorkspaceSave, "Save workspace…"),
         (Cmd::WorkspaceRestore, "Restore workspace…"),
@@ -18205,11 +18354,6 @@ fn build_places(home: &Path) -> Vec<SidebarItem> {
 }
 
 pub const NETWORK_PATHS_MAX: usize = 16;
-
-/// Remote URL schemes that are never fabricated into mounts.
-const URL_SCHEMES: &[&str] = &[
-    "smb://", "sftp://", "ssh://", "nfs://", "nfs4://", "ftp://", "s3://", "gvfs://",
-];
 
 fn build_networks(network_paths: &[String], mount_items: Vec<SidebarItem>) -> Vec<SidebarItem> {
     // Manual locations ship first and are the ones the user can remove;

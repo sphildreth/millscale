@@ -238,9 +238,22 @@ and uses a temporary destination.
 ## Network storage
 
 The Network sidebar lists already-mounted SMB/CIFS, NFS, SSHFS, rclone and GVFS
-locations. Millscale does not mount shares, store credentials or scan the network
-in the background; use the desktop/OS mount UI for authentication. Existing mounts
-can be bookmarked and navigated like local paths.
+locations. Existing mounts can be bookmarked and navigated like local paths.
+
+**Connect to Server…** (command palette or application menu) opens the path bar
+with an `smb://` prefix. Enter an SMB, SFTP, WebDAV (`dav://`/`davs://`) or FTP
+location and press Enter. Millscale asks the desktop's GVFS layer (`gio mount`) to
+create the mount; GVFS and the session secret service handle authentication and
+store credentials in the desktop keyring. Millscale never receives, stores,
+prints or writes a password. A URI that embeds a password (`user:secret@host`) is
+rejected rather than logged. A successful mount is opened from
+`/run/user/$UID/gvfs` and appears in Network.
+
+**Disconnect from Server** unmounts the GVFS location containing the active
+folder. Mount and unmount work runs on the auxiliary worker with a 25-second
+deadline; a slow or unreachable server cannot freeze the UI. Errors name the
+scheme/host and are shown in the status line. No background network scan is
+performed by this command.
 
 `Discover network shares…` (command palette or the application menu) performs one
 user-initiated, bounded discovery pass:

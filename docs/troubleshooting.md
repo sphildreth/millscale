@@ -157,6 +157,23 @@ effective on a Millscale-owned cache.
   If your terminal ignores its inherited working directory, use the configured
   override or report the terminal name and version.
 
+## Connect to Server fails or hangs
+
+- The status line reports the GVFS error when authentication, DNS or the server
+  fails. SMB/SFTP/WebDAV/FTP support comes from the installed GVFS backends; a
+  minimal install may need the matching `gvfs-*` package.
+- If the `gio` command is missing, Millscale reports that GVFS tools are not
+  installed instead of pretending the location is a local directory.
+- A credential prompt is handled by the desktop GVFS agent and stored in the
+  session keyring. Millscale rejects a password embedded in the location string
+  and never writes credentials to its config or logs.
+- A connection that cannot start within 25 seconds is cancelled and reported as
+  a timeout; the worker is not left running. Retry after the network or the
+  credential dialog is available.
+- `Disconnect from Server` only applies when the active folder is a GVFS mount
+  under `/run/user/$UID/gvfs`; a manual `/mnt` mount is unmounted with the OS
+  tools that created it.
+
 ## Performance looks wrong
 
 - Use Diagnostics (status-bar chip or command palette) or `--dump FILE` for measured
