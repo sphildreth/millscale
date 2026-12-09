@@ -312,6 +312,7 @@ validator checks this table; update it in the same change as the record.
 | [ADR-0018](0018-adr-governance.md) | Mandatory architecture decision records | Accepted | platform; repository; accepted 2026-12-06 by direct maintainer instruction; policy, template, index, PR assessment and validator added |
 | [ADR-0019](0019-pre-commit-quality-gate.md) | One pre-commit quality gate with interactive progress | Accepted | platform; repository; accepted 2026-12-06 by direct maintainer instruction; runner, rich progress, CI delegation and hygiene gates added |
 | [ADR-0020](0020-bzip2-archive-extraction.md) | Bzip2 archive extraction through the native archive pipeline | Accepted | archive, gui; accepted 2026-12-08 by direct maintainer instruction; tar.bz2 extraction/browsing and plain .bz2 extraction added with a pure-Rust decoder; amends ADR-0010 |
+| [ADR-0021](0021-archive-metadata-and-safe-internal-links.md) | Archive extraction metadata and safe internal link restoration | Proposed | archive, gui; restores ordinary mode/mtime, strips setuid/setgid and creates only links that resolve inside the extraction root; amends ADR-0010; maintainer acceptance pending |
 <!-- ADR-INDEX:END -->
 
 ## 10. Migration status and open questions

@@ -72,6 +72,11 @@ refused.
   archive.
 - Non-UTF-8 entry names are displayed with escapes; extraction preserves the
   archive's name where the format permits.
+- Ordinary mode bits and modification times are restored. setuid/setgid are
+  stripped. A symbolic link is recreated only when its target resolves inside
+  the extraction root; an absolute or escaping link is skipped and counted. A
+  hardlink is recreated only when its archive target is an already-extracted
+  regular file.
 - Bzip2 is extraction/browsing only: Millscale does not create `.tar.bz2` or
   `.bz2` files.
 - A 10,000-entry listing or a preview limit is reported, never silently ignored.

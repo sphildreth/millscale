@@ -4011,24 +4011,32 @@ mod tests {
     }
 
     #[test]
-    fn tar_extraction_counts_skipped_non_regular_entries() {
+    fn tar_extraction_preserves_mode_mtime_and_internal_links() {
         let root = temp("tar-link");
-        let src = root.join("file.txt");
-        fs::write(&src, b"data").unwrap();
         let archive = root.join("with-link.tar");
         {
             let f = File::create(&archive).unwrap();
             let mut b = tar::Builder::new(f);
             let mut h = tar::Header::new_gnu();
             h.set_size(4);
+            h.set_mode(0o750);
+            h.set_mtime(1_650_000_000);
             h.set_cksum();
             b.append_data(&mut h, "file.txt", b"data".as_ref()).unwrap();
+
             let mut h = tar::Header::new_gnu();
             h.set_size(0);
             h.set_entry_type(tar::EntryType::Symlink);
-            h.set_path("link").unwrap();
+            h.set_link_name("file.txt").unwrap();
             h.set_cksum();
             b.append_data(&mut h, "link", std::io::empty()).unwrap();
+
+            let mut h = tar::Header::new_gnu();
+            h.set_size(0);
+            h.set_entry_type(tar::EntryType::Link);
+            h.set_link_name("file.txt").unwrap();
+            h.set_cksum();
+            b.append_data(&mut h, "hard", std::io::empty()).unwrap();
             b.finish().unwrap();
         }
         let (s, _) = run_plan(
@@ -4036,14 +4044,55 @@ mod tests {
             Policy::Replace,
         );
         assert_eq!(s.completed, 1);
-        assert_eq!(s.skipped, 1);
-        assert_eq!(fs::read(root.join("out/file.txt")).unwrap(), b"data");
-        assert!(fs::symlink_metadata(root.join("out/link")).is_err());
+        assert_eq!(s.skipped, 0);
+        let file = root.join("out/file.txt");
+        assert_eq!(fs::read(&file).unwrap(), b"data");
+        let meta = fs::symlink_metadata(&file).unwrap();
+        assert_eq!(meta.permissions().mode() & 0o777, 0o750);
+        assert_eq!(meta.mtime(), 1_650_000_000);
+        let link = root.join("out/link");
+        assert!(
+            fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(fs::read_link(&link).unwrap(), Path::new("file.txt"));
+        let hard = root.join("out/hard");
+        assert_eq!(
+            fs::symlink_metadata(&hard).unwrap().ino(),
+            meta.ino(),
+            "an internal hardlink must stay one inode"
+        );
         let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
-    fn zip_extraction_skips_symlink_mode_entries_and_reports_them() {
+    fn tar_extraction_refuses_an_escaping_symlink() {
+        let root = temp("tar-escape");
+        let archive = root.join("escape.tar");
+        {
+            let f = File::create(&archive).unwrap();
+            let mut b = tar::Builder::new(f);
+            let mut h = tar::Header::new_gnu();
+            h.set_size(0);
+            h.set_entry_type(tar::EntryType::Symlink);
+            h.set_link_name("../../etc/passwd").unwrap();
+            h.set_cksum();
+            b.append_data(&mut h, "escape", std::io::empty()).unwrap();
+            b.finish().unwrap();
+        }
+        let (s, _) = run_plan(
+            Plan::extract(archive, root.clone(), "out".into()),
+            Policy::Replace,
+        );
+        assert_eq!(s.skipped, 1);
+        assert!(fs::symlink_metadata(root.join("out/escape")).is_err());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn zip_extraction_creates_internal_symlinks() {
         let root = temp("zip-link");
         let archive = root.join("with-link.zip");
         {
@@ -4064,9 +4113,16 @@ mod tests {
             Policy::Replace,
         );
         assert_eq!(s.completed, 1);
-        assert_eq!(s.skipped, 1);
+        assert_eq!(s.skipped, 0);
         assert_eq!(fs::read(root.join("out/file.txt")).unwrap(), b"data");
-        assert!(fs::symlink_metadata(root.join("out/link")).is_err());
+        let link = root.join("out/link");
+        assert!(
+            fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(fs::read_link(&link).unwrap(), Path::new("file.txt"));
         let _ = fs::remove_dir_all(&root);
     }
 

@@ -158,10 +158,12 @@ until every row is valid.
 | Inspect archive… | Browses the selected ZIP/TAR/tar.gz/tar.zst/tar.bz2 without extracting |
 | Extract selected | From the inspector, extracts one file/folder (and descendants) to a new folder |
 
-Extraction refuses absolute paths, `..`, NUL and escaping entries; symlinks,
-hardlinks, devices and FIFOs are skipped and reported in the completion status
-alongside the extracted counts. Entry count, per-entry size and total output
-bytes are bounded. Extraction occurs in a temporary directory and is renamed
+Extraction refuses absolute paths, `..`, NUL and escaping entries. Ordinary
+mode bits and mtimes are restored; setuid/setgid are stripped. Internal
+symlinks and hardlinks are recreated after lexical containment checks, while
+absolute or escaping links, devices and FIFOs are skipped and reported in the
+completion status alongside the extracted counts. Entry count, per-entry size
+and total output bytes are bounded. Extraction occurs in a temporary directory and is renamed
 into place; cancellation or failure removes the temporary tree. Archive
 creation skips symlinks in this build and reports completion.
 

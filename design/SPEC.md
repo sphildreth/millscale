@@ -281,8 +281,9 @@ current-state evidence and sequencing are in
   as unsupported rather than delegated to an external tool.
 - Extraction rejects absolute paths, `..` traversal, NUL and platform-specific
   path escapes; it does not create device nodes or FIFOs, does not restore
-  setuid/setgid bits, and validates symlink/hardlink targets before creating
-  anything. Entry count, per-entry size, total uncompressed bytes, compression
+  setuid/setgid bits, restores ordinary mode bits and mtimes, and validates
+  symlink/hardlink targets before creating anything. A link whose target leaves
+  the extraction root is skipped and counted. Entry count, per-entry size, total uncompressed bytes, compression
   ratio, path depth and time are bounded. Limits are reported when hit.
 - Overwrites use the conflict workflow. Output uses unique temporary entries plus
   atomic commit/rename so cancellation or failure leaves no partially trusted
