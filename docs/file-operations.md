@@ -74,9 +74,12 @@ cancelled move does not delete a source that has not been committed.
 - Symlinks are copied/deleted/moved as links. Recursive delete does not follow a
   symlink target.
 - Non-UTF-8 names are passed through as raw path bytes.
-- Permissions and modification time are preserved for copied files and
-  directories. Ownership, ACLs, xattrs and hardlink identity are not preserved in
-  this build.
+- Copied files and directories preserve mode bits, access and modification
+  times, `user.*` extended attributes, POSIX ACLs and hardlink identity within
+  one copy plan. Ownership is preserved only where the kernel permits `chown`;
+  the completion status reports ownership it could not preserve. `security.*`,
+  `trusted.*` and unknown `system.*` xattrs are never copied, and the skipped
+  count is reported.
 - A copy into the source tree itself is refused.
 - Trash uses the freedesktop layout. Home-filesystem items use
   `$XDG_DATA_HOME/Trash`; other local mounts use `.Trash-$uid` on the mount. If a

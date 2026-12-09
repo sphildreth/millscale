@@ -290,8 +290,11 @@ session** and “Restore session” is enabled. See [workspaces.md](workspaces.m
 - Trash is preferred. If a filesystem cannot provide a usable Trash, Millscale
   explains why and requires explicit approval before permanent deletion.
 - Symlinks are handled as links; recursive deletion never follows a target.
-- Ownership, ACLs, xattrs and hardlink identity are not preserved by copy in
-  this build. Archive extraction skips links and refuses traversal.
+- Copy preserves mode, timestamps, `user.*` xattrs, POSIX ACLs and hardlink
+  identity within one plan. Ownership is attempted only where the kernel
+  permits it, and `security.*`/`trusted.*` xattrs are never copied. The
+  completion status names anything it could not preserve. Archive extraction
+  skips links and refuses traversal.
 - Open in Terminal is enabled but never modifies files. External editor opens the
   file with the desktop default application.
 - The thumbnail cache is application-owned; a foreign or unwritable cache directory

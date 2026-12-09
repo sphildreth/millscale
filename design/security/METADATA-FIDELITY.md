@@ -36,6 +36,15 @@ attributes were refused.
 | birth time, ctime | not settable | kernel does not allow it |
 | inode number, device, blocks | not preservable | new objects necessarily have new identity |
 
+## Reporting
+
+`ops::completion_text` is the user-facing completion line. It names every class
+the operation could not reproduce — ownership, mode, timestamps, an
+xattr-incapable destination and skipped `security.*`/`trusted.*`/unknown
+`system.*` attributes — and counts preserved hardlinks, copied xattrs and
+copied ACLs. A same-filesystem rename or a Trash move copies no metadata, so it
+does not print a metadata section at all.
+
 ## Failure semantics
 
 * Every entry is written to a unique temporary sibling and renamed into place.
@@ -61,6 +70,7 @@ tests are:
   logical size), symlink text and times, idempotent metadata application, and
   `lstat`-not-`stat` semantics.
 * `ops::tests` — end-to-end copy plan preserving xattrs, hard links, mode and
-  mtime; setuid stripping through a real plan; failed copy leaving no temporary;
-  cross-filesystem move preserving the source on failure and metadata on
-  success.
+  mtime, with the aggregated report asserted; setuid stripping through a real
+  plan; failed copy leaving no temporary; cross-filesystem move preserving the
+  source on failure and metadata on success; completion-text tests for
+  deviations, silence on rename and the clean-metadata case.

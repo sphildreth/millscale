@@ -219,11 +219,113 @@ impl Plan {
     }
 }
 
-#[derive(Clone, Debug)]
+/// What one operation actually reproduced of the source metadata.
+///
+/// Counters are aggregated across every copied entry so the completion report
+/// can name a class the kernel or the policy refused, instead of claiming a
+/// blanket success. A zero `items` value means the operation did not copy
+/// metadata (a same-filesystem rename, Trash move or archive write).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FidelitySummary {
+    pub items: u64,
+    pub ownership_skipped: u64,
+    pub mode_skipped: u64,
+    pub timestamps_skipped: u64,
+    pub xattrs_copied: u64,
+    pub acls_copied: u64,
+    pub sensitive_xattrs_skipped: u64,
+    pub xattrs_unsupported: u64,
+    pub hardlinks_joined: u64,
+}
+
+impl FidelitySummary {
+    /// Fold one entry's metadata report into the operation total.
+    ///
+    /// `mode_meaningful` is false for symbolic links, whose mode bits are not
+    /// portable; counting them as a mode failure would misreport every link.
+    fn record(&mut self, report: &fidelity::MetadataReport, mode_meaningful: bool) {
+        self.items += 1;
+        if report.ownership_skipped {
+            self.ownership_skipped += 1;
+        }
+        if mode_meaningful && !report.mode_preserved {
+            self.mode_skipped += 1;
+        }
+        if !report.timestamps_preserved {
+            self.timestamps_skipped += 1;
+        }
+        self.xattrs_copied += report.xattrs_copied as u64;
+        self.acls_copied += report.acls_copied as u64;
+        self.sensitive_xattrs_skipped += report.sensitive_xattrs_skipped as u64;
+        self.xattrs_unsupported += report.xattrs_unsupported as u64;
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
 pub struct Summary {
     pub completed: usize,
     pub skipped: usize,
     pub bytes: u64,
+    pub fidelity: FidelitySummary,
+}
+
+/// Build the user-facing completion line, naming every metadata class the
+/// operation could not reproduce. Positive counts are included when they are
+/// meaningful (xattrs, ACLs, preserved hardlinks) so the report is not silent
+/// about what *was* preserved either.
+pub fn completion_text(summary: &Summary) -> String {
+    let mut text = format!(
+        "Completed {} item(s), {} skipped, {} bytes",
+        summary.completed, summary.skipped, summary.bytes
+    );
+    let f = summary.fidelity;
+    if f.items == 0 {
+        return text;
+    }
+    let mut notes = Vec::new();
+    if f.ownership_skipped > 0 {
+        notes.push(format!(
+            "ownership not preserved on {} item(s)",
+            f.ownership_skipped
+        ));
+    }
+    if f.mode_skipped > 0 {
+        notes.push(format!("mode not preserved on {} item(s)", f.mode_skipped));
+    }
+    if f.timestamps_skipped > 0 {
+        notes.push(format!(
+            "timestamps not preserved on {} item(s)",
+            f.timestamps_skipped
+        ));
+    }
+    if f.sensitive_xattrs_skipped > 0 {
+        notes.push(format!(
+            "{} security-sensitive xattr(s) skipped",
+            f.sensitive_xattrs_skipped
+        ));
+    }
+    if f.xattrs_unsupported > 0 {
+        notes.push(format!(
+            "xattrs unsupported on {} item(s)",
+            f.xattrs_unsupported
+        ));
+    }
+    if f.hardlinks_joined > 0 {
+        notes.push(format!("{} hardlink(s) preserved", f.hardlinks_joined));
+    }
+    if f.xattrs_copied > 0 {
+        notes.push(format!("{} xattr(s) copied", f.xattrs_copied));
+    }
+    if f.acls_copied > 0 {
+        notes.push(format!("{} ACL(s) copied", f.acls_copied));
+    }
+    if notes.is_empty() {
+        text.push_str("; metadata preserved");
+    } else {
+        text.push_str("; metadata: ");
+        text.push_str(&notes.join(", "));
+    }
+    text
 }
 
 #[derive(Clone, Debug)]
@@ -541,6 +643,7 @@ fn new_folder(
             completed: 0,
             skipped: 1,
             bytes: 0,
+            ..Summary::default()
         });
     };
     if fs::symlink_metadata(&target).is_ok() {
@@ -556,6 +659,7 @@ fn new_folder(
         completed: 1,
         skipped: 0,
         bytes: 0,
+        ..Summary::default()
     })
 }
 
@@ -588,6 +692,7 @@ fn rename(
             completed: 0,
             skipped: 1,
             bytes: 0,
+            ..Summary::default()
         });
     }
     let target = resolve_conflict(&target, plan, tx, cancel)?;
@@ -596,6 +701,7 @@ fn rename(
             completed: 0,
             skipped: 1,
             bytes: 0,
+            ..Summary::default()
         });
     };
     revalidate_source(source)?;
@@ -615,6 +721,7 @@ fn rename(
         completed: 1,
         skipped: 0,
         bytes: 0,
+        ..Summary::default()
     })
 }
 
@@ -683,6 +790,7 @@ fn batch_rename(
             completed: 0,
             skipped,
             bytes: 0,
+            ..Summary::default()
         });
     }
     let _ = tx.send(Msg::Progress {
@@ -709,6 +817,7 @@ fn batch_rename(
         completed: pairs.len(),
         skipped,
         bytes: 0,
+        ..Summary::default()
     })
 }
 
@@ -886,11 +995,13 @@ fn transfer(
         completed: 0,
         skipped: 0,
         bytes: 0,
+        ..Summary::default()
     };
     // Hard-link identity and metadata policy are scoped to one plan: links only
     // exist where the whole set of names is being reproduced together.
     let mut links: HashMap<LinkKey, PathBuf> = HashMap::new();
     let policy = CopyPolicy::detect();
+    let mut fidelity = FidelitySummary::default();
     let mut ctx = TransferCtx {
         plan,
         tx,
@@ -898,6 +1009,7 @@ fn transfer(
         journal,
         links: &mut links,
         policy: &policy,
+        fidelity: &mut fidelity,
     };
     for (i, source) in plan.sources.iter().enumerate() {
         check_cancel(cancel)?;
@@ -933,6 +1045,7 @@ fn transfer(
         total,
         current: String::new(),
     });
+    summary.fidelity = fidelity;
     Ok(summary)
 }
 
@@ -951,6 +1064,7 @@ struct TransferCtx<'a> {
     journal: &'a mut Journal,
     links: &'a mut HashMap<LinkKey, PathBuf>,
     policy: &'a CopyPolicy,
+    fidelity: &'a mut FidelitySummary,
 }
 
 fn transfer_one(source: &Path, target: &Path, ctx: &mut TransferCtx) -> Result<OneResult, OpError> {
@@ -1000,7 +1114,14 @@ fn transfer_one(source: &Path, target: &Path, ctx: &mut TransferCtx) -> Result<O
         return Ok(OneResult::Done(source_meta.len()));
     }
 
-    let bytes = copy_entry(source, &target, ctx.policy, ctx.links, ctx.cancel)?;
+    let bytes = copy_entry(
+        source,
+        &target,
+        ctx.policy,
+        ctx.links,
+        ctx.fidelity,
+        ctx.cancel,
+    )?;
     if !is_copy {
         remove_path(source)?;
         ctx.journal.undo.push(Undo::MoveBack {
@@ -1051,6 +1172,7 @@ fn copy_entry(
     target: &Path,
     policy: &CopyPolicy,
     links: &mut HashMap<LinkKey, PathBuf>,
+    fidelity: &mut FidelitySummary,
     cancel: &AtomicBool,
 ) -> Result<u64, OpError> {
     check_cancel(cancel)?;
@@ -1062,10 +1184,14 @@ fn copy_entry(
         symlink(&link, &temp)?;
         // Link text plus the link's own timestamps and ownership. There is no
         // portable xattr namespace for symlinks on Linux.
-        if let Err(e) = fidelity::apply_metadata(&temp, &meta, policy) {
-            let _ = remove_path(&temp);
-            return Err(e.into());
-        }
+        let report = match fidelity::apply_metadata(&temp, &meta, policy) {
+            Ok(report) => report,
+            Err(e) => {
+                let _ = remove_path(&temp);
+                return Err(e.into());
+            }
+        };
+        fidelity.record(&report, false);
         commit_temp(&temp, target)?;
         return Ok(0);
     }
@@ -1079,7 +1205,7 @@ fn copy_entry(
             let entry = entry?;
             let child = entry.path();
             let child_target = temp.join(entry.file_name());
-            match copy_entry(&child, &child_target, policy, links, cancel) {
+            match copy_entry(&child, &child_target, policy, links, fidelity, cancel) {
                 Ok(n) => bytes += n,
                 Err(e) => {
                     // A partial tree must not survive; it is our own temp path,
@@ -1091,10 +1217,14 @@ fn copy_entry(
         }
         // Directory metadata is applied last: a read-only directory mode must
         // not prevent the children from being created.
-        if let Err(e) = fidelity::apply_with_xattrs(source, &temp, &meta, policy) {
-            let _ = remove_path(&temp);
-            return Err(e.into());
-        }
+        let report = match fidelity::apply_with_xattrs(source, &temp, &meta, policy) {
+            Ok(report) => report,
+            Err(e) => {
+                let _ = remove_path(&temp);
+                return Err(e.into());
+            }
+        };
+        fidelity.record(&report, true);
         commit_temp(&temp, target)?;
         return Ok(bytes);
     }
@@ -1117,6 +1247,7 @@ fn copy_entry(
         let temp = temp_path(target);
         match fidelity::link_existing(existing, &temp) {
             Ok(()) => {
+                fidelity.hardlinks_joined += 1;
                 commit_temp(&temp, target)?;
                 return Ok(0);
             }
@@ -1151,10 +1282,14 @@ fn copy_entry(
     }
     drop(output);
     drop(input);
-    if let Err(e) = fidelity::apply_with_xattrs(source, &temp, &meta, policy) {
-        let _ = remove_path(&temp);
-        return Err(e.into());
-    }
+    let report = match fidelity::apply_with_xattrs(source, &temp, &meta, policy) {
+        Ok(report) => report,
+        Err(e) => {
+            let _ = remove_path(&temp);
+            return Err(e.into());
+        }
+    };
+    fidelity.record(&report, true);
     if let Err(e) = commit_temp(&temp, target) {
         let _ = remove_path(&temp);
         return Err(e);
@@ -1281,6 +1416,7 @@ fn delete(
         completed: 0,
         skipped: 0,
         bytes: 0,
+        ..Summary::default()
     };
     for (i, source) in plan.sources.iter().enumerate() {
         check_cancel(cancel)?;
@@ -1321,6 +1457,7 @@ fn compress(
             completed: 0,
             skipped: 1,
             bytes: 0,
+            ..Summary::default()
         });
     };
     let temp = temp_path(&target);
@@ -1390,6 +1527,7 @@ fn compress(
         completed: plan.sources.len(),
         skipped: 0,
         bytes,
+        ..Summary::default()
     })
 }
 
@@ -1537,6 +1675,7 @@ fn extract(
             completed: 0,
             skipped: 1,
             bytes: 0,
+            ..Summary::default()
         });
     };
     let temp = temp_path(&target);
@@ -1572,6 +1711,7 @@ fn extract(
         completed: 1,
         skipped,
         bytes,
+        ..Summary::default()
     })
 }
 
@@ -1607,6 +1747,7 @@ fn extract_entries(
             completed: 0,
             skipped: 1,
             bytes: 0,
+            ..Summary::default()
         });
     };
     let temp = temp_path(&target);
@@ -1655,6 +1796,7 @@ fn extract_entries(
         completed: 1,
         skipped,
         bytes,
+        ..Summary::default()
     })
 }
 
@@ -1716,6 +1858,7 @@ fn trash_in(
         completed: 0,
         skipped: 0,
         bytes: 0,
+        ..Summary::default()
     };
     for (i, (source, root)) in targets.iter().enumerate() {
         check_cancel(cancel)?;
@@ -2295,6 +2438,7 @@ pub fn start_trash_restore(entries: Vec<TrashEntry>, tx: Sender<Msg>) -> Handle 
                     completed: done,
                     skipped: 0,
                     bytes: 0,
+                    ..Summary::default()
                 },
                 journal: Journal::default(),
             });
@@ -2341,6 +2485,7 @@ pub fn start_trash_delete(entries: Vec<TrashEntry>, tx: Sender<Msg>) -> Handle {
                     completed: done,
                     skipped: 0,
                     bytes: 0,
+                    ..Summary::default()
                 },
                 journal: Journal::default(),
             });
@@ -2442,6 +2587,7 @@ pub fn start_trash_restore_to(
                     completed: done,
                     skipped: 0,
                     bytes: 0,
+                    ..Summary::default()
                 },
                 journal: Journal::default(),
             });
@@ -2540,6 +2686,7 @@ pub fn start_empty_trash(tx: Sender<Msg>) -> Handle {
                             completed: n,
                             skipped: 0,
                             bytes: 0,
+                            ..Summary::default()
                         },
                         journal: Journal::default(),
                     });
@@ -3825,6 +3972,22 @@ mod tests {
         let (s, _) = run_plan(Plan::copy(vec![src.clone()], dest.clone()), Policy::Replace);
         assert_eq!(s.completed, 1);
 
+        // The completion report has to name what happened, not just the count.
+        assert_eq!(s.fidelity.hardlinks_joined, 1, "the second link must join");
+        assert!(
+            s.fidelity.xattrs_copied >= 1,
+            "the user xattr must be counted"
+        );
+        assert_eq!(s.fidelity.mode_skipped, 0);
+        assert_eq!(s.fidelity.timestamps_skipped, 0);
+        assert_eq!(s.fidelity.ownership_skipped, 0);
+        assert_eq!(s.fidelity.sensitive_xattrs_skipped, 0);
+        assert!(
+            completion_text(&s).contains("1 hardlink(s) preserved"),
+            "{}",
+            completion_text(&s)
+        );
+
         let da = fs::symlink_metadata(dest.join("src/a.bin")).unwrap();
         let db = fs::symlink_metadata(dest.join("src/b.bin")).unwrap();
         assert_eq!(da.ino(), db.ino(), "hard links must stay hard links");
@@ -3838,6 +4001,67 @@ mod tests {
         assert_eq!(da.mtime(), when.tv_sec);
         assert_eq!(da.mtime_nsec(), when.tv_nsec);
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn completion_text_names_each_metadata_deviation() {
+        let fidelity = FidelitySummary {
+            items: 3,
+            ownership_skipped: 2,
+            mode_skipped: 1,
+            timestamps_skipped: 1,
+            sensitive_xattrs_skipped: 4,
+            xattrs_unsupported: 1,
+            hardlinks_joined: 2,
+            xattrs_copied: 5,
+            acls_copied: 1,
+        };
+        let text = completion_text(&Summary {
+            completed: 3,
+            skipped: 0,
+            bytes: 9,
+            fidelity,
+        });
+        for needle in [
+            "ownership not preserved on 2 item(s)",
+            "mode not preserved on 1 item(s)",
+            "timestamps not preserved on 1 item(s)",
+            "4 security-sensitive xattr(s) skipped",
+            "xattrs unsupported on 1 item(s)",
+            "2 hardlink(s) preserved",
+            "5 xattr(s) copied",
+            "1 ACL(s) copied",
+        ] {
+            assert!(text.contains(needle), "missing {needle:?} in {text}");
+        }
+    }
+
+    #[test]
+    fn completion_text_is_silent_about_metadata_for_a_rename() {
+        let text = completion_text(&Summary {
+            completed: 1,
+            skipped: 0,
+            bytes: 0,
+            fidelity: FidelitySummary::default(),
+        });
+        assert_eq!(text, "Completed 1 item(s), 0 skipped, 0 bytes");
+    }
+
+    #[test]
+    fn completion_text_claims_preserved_metadata_only_when_no_class_failed() {
+        let text = completion_text(&Summary {
+            completed: 1,
+            skipped: 0,
+            bytes: 24,
+            fidelity: FidelitySummary {
+                items: 1,
+                ..FidelitySummary::default()
+            },
+        });
+        assert_eq!(
+            text,
+            "Completed 1 item(s), 0 skipped, 24 bytes; metadata preserved"
+        );
     }
 
     #[test]

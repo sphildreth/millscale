@@ -5745,13 +5745,7 @@ impl App {
                     self.overlay = Overlay::None;
                 }
                 self.archive_list_handle = None;
-                self.set_msg(
-                    &format!(
-                        "Completed {} item(s), {} skipped, {} bytes",
-                        summary.completed, summary.skipped, summary.bytes
-                    ),
-                    false,
-                );
+                self.set_msg(&crate::ops::completion_text(&summary), false);
             }
             crate::ops::Msg::Failed { error, journal } => {
                 // A failed operation may still have reversed-capable actions
