@@ -1,7 +1,7 @@
 ---
 id: ADR-0023
 title: "Properties metadata and a safe permissions editor"
-status: Proposed
+status: Accepted
 record_kind: decision
 scope: cross-component
 components:
@@ -15,13 +15,13 @@ categories:
 summary: "Compute folder size/free space/checksums on demand and edit mode bits through the operation worker without privilege escalation"
 date_recorded: "2026-12-09"
 date_proposed: "2026-12-09"
-date_accepted: null
+date_accepted: "2026-12-09"
 date_rejected: null
 date_superseded: null
-decision_authority: null
-decision_reference: null
-status_authority: null
-status_reference: null
+decision_authority: "Steven Hildreth (maintainer)"
+decision_reference: "Direct maintainer instruction in the DSH session, 2026-12-09"
+status_authority: "Steven Hildreth (maintainer)"
+status_reference: "Direct maintainer instruction in the DSH session, 2026-12-09"
 supersedes: []
 superseded_by: []
 amends: []
@@ -31,7 +31,7 @@ related_adrs:
   - ADR-0009
   - ADR-0017
 legacy_ids: []
-qualification: "Not implemented; proposed only. Checksum dependency and permission edits await maintainer acceptance."
+qualification: "Accepted 2026-12-09; implementation in progress."
 ---
 
 # ADR 0023 — Properties metadata and a safe permissions editor
@@ -148,7 +148,7 @@ oracle only), mode edit journal/undo, and a read-only mount. Full gate required.
 
 ## 13. Decision authority and lifecycle history
 
-Proposed 2026-12-09 by the coding agent. No maintainer acceptance is recorded.
+Proposed 2026-12-09 by the coding agent; accepted 2026-12-09 by direct maintainer instruction from Steven Hildreth.
 
 ## 14. As-built reconstruction and outstanding decisions
 

@@ -1,7 +1,7 @@
 ---
 id: ADR-0024
 title: "Actionable search results as a virtual listing with saved searches"
-status: Proposed
+status: Accepted
 record_kind: decision
 scope: cross-component
 components:
@@ -14,13 +14,13 @@ categories:
 summary: "Present streamed search hits as a virtual listing that supports normal selection/actions with revalidation, plus saved queries"
 date_recorded: "2026-12-09"
 date_proposed: "2026-12-09"
-date_accepted: null
+date_accepted: "2026-12-09"
 date_rejected: null
 date_superseded: null
-decision_authority: null
-decision_reference: null
-status_authority: null
-status_reference: null
+decision_authority: "Steven Hildreth (maintainer)"
+decision_reference: "Direct maintainer instruction in the DSH session, 2026-12-09"
+status_authority: "Steven Hildreth (maintainer)"
+status_reference: "Direct maintainer instruction in the DSH session, 2026-12-09"
 supersedes: []
 superseded_by: []
 amends: []
@@ -29,7 +29,7 @@ refines: []
 related_adrs:
   - ADR-0016
 legacy_ids: []
-qualification: "Not implemented; proposed only. The virtual-listing identity and operation guards await maintainer acceptance."
+qualification: "Accepted 2026-12-09; implementation in progress."
 ---
 
 # ADR 0024 — Actionable search results as a virtual listing with saved searches
@@ -135,7 +135,7 @@ existing search suite. Full gate required.
 
 ## 13. Decision authority and lifecycle history
 
-Proposed 2026-12-09 by the coding agent. No maintainer acceptance is recorded.
+Proposed 2026-12-09 by the coding agent; accepted 2026-12-09 by direct maintainer instruction from Steven Hildreth.
 
 ## 14. As-built reconstruction and outstanding decisions
 

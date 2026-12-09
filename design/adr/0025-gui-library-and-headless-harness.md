@@ -1,7 +1,7 @@
 ---
 id: ADR-0025
 title: "GUI library boundary, layout-as-data and a headless event/paint harness"
-status: Proposed
+status: Accepted
 record_kind: decision
 scope: cross-component
 components:
@@ -14,13 +14,13 @@ categories:
 summary: "Extract the GUI into a testable library, make overlay geometry single-source and run recorded events/paint headlessly"
 date_recorded: "2026-12-09"
 date_proposed: "2026-12-09"
-date_accepted: null
+date_accepted: "2026-12-09"
 date_rejected: null
 date_superseded: null
-decision_authority: null
-decision_reference: null
-status_authority: null
-status_reference: null
+decision_authority: "Steven Hildreth (maintainer)"
+decision_reference: "Direct maintainer instruction in the DSH session, 2026-12-09"
+status_authority: "Steven Hildreth (maintainer)"
+status_reference: "Direct maintainer instruction in the DSH session, 2026-12-09"
 supersedes: []
 superseded_by: []
 amends: []
@@ -29,7 +29,7 @@ refines: []
 related_adrs:
   - ADR-0005
 legacy_ids: []
-qualification: "Not implemented; proposed only. The package split and harness await maintainer acceptance."
+qualification: "Accepted 2026-12-09; implementation in progress."
 ---
 
 # ADR 0025 — GUI library boundary, layout-as-data and a headless event/paint harness
@@ -135,7 +135,7 @@ same change. `scripts/generate-about-deps.sh --check` must stay current.
 
 ## 13. Decision authority and lifecycle history
 
-Proposed 2026-12-09 by the coding agent. No maintainer acceptance is recorded.
+Proposed 2026-12-09 by the coding agent; accepted 2026-12-09 by direct maintainer instruction from Steven Hildreth.
 
 ## 14. As-built reconstruction and outstanding decisions
 

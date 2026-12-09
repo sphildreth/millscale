@@ -1,7 +1,7 @@
 ---
 id: ADR-0022
 title: "Bounded operation queue with apply-to-all conflicts and per-item reporting"
-status: Proposed
+status: Accepted
 record_kind: decision
 scope: cross-component
 components:
@@ -14,13 +14,13 @@ categories:
 summary: "Queue file operations, apply conflict decisions to all remaining items, report per item, and retry failures"
 date_recorded: "2026-12-09"
 date_proposed: "2026-12-09"
-date_accepted: null
+date_accepted: "2026-12-09"
 date_rejected: null
 date_superseded: null
-decision_authority: null
-decision_reference: null
-status_authority: null
-status_reference: null
+decision_authority: "Steven Hildreth (maintainer)"
+decision_reference: "Direct maintainer instruction in the DSH session, 2026-12-09"
+status_authority: "Steven Hildreth (maintainer)"
+status_reference: "Direct maintainer instruction in the DSH session, 2026-12-09"
 supersedes: []
 superseded_by: []
 amends: []
@@ -32,7 +32,7 @@ related_adrs:
   - ADR-0014
   - ADR-0017
 legacy_ids: []
-qualification: "Not implemented; proposed only. Implementation waits for maintainer acceptance."
+qualification: "Accepted 2026-12-09; implementation in progress."
 ---
 
 # ADR 0022 — Bounded operation queue with apply-to-all conflicts and per-item reporting
