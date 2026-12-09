@@ -115,11 +115,16 @@ names unreadable subtrees. The walk does not follow symbolic links. For a
 file, press `c` in Properties to compute its SHA-256 on a worker. Ownership
 shows resolved user/group names when available. **Change permissions…** in the
 palette prompts for an octal mode (000–777); it is unprivileged, journaled and
-never grants setuid/setgid. **Change permissions as administrator…** and
-**Change owner as administrator…** target exactly one selected item and run a
-fixed `/usr/bin/chmod`/`/usr/bin/chown` through PolicyKit (`pkexec`); the
-desktop authentication agent decides whether to authorize the change. No shell
-is involved.
+never grants setuid/setgid. **Change permissions as administrator…**,
+**Change owner as administrator…**, **Rename as administrator…** and
+**Delete as administrator…** target exactly one selected item and run fixed
+system tools (`/usr/bin/chmod`, `/usr/bin/chown`, `mv --no-clobber`, `rm -f`)
+through PolicyKit (`pkexec`); the desktop authentication agent decides whether
+to authorize the change. No shell is involved. Administrator rename/delete never
+overwrite or recurse: rename refuses an existing target, delete refuses
+directories, and delete is permanent rather than Trash. Mode/owner/rename
+changes are journaled as explicit admin commands and can be reversed with
+`Ctrl+Z` (PolicyKit may prompt again).
 
 ## Open With
 

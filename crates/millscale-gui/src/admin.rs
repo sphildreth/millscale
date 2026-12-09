@@ -19,10 +19,19 @@ pub const MAX_OUTPUT: usize = 16 * 1024;
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(90);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Check {
+    /// The move target must not exist yet; `mv -n` would silently do nothing.
+    TargetAbsent(PathBuf),
+    /// Only a non-directory may be removed by the admin delete path.
+    NotADirectory(PathBuf),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Request {
     pub label: String,
     pub program: PathBuf,
     pub args: Vec<String>,
+    pub check: Option<Check>,
 }
 
 impl Request {
@@ -36,6 +45,7 @@ impl Request {
             label: self.label.clone(),
             program: PathBuf::from("/usr/bin/pkexec"),
             args,
+            check: None,
         }
     }
 }
@@ -89,6 +99,7 @@ pub fn chmod(path: &Path, mode: &str) -> Result<Request, String> {
             "--".into(),
             path.display().to_string(),
         ],
+        check: None,
     })
 }
 
@@ -99,13 +110,82 @@ pub fn chown(path: &Path, owner: &str) -> Result<Request, String> {
         label: format!("Change owner of {}", path.display()),
         program: PathBuf::from("/usr/bin/chown"),
         args: vec![owner, "--".into(), path.display().to_string()],
+        check: None,
+    })
+}
+
+fn validate_name(name: &str) -> Result<&str, String> {
+    let name = name.trim();
+    if name.is_empty() || name == "." || name == ".." || name.contains('/') || name.contains('\0') {
+        return Err("Enter a file name without a slash, “.” or “..”".into());
+    }
+    if name.len() > 255 {
+        return Err("The new name is too long".into());
+    }
+    Ok(name)
+}
+
+/// Rename one admin-owned entry in place. `mv --no-clobber` prevents an
+/// accidental overwrite; the worker pre-checks the target as well.
+pub fn rename(path: &Path, new_name: &str) -> Result<Request, String> {
+    validate_path(path)?;
+    let name = validate_name(new_name)?;
+    let parent = path
+        .parent()
+        .ok_or_else(|| "The item has no parent directory".to_string())?;
+    let target = parent.join(name);
+    Ok(Request {
+        label: format!("Rename {} to {name}", path.display()),
+        program: PathBuf::from("/usr/bin/mv"),
+        args: vec![
+            "--no-clobber".into(),
+            "--".into(),
+            path.display().to_string(),
+            target.display().to_string(),
+        ],
+        check: Some(Check::TargetAbsent(target)),
+    })
+}
+
+/// Permanently remove one non-directory as administrator. Directories are
+/// refused: a recursive privileged delete is not offered by this path.
+pub fn delete(path: &Path) -> Result<Request, String> {
+    validate_path(path)?;
+    Ok(Request {
+        label: format!("Delete {} as administrator", path.display()),
+        program: PathBuf::from("/usr/bin/rm"),
+        args: vec!["-f".into(), "--".into(), path.display().to_string()],
+        check: Some(Check::NotADirectory(path.to_path_buf())),
     })
 }
 
 /// Run one admin request through pkexec. Blocking; call only on a worker.
 pub fn run(request: &Request) -> Result<String, String> {
+    match &request.check {
+        Some(Check::TargetAbsent(target)) => {
+            if std::fs::symlink_metadata(target).is_ok() {
+                return Err(format!("{} already exists", target.display()));
+            }
+        }
+        Some(Check::NotADirectory(path)) => match std::fs::symlink_metadata(path) {
+            Ok(meta) if meta.is_dir() => {
+                return Err(
+                    "Administrator delete refuses directories; remove files individually".into(),
+                );
+            }
+            Ok(_) => {}
+            Err(e) => return Err(format!("{}: {e}", path.display())),
+        },
+        None => {}
+    }
     let escalated = request.pkexec();
-    run_with(&escalated.program, &escalated.args, DEFAULT_TIMEOUT)
+    run_argv(&escalated.program, &escalated.args, DEFAULT_TIMEOUT)
+}
+
+/// Run a fixed argv with a deadline. Public for the undo journal; the caller
+/// must already have built a safe program/argument vector.
+pub fn run_argv(program: &Path, args: &[String], timeout: Duration) -> Result<String, String> {
+    run_with(program, args, timeout)
 }
 
 fn run_with(program: &Path, args: &[String], timeout: Duration) -> Result<String, String> {
@@ -203,6 +283,7 @@ mod tests {
         let req = chmod(Path::new("/tmp/x"), "640").unwrap();
         assert_eq!(req.program, PathBuf::from("/usr/bin/chmod"));
         assert_eq!(req.args, vec!["640", "--", "/tmp/x"]);
+        assert!(req.check.is_none());
         let escalated = req.pkexec();
         assert_eq!(escalated.program, PathBuf::from("/usr/bin/pkexec"));
         assert_eq!(
@@ -212,6 +293,37 @@ mod tests {
         let req = chown(Path::new("/tmp/x"), "alice:users").unwrap();
         assert_eq!(req.args, vec!["alice:users", "--", "/tmp/x"]);
         assert!(chmod(Path::new("relative"), "600").is_err());
+        let req = rename(Path::new("/tmp/old"), "new name").unwrap();
+        assert_eq!(req.args[0], "--no-clobber");
+        assert!(matches!(req.check, Some(Check::TargetAbsent(_))));
+        let req = delete(Path::new("/tmp/x")).unwrap();
+        assert_eq!(req.args, vec!["-f", "--", "/tmp/x"]);
+        assert!(matches!(req.check, Some(Check::NotADirectory(_))));
+        assert!(rename(Path::new("/tmp/x"), "a/b").is_err());
+    }
+
+    #[test]
+    fn prechecks_refuse_an_existing_target_and_a_directory_delete() {
+        let dir = std::env::temp_dir().join(format!(
+            "ms-admin-check-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("one");
+        std::fs::write(&file, b"x").unwrap();
+        let target = dir.join("two");
+        std::fs::write(&target, b"y").unwrap();
+        let req = rename(&file, "two").unwrap();
+        let err = run(&req).unwrap_err();
+        assert!(err.contains("already exists"), "{err}");
+        let req = delete(&dir).unwrap();
+        let err = run(&req).unwrap_err();
+        assert!(err.contains("refuses directories"), "{err}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

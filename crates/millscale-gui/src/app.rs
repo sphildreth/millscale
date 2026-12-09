@@ -1143,6 +1143,7 @@ pub enum EditTarget {
     Mode,
     AdminChmod,
     AdminChown,
+    AdminRename,
     CompressZip,
     CompressTarGz,
     CompressTarZst,
@@ -1395,6 +1396,8 @@ pub struct ConfirmState {
     pub plan: Option<crate::ops::Plan>,
     pub empty_trash: bool,
     pub delete_trash: bool,
+    /// Single non-directory to remove through the administrator path.
+    pub admin_delete: Option<PathBuf>,
 }
 
 pub struct ConflictState {
@@ -1916,6 +1919,7 @@ pub struct App {
     admin_busy: bool,
     admin_id: u64,
     admin_pending: Option<(u64, String)>,
+    admin_undo: Option<crate::ops::Undo>,
     foreign_paste_pending: bool,
     /// A `Ctrl+V` in a text field is waiting for the system clipboard owner to
     /// deliver plain text. The reply arrives as a SelectionNotify (X11) or
@@ -2229,6 +2233,7 @@ impl App {
             admin_busy: false,
             admin_id: 0,
             admin_pending: None,
+            admin_undo: None,
             foreign_paste_pending: false,
             text_paste_pending: false,
             op_tx,
@@ -2417,6 +2422,17 @@ impl App {
             );
         }
         Ok(app)
+    }
+
+    /// Convert an inverse request into a journal command. The journal stores an
+    /// explicit shell-free argv and runs it through the same PolicyKit path.
+    fn admin_undo(request: crate::admin::Request) -> crate::ops::Undo {
+        let escalated = request.pkexec();
+        crate::ops::Undo::AdminCommand {
+            label: request.label,
+            program: escalated.program,
+            args: escalated.args,
+        }
     }
 
     /// Split an absolute entry path into its parent and raw file name.
@@ -3134,7 +3150,7 @@ impl App {
             | Cmd::ToggleDiagnostics
             | Cmd::Quit
             | Cmd::Dismiss => None,
-            Cmd::AdminChmod | Cmd::AdminChown => {
+            Cmd::AdminChmod | Cmd::AdminChown | Cmd::AdminRename | Cmd::AdminDelete => {
                 if self.admin_busy {
                     Some("An administrator operation is already running")
                 } else if self.operation_paths().len() != 1 {
@@ -3193,6 +3209,21 @@ impl App {
                     .unwrap_or_else(|| "644".into());
                 self.start_edit_with_text(EditTarget::AdminChmod, mode);
             }
+            Cmd::AdminRename => {
+                let name = self
+                    .active_tab()
+                    .filter(|t| t.len() > 0)
+                    .map(|t| {
+                        String::from_utf8_lossy(t.raw_name(t.sel.min(t.len() - 1))).into_owned()
+                    })
+                    .unwrap_or_default();
+                if name.is_empty() {
+                    self.set_msg("Select exactly one item for an administrator rename", true);
+                } else {
+                    self.start_edit_with_text(EditTarget::AdminRename, name);
+                }
+            }
+            Cmd::AdminDelete => self.prompt_admin_delete(),
             Cmd::AdminChown => {
                 let owner = self
                     .active_tab()
@@ -4356,6 +4387,11 @@ impl App {
             | EditTarget::WorkspaceDelete
             | EditTarget::AdminChmod
             | EditTarget::AdminChown => String::new(),
+            EditTarget::AdminRename => self
+                .active_tab()
+                .filter(|t| t.len() > 0)
+                .map(|t| String::from_utf8_lossy(t.raw_name(t.sel.min(t.len() - 1))).into_owned())
+                .unwrap_or_default(),
         };
         self.edit = Some(Edit {
             target,
@@ -4663,8 +4699,16 @@ impl App {
                     self.invalidate_all();
                     return;
                 }
+                let old_mode = self
+                    .active_tab()
+                    .and_then(|t| t.meta.get(t.sel.min(t.len().saturating_sub(1))))
+                    .filter(|m| m.loaded)
+                    .map(|m| m.mode & 0o777);
+                let undo = old_mode
+                    .and_then(|mode| crate::admin::chmod(&paths[0], &format!("{mode:03o}")).ok())
+                    .map(Self::admin_undo);
                 match crate::admin::chmod(&paths[0], &edit.text) {
-                    Ok(request) => self.start_admin(request),
+                    Ok(request) => self.start_admin(request, undo),
                     Err(e) => {
                         self.set_msg(&e, true);
                         self.invalidate_all();
@@ -4681,13 +4725,48 @@ impl App {
                     self.invalidate_all();
                     return;
                 }
+                let old_owner = self
+                    .active_tab()
+                    .and_then(|t| t.meta.get(t.sel.min(t.len().saturating_sub(1))))
+                    .filter(|m| m.loaded)
+                    .map(|m| format!("{}:{}", m.uid, m.gid));
+                let undo = old_owner
+                    .and_then(|owner| crate::admin::chown(&paths[0], &owner).ok())
+                    .map(Self::admin_undo);
                 match crate::admin::chown(&paths[0], &edit.text) {
-                    Ok(request) => self.start_admin(request),
+                    Ok(request) => self.start_admin(request, undo),
                     Err(e) => {
                         self.set_msg(&e, true);
                         self.invalidate_all();
                     }
                 }
+            }
+            EditTarget::AdminRename => {
+                let paths = self.operation_paths();
+                if paths.len() != 1 {
+                    self.set_msg("Select exactly one item for an administrator rename", true);
+                    self.invalidate_all();
+                    return;
+                }
+                let old = paths[0].clone();
+                let old_name = old
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                let request = match crate::admin::rename(&old, &edit.text) {
+                    Ok(request) => request,
+                    Err(e) => {
+                        self.set_msg(&e, true);
+                        self.invalidate_all();
+                        return;
+                    }
+                };
+                let undo = old
+                    .parent()
+                    .map(|p| p.join(edit.text.trim()))
+                    .and_then(|target| crate::admin::rename(&target, &old_name).ok())
+                    .map(Self::admin_undo);
+                self.start_admin(request, undo);
             }
             EditTarget::Mode => {
                 let text = edit.text.trim().trim_start_matches("0o");
@@ -4986,7 +5065,33 @@ impl App {
         }
     }
 
-    fn start_admin(&mut self, request: crate::admin::Request) {
+    fn prompt_admin_delete(&mut self) {
+        let paths = self.operation_paths();
+        if paths.len() != 1 {
+            self.set_msg(
+                "Select exactly one non-directory for an administrator delete",
+                true,
+            );
+            return;
+        }
+        let path = paths[0].clone();
+        self.confirm = Some(ConfirmState {
+            title: "Delete as administrator".into(),
+            detail: format!(
+                "Permanently delete {} through PolicyKit. Directories are refused; this cannot be undone and does not use Trash.",
+                path.display()
+            ),
+            confirm_label: "Delete permanently",
+            plan: None,
+            empty_trash: false,
+            delete_trash: false,
+            admin_delete: Some(path),
+        });
+        self.overlay = Overlay::Confirm;
+        self.invalidate_all();
+    }
+
+    fn start_admin(&mut self, request: crate::admin::Request, undo: Option<crate::ops::Undo>) {
         if self.admin_busy {
             self.set_msg("An administrator operation is already running", true);
             return;
@@ -4995,6 +5100,7 @@ impl App {
         let id = self.admin_id;
         let label = request.label.clone();
         self.admin_pending = Some((id, label));
+        self.admin_undo = undo;
         if self.work.admin(id, request) {
             self.admin_busy = true;
             self.set_msg("Waiting for administrator authorization…", false);
@@ -5668,6 +5774,7 @@ impl App {
             plan: None,
             empty_trash: true,
             delete_trash: false,
+            admin_delete: None,
         };
         if self.cfg.confirm_operations {
             self.confirm = Some(state);
@@ -5686,6 +5793,7 @@ impl App {
             plan: None,
             empty_trash: false,
             delete_trash: true,
+            admin_delete: None,
         };
         if self.cfg.confirm_operations {
             self.confirm = Some(state);
@@ -6485,6 +6593,7 @@ impl App {
             plan: Some(plan),
             empty_trash: false,
             delete_trash: false,
+            admin_delete: None,
         };
         if self.cfg.confirm_operations {
             self.confirm = Some(state);
@@ -6499,6 +6608,13 @@ impl App {
     /// (`confirm_operations`), so the keyboard and pointer handlers must share
     /// this path with the immediate-start path.
     fn run_confirmed(&mut self, c: ConfirmState) {
+        if let Some(path) = c.admin_delete {
+            match crate::admin::delete(&path) {
+                Ok(request) => self.start_admin(request, None),
+                Err(e) => self.set_msg(&e, true),
+            }
+            return;
+        }
         if c.empty_trash {
             let handle = crate::ops::start_empty_trash(self.op_tx.clone());
             self.progress = Some(OpProgress {
@@ -6956,6 +7072,7 @@ impl App {
                     plan: Some(crate::ops::Plan::delete(paths)),
                     empty_trash: false,
                     delete_trash: false,
+                    admin_delete: None,
                 });
                 self.overlay = Overlay::Confirm;
                 self.invalidate_all();
@@ -11440,7 +11557,8 @@ impl App {
             | EditTarget::WorkspaceRename
             | EditTarget::WorkspaceDelete
             | EditTarget::AdminChmod
-            | EditTarget::AdminChown => {}
+            | EditTarget::AdminChown
+            | EditTarget::AdminRename => {}
         }
     }
 
@@ -14818,6 +14936,13 @@ impl App {
                 self.admin_busy = false;
                 match result {
                     Ok(detail) => {
+                        if let Some(undo) = self.admin_undo.take() {
+                            self.record_journal(crate::ops::Journal {
+                                label: label.clone(),
+                                undo: vec![undo],
+                                redo: Vec::new(),
+                            });
+                        }
                         self.refresh_all();
                         let suffix = if detail.is_empty() {
                             String::new()
@@ -14826,7 +14951,10 @@ impl App {
                         };
                         self.set_msg(&format!("{label}{suffix}"), false);
                     }
-                    Err(e) => self.set_msg(&format!("{label}: {e}"), true),
+                    Err(e) => {
+                        self.admin_undo = None;
+                        self.set_msg(&format!("{label}: {e}"), true);
+                    }
                 }
             }
             Msg::Device { id, op, result } => {
@@ -16969,10 +17097,34 @@ mod tests {
     }
 
     #[test]
+    fn admin_delete_always_opens_a_permanent_confirmation() {
+        let mut app = test_app(800, 600);
+        install_many_entries(&mut app, 1);
+        app.run_command(Cmd::AdminDelete);
+        let confirm = app.confirm.expect("admin confirmation");
+        assert!(confirm.admin_delete.is_some());
+        assert!(confirm.detail.contains("cannot be undone"));
+        assert!(!confirm.detail.contains("Trash is used"));
+    }
+
+    #[test]
+    fn admin_rename_prompts_with_the_current_raw_name() {
+        let mut app = test_app(800, 600);
+        install_many_entries(&mut app, 1);
+        app.run_command(Cmd::AdminRename);
+        let edit = app.edit.take().expect("rename prompt");
+        assert_eq!(edit.target, EditTarget::AdminRename);
+        assert_eq!(edit.text, "file00000.txt");
+    }
+
+    #[test]
     fn admin_operation_is_rejected_while_another_runs() {
         let mut app = test_app(800, 600);
         app.admin_busy = true;
-        app.start_admin(crate::admin::chmod(std::path::Path::new("/tmp/x"), "600").unwrap());
+        app.start_admin(
+            crate::admin::chmod(std::path::Path::new("/tmp/x"), "600").unwrap(),
+            None,
+        );
         let (text, _, error) = app.msg.expect("status message");
         assert!(error);
         assert!(text.contains("already running"), "{text}");
@@ -17439,6 +17591,7 @@ mod tests {
             admin_busy: false,
             admin_id: 0,
             admin_pending: None,
+            admin_undo: None,
             foreign_paste_pending: false,
             text_paste_pending: false,
             op_tx,

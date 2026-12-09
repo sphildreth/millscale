@@ -473,6 +473,13 @@ pub enum Undo {
         path: PathBuf,
         mode: u32,
     },
+    /// A fixed, shell-free command (normally a PolicyKit-authorized system
+    /// tool) recorded as an explicit administrator change.
+    AdminCommand {
+        label: String,
+        program: PathBuf,
+        args: Vec<String>,
+    },
 }
 
 /// The exact inverse of an undo action, where one can be expressed safely.
@@ -3543,6 +3550,13 @@ fn undo_one(action: &Undo) -> Result<(), String> {
         }
         Undo::Mode { path, mode } => fs::set_permissions(path, fs::Permissions::from_mode(*mode))
             .map_err(|e| format!("{}: {e}", path.display())),
+        Undo::AdminCommand {
+            label,
+            program,
+            args,
+        } => crate::admin::run_argv(program, args, std::time::Duration::from_secs(90))
+            .map(|_| ())
+            .map_err(|e| format!("{label}: {e}")),
         Undo::MoveBack { from, to } => {
             if fs::symlink_metadata(from).is_err() {
                 return Err(format!("{} is no longer present", from.display()));
@@ -5517,5 +5531,15 @@ mod tests {
             "permanent disposal must not advertise a reversal it cannot perform"
         );
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn admin_command_undo_runs_a_fixed_argv() {
+        let undo = Undo::AdminCommand {
+            label: "test".into(),
+            program: PathBuf::from("/bin/true"),
+            args: Vec::new(),
+        };
+        assert!(undo_one(&undo).is_ok());
     }
 }

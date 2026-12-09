@@ -197,6 +197,9 @@ effective on a Millscale-owned cache.
   deliberately not offered. The owner field is `user` or `user:group`.
 - These commands target exactly one item. The ordinary journaled
   **Change permissions…** path remains the default for files you own.
+- Administrator rename refuses an existing target and delete refuses
+  directories; delete is permanent and never uses Trash. Undo of an admin
+  mode/owner/rename may prompt for PolicyKit authorization again.
 - No password is read by Millscale; the PolicyKit agent owns authentication.
 
 ## No desktop notification appears

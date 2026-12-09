@@ -12,10 +12,12 @@ in [`design/PACKAGING.md`](design/PACKAGING.md).
 
 ### Added
 
-- **Administrator mode/owner changes.** **Change permissions as
-  administrator…** and **Change owner as administrator…** run fixed
-  `/usr/bin/chmod`/`/usr/bin/chown` commands through PolicyKit for one selected
-  item, with validated arguments and no shell.
+- **Administrator file changes.** **Change permissions/owner as
+  administrator…**, **Rename as administrator…** and **Delete as
+  administrator…** run fixed system tools through PolicyKit for one selected
+  item, with validated arguments and no shell. Rename refuses overwrites, delete
+  is permanent and refuses directories, and mode/owner/rename are journaled for
+  undo.
 
 - **Operation notifications and crash reporting.** Long or failed file
   operations can post a desktop notification (on by default, configurable), and
