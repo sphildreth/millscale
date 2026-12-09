@@ -24,6 +24,7 @@ mod ops;
 mod platform;
 mod render;
 mod search;
+mod searches;
 mod sha256;
 mod telemetry;
 mod terminal;

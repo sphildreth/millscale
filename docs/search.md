@@ -62,6 +62,13 @@ criteria are ignored. At least one of **Name** or **Inside** must be present.
 - The **Search / Stop** button starts a new run or cancels the current one. The
   **Stop** path keeps results found so far and marks the run cancelled.
 
+## Saved searches
+
+`Ctrl+S` in the search overlay names the current criteria and saves them beside
+the config (only the query fields, never the results). `Ctrl+O` shows the saved
+list; Up/Down selects and Enter applies and runs the query. The list is bounded
+to 64 records and is written atomically.
+
 ## Limits and privacy
 
 Search is bounded by design so a mistyped root cannot consume the machine:

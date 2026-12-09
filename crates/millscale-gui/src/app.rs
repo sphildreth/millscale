@@ -811,6 +811,9 @@ pub struct SearchState {
     pub hits: Vec<crate::search::Hit>,
     /// Parallel to `hits`: multi-selection for result actions.
     pub selected: Vec<bool>,
+    pub saved: Vec<crate::searches::SavedSearch>,
+    pub show_saved: bool,
+    pub saved_sel: usize,
     pub progress: crate::search::Progress,
     pub summary: Option<crate::search::Summary>,
     pub error: Option<String>,
@@ -846,6 +849,9 @@ impl SearchState {
             rx: None,
             hits: Vec::new(),
             selected: Vec::new(),
+            saved: crate::searches::load(),
+            show_saved: false,
+            saved_sel: 0,
             progress: crate::search::Progress::default(),
             summary: None,
             error: None,
@@ -919,6 +925,49 @@ impl SearchState {
         } else {
             marked
         }
+    }
+
+    pub fn saved_record(&self, name: String) -> crate::searches::SavedSearch {
+        let mut record = crate::searches::SavedSearch {
+            name,
+            simple: self.simple.clone(),
+            simple_contents: self.simple_contents,
+            name_query: self.name.clone(),
+            content: self.content.clone(),
+            types: self.types.clone(),
+            min_kib: self.min_kib.clone(),
+            max_kib: self.max_kib.clone(),
+            case_sensitive: self.case_sensitive,
+            whole_word: self.whole_word,
+            match_path: self.match_path,
+            include_dirs: self.include_dirs,
+            include_hidden: self.include_hidden,
+            recursive: self.recursive,
+            same_filesystem: self.same_filesystem,
+            ..crate::searches::SavedSearch::default()
+        };
+        record.set_mode(self.mode);
+        record
+    }
+
+    pub fn apply_saved(&mut self, record: &crate::searches::SavedSearch) {
+        self.mode = record.mode();
+        self.simple = record.simple.clone();
+        self.simple_contents = record.simple_contents;
+        self.name = record.name_query.clone();
+        self.content = record.content.clone();
+        self.types = record.types.clone();
+        self.min_kib = record.min_kib.clone();
+        self.max_kib = record.max_kib.clone();
+        self.case_sensitive = record.case_sensitive;
+        self.whole_word = record.whole_word;
+        self.match_path = record.match_path;
+        self.include_dirs = record.include_dirs;
+        self.include_hidden = record.include_hidden;
+        self.recursive = record.recursive;
+        self.same_filesystem = record.same_filesystem;
+        self.dirty = true;
+        self.focus = SearchFocus::Results;
     }
 
     pub fn toggle(&mut self, focus: SearchFocus) {
@@ -1043,6 +1092,7 @@ pub enum EditTarget {
     WorkspaceDelete,
     OpenWithSearch,
     Search(SearchField),
+    SearchSave,
 }
 
 pub struct Edit {
@@ -3881,6 +3931,7 @@ impl App {
                 .unwrap_or_default(),
             EditTarget::NewFolder | EditTarget::NewFile | EditTarget::Symlink => String::new(),
             EditTarget::Mode => String::new(),
+            EditTarget::SearchSave => String::new(),
             EditTarget::BatchPattern => self
                 .batch_rename
                 .as_ref()
@@ -4253,6 +4304,24 @@ impl App {
                     "Set the selected items' mode bits. Ownership is not changed.",
                     "Apply",
                 );
+            }
+            EditTarget::SearchSave => {
+                let name = edit.text.trim().to_string();
+                if name.is_empty() {
+                    self.set_msg("Saved search name is empty", true);
+                    self.invalidate_all();
+                    return;
+                }
+                let Some(st) = &mut self.search else { return };
+                let record = st.saved_record(name);
+                st.saved.push(record);
+                let ok = crate::searches::save(&st.saved);
+                st.show_saved = false;
+                match ok {
+                    Ok(()) => self.set_msg("Search saved", false),
+                    Err(e) => self.set_msg(&format!("could not save searches: {e}"), true),
+                }
+                self.invalidate_all();
             }
             EditTarget::CompressZip | EditTarget::CompressTarGz | EditTarget::CompressTarZst => {
                 let zip = edit.target == EditTarget::CompressZip;
@@ -6918,6 +6987,17 @@ impl App {
         } else if st.sel >= st.scroll + visible {
             st.scroll = st.sel + 1 - visible;
         }
+        self.invalidate_all();
+    }
+
+    fn apply_saved_search(&mut self) {
+        let Some(st) = &mut self.search else { return };
+        let Some(record) = st.saved.get(st.saved_sel).cloned() else {
+            return;
+        };
+        st.apply_saved(&record);
+        st.show_saved = false;
+        self.search_run_or_stop();
         self.invalidate_all();
     }
 
@@ -10778,6 +10858,7 @@ impl App {
             | EditTarget::NewFile
             | EditTarget::Symlink
             | EditTarget::Mode
+            | EditTarget::SearchSave
             | EditTarget::CompressZip
             | EditTarget::CompressTarGz
             | EditTarget::CompressTarZst
@@ -11179,6 +11260,28 @@ impl App {
                 KEY_RETURN => self.discovery_choose(),
                 _ => {}
             },
+            Overlay::Search if self.search.as_ref().is_some_and(|st| st.show_saved) => match sym {
+                KEY_ESCAPE => {
+                    if let Some(st) = &mut self.search {
+                        st.show_saved = false;
+                    }
+                    self.invalidate_all();
+                }
+                KEY_UP => {
+                    if let Some(st) = &mut self.search {
+                        st.saved_sel = st.saved_sel.saturating_sub(1);
+                    }
+                    self.invalidate_all();
+                }
+                KEY_DOWN => {
+                    if let Some(st) = &mut self.search {
+                        st.saved_sel = (st.saved_sel + 1).min(st.saved.len().saturating_sub(1));
+                    }
+                    self.invalidate_all();
+                }
+                KEY_RETURN => self.apply_saved_search(),
+                _ => {}
+            },
             Overlay::Search => match sym {
                 KEY_ESCAPE => self.close_search(),
                 KEY_TAB => self.search_cycle(if shift { -1 } else { 1 }),
@@ -11191,6 +11294,16 @@ impl App {
                 KEY_NEXT => {
                     let page = self.search_layout().result_rows.len().max(1) as isize;
                     self.search_move(page);
+                }
+                0x13 if ctrl => {
+                    self.start_edit_with_text(EditTarget::SearchSave, String::new());
+                }
+                0x0f if ctrl => {
+                    if let Some(st) = &mut self.search {
+                        st.show_saved = !st.show_saved;
+                        st.saved_sel = st.saved_sel.min(st.saved.len().saturating_sub(1));
+                    }
+                    self.invalidate_all();
                 }
                 KEY_RETURN => self.search_activate_focus(),
                 KEY_SPACE => {
@@ -15930,6 +16043,22 @@ mod tests {
                 .is_some()
         );
         assert_eq!(App::choose_editor(None, None, None).unwrap(), None);
+    }
+
+    #[test]
+    fn saved_search_record_round_trips_query_fields() {
+        let mut st = SearchState::new(PathBuf::from("/tmp"), false);
+        st.simple = "needle".into();
+        st.simple_contents = true;
+        st.recursive = false;
+        st.case_sensitive = true;
+        let record = st.saved_record("My search".into());
+        let mut other = SearchState::new(PathBuf::from("/tmp"), true);
+        other.apply_saved(&record);
+        assert_eq!(other.simple, "needle");
+        assert!(other.simple_contents);
+        assert!(!other.recursive);
+        assert!(other.case_sensitive);
     }
 
     #[test]

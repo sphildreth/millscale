@@ -482,6 +482,10 @@ fn draw_edit_prompt(app: &App, p: &mut Pen, edit: &Edit) {
             "Permissions",
             "Octal mode bits, 000–777. Ownership and setuid/setgid are not changed.",
         ),
+        EditTarget::SearchSave => (
+            "Save search",
+            "Name this query; only the criteria are saved, not the results.",
+        ),
         EditTarget::CompressZip => (
             "Create ZIP archive",
             "Name the archive. The selected items are the sources.",
@@ -6621,8 +6625,45 @@ fn draw_search(app: &App, p: &mut Pen) {
             th::TEXT_DIM,
         );
     }
+    if st.show_saved {
+        p.fill(
+            layout.results.x,
+            layout.results.y,
+            layout.results.w,
+            layout.results.h,
+            th::PANE,
+        );
+        for (i, rr) in rows.iter().enumerate() {
+            let Some(record) = st.saved.get(i) else { break };
+            if i == st.saved_sel {
+                p.round(*rr, th::RADIUS, th::ORANGE_SOFT);
+                p.rect(Rect::new(rr.x, rr.y + 5, 3, rr.h - 10), th::ORANGE);
+            }
+            p.text_fit(
+                p.m.type_.body,
+                true,
+                rr.x + 14,
+                rr.y + 20,
+                &record.name,
+                rr.w - 28,
+                if i == st.saved_sel {
+                    th::TEXT
+                } else {
+                    th::TEXT_DIM
+                },
+            );
+        }
+        p.text(
+            p.m.type_.tiny,
+            false,
+            layout.results.x + 12,
+            layout.results.bottom() - 8,
+            "Enter apply · Esc close · Ctrl+S save current query",
+            th::TEXT_FAINT,
+        );
+    }
     p.unclip();
-    if st.hits.is_empty() {
+    if st.hits.is_empty() && !st.show_saved {
         let message = if let Some(error) = &st.error {
             format!("Search failed: {error}")
         } else if st.running {
