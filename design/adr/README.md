@@ -313,6 +313,10 @@ validator checks this table; update it in the same change as the record.
 | [ADR-0019](0019-pre-commit-quality-gate.md) | One pre-commit quality gate with interactive progress | Accepted | platform; repository; accepted 2026-12-06 by direct maintainer instruction; runner, rich progress, CI delegation and hygiene gates added |
 | [ADR-0020](0020-bzip2-archive-extraction.md) | Bzip2 archive extraction through the native archive pipeline | Accepted | archive, gui; accepted 2026-12-08 by direct maintainer instruction; tar.bz2 extraction/browsing and plain .bz2 extraction added with a pure-Rust decoder; amends ADR-0010 |
 | [ADR-0021](0021-archive-metadata-and-safe-internal-links.md) | Archive extraction metadata and safe internal link restoration | Proposed | archive, gui; restores ordinary mode/mtime, strips setuid/setgid and creates only links that resolve inside the extraction root; amends ADR-0010; maintainer acceptance pending |
+| [ADR-0022](0022-operation-queue-and-per-item-reporting.md) | Bounded operation queue with apply-to-all conflicts and per-item reporting | Proposed | gui/io; bound one active operation, apply-to-all policy, per-item results and retry; refines ADR-0017; maintainer acceptance pending |
+| [ADR-0023](0023-properties-metadata-and-permissions.md) | Properties metadata and a safe permissions editor | Proposed | gui/io/sys; on-demand folder size, free space, owner names, checksums and unprivileged mode edits; maintainer acceptance pending |
+| [ADR-0024](0024-search-results-virtual-listing.md) | Actionable search results as a virtual listing with saved searches | Proposed | gui/io; identity-checked virtual results, operation guards and saved queries without an index; maintainer acceptance pending |
+| [ADR-0025](0025-gui-library-and-headless-harness.md) | GUI library boundary, layout-as-data and a headless event/paint harness | Proposed | gui/repository; extract a testable library, single-source overlay geometry and recorded-event tests; maintainer acceptance pending |
 <!-- ADR-INDEX:END -->
 
 ## 10. Migration status and open questions
