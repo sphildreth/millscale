@@ -14,6 +14,7 @@ rename, copy, move, Trash move, archive operation or recursive delete.
 | Palette | New file… | Creates an empty file in the active directory |
 | Palette | Duplicate | Copies the selection in place with a collision-safe name |
 | Palette | Create link… | Creates a symbolic link; the target may be absolute or relative |
+| Palette | Change permissions… | Sets 000–777 mode bits; ownership, setuid and setgid are not changed |
 | `F8` / `Delete` | Move to Trash, or permanent if configured | Recoverable by default; Settings → General can make Delete permanent |
 | `Shift+Delete` | Delete permanently | Explicit irreversible action |
 | `Ctrl+C` / `Ctrl+X` / `Ctrl+V` | Copy / cut / paste | Internal files or a foreign `text/uri-list`; paste targets the active pane |

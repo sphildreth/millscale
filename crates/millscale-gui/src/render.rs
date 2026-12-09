@@ -478,6 +478,10 @@ fn draw_edit_prompt(app: &App, p: &mut Pen, edit: &Edit) {
             "Create link",
             "Create a symbolic link. The target may be absolute or relative to this folder.",
         ),
+        EditTarget::Mode => (
+            "Permissions",
+            "Octal mode bits, 000–777. Ownership and setuid/setgid are not changed.",
+        ),
         EditTarget::CompressZip => (
             "Create ZIP archive",
             "Name the archive. The selected items are the sources.",
@@ -2373,6 +2377,7 @@ fn command_icon(cmd: commands::Cmd) -> Icon {
         NewFile => Icon::File,
         Duplicate => Icon::Copy,
         Symlink => Icon::Link,
+        Chmod => Icon::Edit,
     }
 }
 
@@ -3717,10 +3722,30 @@ fn draw_props(app: &App, p: &mut Pen) {
         ),
         (
             "Owner",
-            if m.loaded {
+            if let Some(identity) = app.props_identity.as_ref() {
+                let user = identity
+                    .user
+                    .clone()
+                    .unwrap_or_else(|| identity.uid.to_string());
+                let group = identity
+                    .group
+                    .clone()
+                    .unwrap_or_else(|| identity.gid.to_string());
+                format!("{user} ({}) · {group} ({})", identity.uid, identity.gid)
+            } else if m.loaded {
                 format!("uid {} · gid {}", m.uid, m.gid)
             } else {
                 "…".into()
+            },
+        ),
+        (
+            "Checksum",
+            if tab.is_dir(pos) {
+                "—".into()
+            } else if let Some((_, hex, _)) = &app.props_checksum {
+                hex.clone()
+            } else {
+                "press c to compute".into()
             },
         ),
         (

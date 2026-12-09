@@ -997,6 +997,7 @@ pub enum EditTarget {
     NewFolder,
     NewFile,
     Symlink,
+    Mode,
     CompressZip,
     CompressTarGz,
     CompressTarZst,
@@ -1213,6 +1214,13 @@ pub struct QuickState {
 pub struct PropsState {
     pub tab_key: TabId,
     pub entry: u32,
+}
+
+pub struct IdentityView {
+    pub uid: u32,
+    pub gid: u32,
+    pub user: Option<String>,
+    pub group: Option<String>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -1689,6 +1697,12 @@ pub struct App {
     pub props_size: Option<DirSizeState>,
     props_size_entry: Option<(TabId, u32)>,
     props_size_handle: Option<crate::ops::Handle>,
+    pub props_identity: Option<IdentityView>,
+    props_identity_entry: Option<(TabId, u32)>,
+    props_identity_handle: Option<crate::ops::Handle>,
+    pub props_checksum: Option<(PathBuf, String, u64)>,
+    props_checksum_entry: Option<(TabId, u32)>,
+    props_checksum_handle: Option<crate::ops::Handle>,
     pub about: Option<AboutState>,
     /// Lazy, embedded About mark at the current logical target size.
     pub about_logo: Option<BrandMark>,
@@ -1983,6 +1997,12 @@ impl App {
             props_size: None,
             props_size_entry: None,
             props_size_handle: None,
+            props_identity: None,
+            props_identity_entry: None,
+            props_identity_handle: None,
+            props_checksum: None,
+            props_checksum_entry: None,
+            props_checksum_handle: None,
             about: None,
             about_logo: None,
             about_logo_px: 0,
@@ -2400,6 +2420,14 @@ impl App {
                     None
                 }
             }
+            Cmd::Chmod => {
+                let t = self.active_tab()?;
+                if t.len() == 0 {
+                    Some("Nothing is selected")
+                } else {
+                    None
+                }
+            }
             Cmd::Edit => {
                 let t = self.active_tab()?;
                 if t.len() == 0 {
@@ -2730,6 +2758,15 @@ impl App {
             Cmd::NewFile => self.start_edit_with_text(EditTarget::NewFile, String::new()),
             Cmd::Duplicate => self.duplicate_selection(),
             Cmd::Symlink => self.start_edit_with_text(EditTarget::Symlink, String::new()),
+            Cmd::Chmod => {
+                let mode = self
+                    .active_tab()
+                    .filter(|t| t.len() > 0)
+                    .and_then(|t| t.meta.get(t.sel.min(t.len() - 1)).filter(|m| m.loaded))
+                    .map(|m| format!("{:o}", m.mode & 0o7777))
+                    .unwrap_or_else(|| "644".into());
+                self.start_edit_with_text(EditTarget::Mode, mode);
+            }
             Cmd::CleanTemp => self.clean_temp(),
             Cmd::Copy => self.prompt_transfer(false),
             Cmd::Move => self.prompt_transfer(true),
@@ -3371,6 +3408,11 @@ impl App {
         let entry = t.entry(item);
         let entry_is_dir = t.is_dir(item);
         let path = t.path(item);
+        let identity = t
+            .meta
+            .get(item)
+            .filter(|meta| meta.loaded)
+            .map(|meta| (meta.uid, meta.gid));
         self.props = Some(PropsState {
             tab_key: key,
             entry,
@@ -3385,6 +3427,20 @@ impl App {
                 self.work.notify(),
             ));
         }
+        self.props_identity = None;
+        self.props_identity_entry = Some((key, entry));
+        self.props_checksum = None;
+        self.props_checksum_entry = Some((key, entry));
+        self.props_checksum_handle = None;
+        self.props_identity_handle = None;
+        if let Some((uid, gid)) = identity {
+            self.props_identity_handle = Some(crate::ops::start_identity(
+                uid,
+                gid,
+                self.op_tx.clone(),
+                self.work.notify(),
+            ));
+        }
         self.overlay = Overlay::Props;
         self.request_props_preview();
         self.invalidate_all();
@@ -3392,6 +3448,32 @@ impl App {
 
     /// Open the single About overlay instance. Repeating the command while it is
     /// open is a no-op, so no duplicate dialog can be created.
+    fn compute_checksum(&mut self) {
+        let Some(props) = self.props else { return };
+        let Some(tab) = self.tab_by_key(props.tab_key) else {
+            return;
+        };
+        let pos = tab
+            .view
+            .iter()
+            .position(|&e| e == props.entry)
+            .unwrap_or(tab.sel);
+        if tab.is_dir(pos) {
+            self.set_msg("Checksum is available for files only", true);
+            return;
+        }
+        let path = tab.path(pos);
+        self.props_checksum = None;
+        self.props_checksum_entry = Some((props.tab_key, props.entry));
+        self.props_checksum_handle = Some(crate::ops::start_checksum(
+            path,
+            self.op_tx.clone(),
+            self.work.notify(),
+        ));
+        self.set_msg("Computing SHA-256…", false);
+        self.invalidate_all();
+    }
+
     fn open_about(&mut self) {
         if self.overlay == Overlay::About && self.about.is_some() {
             return;
@@ -3766,6 +3848,7 @@ impl App {
                 .map(|t| t.display_name(t.sel.min(t.len() - 1)))
                 .unwrap_or_default(),
             EditTarget::NewFolder | EditTarget::NewFile | EditTarget::Symlink => String::new(),
+            EditTarget::Mode => String::new(),
             EditTarget::BatchPattern => self
                 .batch_rename
                 .as_ref()
@@ -4112,6 +4195,31 @@ impl App {
                     "Create link",
                     "Create a symbolic link in the active pane.",
                     "Create",
+                );
+            }
+            EditTarget::Mode => {
+                let text = edit.text.trim().trim_start_matches("0o");
+                let Ok(mode) = u32::from_str_radix(text, 8) else {
+                    self.set_msg("Enter an octal mode such as 644 or 755", true);
+                    self.invalidate_all();
+                    return;
+                };
+                if mode & !0o777 != 0 {
+                    self.set_msg("Mode must be 000–777; setuid/setgid are not granted", true);
+                    self.invalidate_all();
+                    return;
+                }
+                let paths = self.operation_paths();
+                if paths.is_empty() {
+                    self.set_msg("Nothing is selected", true);
+                    self.invalidate_all();
+                    return;
+                }
+                self.request_confirm(
+                    crate::ops::Plan::chmod(paths, mode),
+                    "Change permissions",
+                    "Set the selected items' mode bits. Ownership is not changed.",
+                    "Apply",
                 );
             }
             EditTarget::CompressZip | EditTarget::CompressTarGz | EditTarget::CompressTarZst => {
@@ -6083,6 +6191,48 @@ impl App {
                 self.refresh_all();
                 self.set_msg("File operation cancelled", false);
                 self.start_next_queued();
+            }
+            crate::ops::Msg::Checksum {
+                path,
+                hex,
+                bytes,
+                error,
+            } => {
+                if let Some(props) = &self.props
+                    && self.props_checksum_entry == Some((props.tab_key, props.entry))
+                {
+                    self.props_checksum_handle = None;
+                    match (hex, error) {
+                        (Some(hex), None) => {
+                            self.props_checksum = Some((path, hex, bytes));
+                            self.set_msg(&format!("SHA-256 computed for {bytes} bytes"), false);
+                        }
+                        (_, Some(error)) => {
+                            self.set_msg(&format!("checksum failed: {error}"), true);
+                        }
+                        _ => {}
+                    }
+                    self.invalidate_all();
+                }
+            }
+            crate::ops::Msg::Identity {
+                uid,
+                gid,
+                user,
+                group,
+            } => {
+                if let Some(props) = &self.props
+                    && self.props_identity_entry == Some((props.tab_key, props.entry))
+                {
+                    self.props_identity = Some(IdentityView {
+                        uid,
+                        gid,
+                        user,
+                        group,
+                    });
+                    self.props_identity_handle = None;
+                    self.invalidate_all();
+                }
             }
             crate::ops::Msg::DirSize {
                 path,
@@ -10552,6 +10702,7 @@ impl App {
             | EditTarget::NewFolder
             | EditTarget::NewFile
             | EditTarget::Symlink
+            | EditTarget::Mode
             | EditTarget::CompressZip
             | EditTarget::CompressTarGz
             | EditTarget::CompressTarZst
@@ -10804,7 +10955,15 @@ impl App {
                 0x63 if ctrl => self.about_copy_row(),
                 _ => {}
             },
-            Overlay::Props | Overlay::Help | Overlay::Diagnostics => {
+            Overlay::Props => {
+                if sym == KEY_ESCAPE || sym == KEY_SPACE {
+                    self.overlay = Overlay::None;
+                    self.props = None;
+                } else if sym == 0x63 {
+                    self.compute_checksum();
+                }
+            }
+            Overlay::Help | Overlay::Diagnostics => {
                 if sym == KEY_ESCAPE || sym == KEY_SPACE {
                     self.overlay = Overlay::None;
                     self.props = None;
@@ -15956,6 +16115,12 @@ mod tests {
             props_size: None,
             props_size_entry: None,
             props_size_handle: None,
+            props_identity: None,
+            props_identity_entry: None,
+            props_identity_handle: None,
+            props_checksum: None,
+            props_checksum_entry: None,
+            props_checksum_handle: None,
             about: None,
             about_logo: None,
             about_logo_px: 0,

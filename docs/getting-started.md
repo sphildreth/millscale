@@ -102,7 +102,11 @@ remembered per tab.
 `Ctrl+I` opens a read-only Properties dialog. For a folder, the size, entry
 counts and containing-filesystem free space are computed on demand on a worker;
 the dialog shows `calculating…` until the walk returns, and a partial result
-names unreadable subtrees. The walk does not follow symbolic links.
+names unreadable subtrees. The walk does not follow symbolic links. For a
+file, press `c` in Properties to compute its SHA-256 on a worker. Ownership
+shows resolved user/group names when available. **Change permissions…** in the
+palette prompts for an octal mode (000–777); it is unprivileged, journaled and
+never grants setuid/setgid.
 
 ## Open With
 

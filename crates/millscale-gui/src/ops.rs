@@ -72,6 +72,7 @@ pub enum Kind {
     NewFile,
     Duplicate,
     Symlink,
+    Chmod,
     Trash,
     Delete,
     CompressZip,
@@ -97,6 +98,8 @@ pub struct Plan {
     /// Identity captured when the archive was listed; preview/extract refuse a
     /// changed file rather than reuse stale indices.
     pub archive_identity: Option<ArchiveIdentity>,
+    /// Mode bits for [`Kind::Chmod`]; ignored by every other kind.
+    pub mode: Option<u32>,
 }
 
 impl Plan {
@@ -109,6 +112,7 @@ impl Plan {
             renames: Vec::new(),
             selection: Vec::new(),
             archive_identity: None,
+            mode: None,
         }
     }
     pub fn move_to(sources: Vec<PathBuf>, dest_dir: PathBuf) -> Self {
@@ -120,6 +124,7 @@ impl Plan {
             renames: Vec::new(),
             selection: Vec::new(),
             archive_identity: None,
+            mode: None,
         }
     }
     pub fn rename(source: PathBuf, new_name: String) -> Option<Self> {
@@ -132,7 +137,20 @@ impl Plan {
             renames: Vec::new(),
             selection: Vec::new(),
             archive_identity: None,
+            mode: None,
         })
+    }
+    pub fn chmod(sources: Vec<PathBuf>, mode: u32) -> Self {
+        Self {
+            kind: Kind::Chmod,
+            sources,
+            dest_dir: None,
+            new_name: None,
+            renames: Vec::new(),
+            selection: Vec::new(),
+            archive_identity: None,
+            mode: Some(mode & 0o777),
+        }
     }
     pub fn new_file(dir: PathBuf, name: String) -> Self {
         Self {
@@ -143,6 +161,7 @@ impl Plan {
             renames: Vec::new(),
             selection: Vec::new(),
             archive_identity: None,
+            mode: None,
         }
     }
     pub fn duplicate(sources: Vec<PathBuf>, dest_dir: PathBuf) -> Self {
@@ -154,6 +173,7 @@ impl Plan {
             renames: Vec::new(),
             selection: Vec::new(),
             archive_identity: None,
+            mode: None,
         }
     }
     pub fn symlink(target: PathBuf, dir: PathBuf, name: String) -> Self {
@@ -165,6 +185,7 @@ impl Plan {
             renames: Vec::new(),
             selection: Vec::new(),
             archive_identity: None,
+            mode: None,
         }
     }
     pub fn new_folder(dest_dir: PathBuf, name: String) -> Self {
@@ -176,6 +197,7 @@ impl Plan {
             renames: Vec::new(),
             selection: Vec::new(),
             archive_identity: None,
+            mode: None,
         }
     }
     pub fn compress_zip(sources: Vec<PathBuf>, dest_dir: PathBuf, name: String) -> Self {
@@ -187,6 +209,7 @@ impl Plan {
             renames: Vec::new(),
             selection: Vec::new(),
             archive_identity: None,
+            mode: None,
         }
     }
     pub fn compress_tar_gz(sources: Vec<PathBuf>, dest_dir: PathBuf, name: String) -> Self {
@@ -198,6 +221,7 @@ impl Plan {
             renames: Vec::new(),
             selection: Vec::new(),
             archive_identity: None,
+            mode: None,
         }
     }
     pub fn compress_tar_zst(sources: Vec<PathBuf>, dest_dir: PathBuf, name: String) -> Self {
@@ -209,6 +233,7 @@ impl Plan {
             renames: Vec::new(),
             selection: Vec::new(),
             archive_identity: None,
+            mode: None,
         }
     }
     pub fn extract(archive: PathBuf, dest_dir: PathBuf, new_name: String) -> Self {
@@ -220,6 +245,7 @@ impl Plan {
             renames: Vec::new(),
             selection: Vec::new(),
             archive_identity: None,
+            mode: None,
         }
     }
     /// Rename several entries that share one parent directory. Returns `None`
@@ -241,6 +267,7 @@ impl Plan {
             renames,
             selection: Vec::new(),
             archive_identity: None,
+            mode: None,
         })
     }
     /// Extract selected entry indices from one archive into a new folder.
@@ -259,6 +286,7 @@ impl Plan {
             renames: Vec::new(),
             selection: indices,
             archive_identity,
+            mode: None,
         }
     }
     pub fn trash(sources: Vec<PathBuf>) -> Self {
@@ -270,6 +298,7 @@ impl Plan {
             renames: Vec::new(),
             selection: Vec::new(),
             archive_identity: None,
+            mode: None,
         }
     }
     pub fn delete(sources: Vec<PathBuf>) -> Self {
@@ -281,6 +310,7 @@ impl Plan {
             renames: Vec::new(),
             selection: Vec::new(),
             archive_identity: None,
+            mode: None,
         }
     }
 }
@@ -439,6 +469,10 @@ pub enum Undo {
         from: PathBuf,
         to: PathBuf,
     },
+    Mode {
+        path: PathBuf,
+        mode: u32,
+    },
 }
 
 /// The exact inverse of an undo action, where one can be expressed safely.
@@ -549,6 +583,20 @@ pub enum Msg {
         errors: u64,
         cancelled: bool,
         free_bytes: Option<u64>,
+        error: Option<String>,
+    },
+    /// Human-readable owner/group names for the selected entry.
+    Identity {
+        uid: u32,
+        gid: u32,
+        user: Option<String>,
+        group: Option<String>,
+    },
+    /// On-demand SHA-256 of one file, computed on a worker.
+    Checksum {
+        path: PathBuf,
+        hex: Option<String>,
+        bytes: u64,
         error: Option<String>,
     },
 }
@@ -703,6 +751,7 @@ fn plan_label(plan: &Plan) -> String {
         Kind::NewFile => "New file",
         Kind::Duplicate => "Duplicate",
         Kind::Symlink => "Create link",
+        Kind::Chmod => "Change permissions",
         Kind::Trash => "Trash",
         Kind::Delete => "Delete",
         Kind::CompressZip | Kind::CompressTarGz | Kind::CompressTarZst => "Compress",
@@ -742,6 +791,7 @@ fn execute(
         Kind::NewFile => new_file(plan, journal),
         Kind::Duplicate => transfer(plan, tx, cancel, journal),
         Kind::Symlink => symlink_entry(plan, journal),
+        Kind::Chmod => chmod(plan, journal),
         Kind::Rename => rename(plan, tx, cancel, journal),
         Kind::BatchRename => batch_rename(plan, tx, cancel, journal),
         Kind::Copy | Kind::Move => transfer(plan, tx, cancel, journal),
@@ -865,6 +915,29 @@ fn symlink_entry(plan: &Plan, journal: &mut Journal) -> Result<Summary, OpError>
     Ok(Summary {
         completed: 1,
         skipped: 0,
+        bytes: 0,
+        ..Summary::default()
+    })
+}
+
+fn chmod(plan: &Plan, journal: &mut Journal) -> Result<Summary, OpError> {
+    let mode = plan
+        .mode
+        .ok_or_else(|| OpError::Failed("no permission mode".into()))?
+        & 0o777;
+    for path in &plan.sources {
+        let meta = fs::symlink_metadata(path)?;
+        let old = (meta.permissions().mode() & 0o7777) as u32;
+        fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
+        journal.undo.push(Undo::Mode {
+            path: path.clone(),
+            mode: old,
+        });
+    }
+    Ok(Summary {
+        completed: plan.sources.len(),
+        skipped: 0,
+        failed: 0,
         bytes: 0,
         ..Summary::default()
     })
@@ -2237,6 +2310,79 @@ pub fn start_temp_scan(
     Handle { cancel }
 }
 
+/// Compute one file's SHA-256 on a worker. The caller triggers this
+/// explicitly from Properties; it is never speculative.
+pub fn start_checksum(
+    path: PathBuf,
+    tx: Sender<Msg>,
+    notify: Option<crate::platform::Notify>,
+) -> Handle {
+    let cancel = Arc::new(AtomicBool::new(false));
+    let c = cancel.clone();
+    spawn_op("ms-checksum", tx.clone(), notify, move || {
+        use std::io::Read;
+        let result = (|| {
+            let mut file = File::open(&path).map_err(|e| e.to_string())?;
+            let mut hasher = crate::sha256::Sha256::new();
+            let mut buf = vec![0u8; 64 * 1024];
+            let mut total = 0u64;
+            loop {
+                if c.load(Ordering::Relaxed) {
+                    return Err("cancelled".to_string());
+                }
+                let n = match file.read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(n) => n,
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(e) => return Err(e.to_string()),
+                };
+                hasher.update(&buf[..n]);
+                total = total.saturating_add(n as u64);
+            }
+            let mut out = String::with_capacity(64);
+            for byte in hasher.finish() {
+                out.push_str(&format!("{byte:02x}"));
+            }
+            Ok((out, total))
+        })();
+        let _ = tx.send(match result {
+            Ok((hex, bytes)) => Msg::Checksum {
+                path,
+                hex: Some(hex),
+                bytes,
+                error: None,
+            },
+            Err(error) => Msg::Checksum {
+                path,
+                hex: None,
+                bytes: 0,
+                error: Some(error),
+            },
+        });
+    });
+    Handle { cancel }
+}
+
+/// Resolve one uid/gid pair on a worker. Unknown ids stay numeric in the UI.
+pub fn start_identity(
+    uid: u32,
+    gid: u32,
+    tx: Sender<Msg>,
+    notify: Option<crate::platform::Notify>,
+) -> Handle {
+    let cancel = Arc::new(AtomicBool::new(false));
+    spawn_op("ms-identity", tx.clone(), notify, move || {
+        let identity = crate::identity::load();
+        let _ = tx.send(Msg::Identity {
+            uid,
+            gid,
+            user: identity.user(uid).map(str::to_string),
+            group: identity.group(gid).map(str::to_string),
+        });
+    });
+    Handle { cancel }
+}
+
 /// Compute a directory's logical size on an operation worker. Symlinks are not
 /// followed; unreadable subtrees are counted and the caller can show a partial
 /// result.
@@ -3386,6 +3532,8 @@ fn undo_one(action: &Undo) -> Result<(), String> {
             }
             fs::rename(from, to).map_err(|e| e.to_string())
         }
+        Undo::Mode { path, mode } => fs::set_permissions(path, fs::Permissions::from_mode(*mode))
+            .map_err(|e| format!("{}: {e}", path.display())),
         Undo::MoveBack { from, to } => {
             if fs::symlink_metadata(from).is_err() {
                 return Err(format!("{} is no longer present", from.display()));
@@ -3610,6 +3758,8 @@ mod tests {
                 Msg::ArchivePreview { .. } => panic!("unexpected archive preview"),
                 Msg::TempCandidates { .. } => panic!("unexpected temp candidates"),
                 Msg::DirSize { .. } => panic!("unexpected directory size"),
+                Msg::Identity { .. } => panic!("unexpected identity"),
+                Msg::Checksum { .. } => panic!("unexpected checksum"),
                 Msg::Item { .. } => {}
             }
         }
@@ -3675,7 +3825,11 @@ mod tests {
                 Msg::Cancelled { .. } => panic!("cancelled"),
                 Msg::Progress { .. } => {}
                 Msg::TrashEntries { .. } | Msg::ArchiveListing { .. } => {}
-                Msg::ArchivePreview { .. } | Msg::TempCandidates { .. } | Msg::DirSize { .. } => {}
+                Msg::ArchivePreview { .. }
+                | Msg::TempCandidates { .. }
+                | Msg::DirSize { .. }
+                | Msg::Identity { .. }
+                | Msg::Checksum { .. } => {}
 
                 Msg::JournalDone { .. } => panic!("unexpected journal result"),
             }
@@ -3725,13 +3879,40 @@ mod tests {
                 Msg::Cancelled { .. } => panic!("cancelled"),
                 Msg::Progress { .. } | Msg::NeedPolicy { .. } => {}
                 Msg::TrashEntries { .. } | Msg::ArchiveListing { .. } => {}
-                Msg::ArchivePreview { .. } | Msg::TempCandidates { .. } | Msg::DirSize { .. } => {}
+                Msg::ArchivePreview { .. }
+                | Msg::TempCandidates { .. }
+                | Msg::DirSize { .. }
+                | Msg::Identity { .. }
+                | Msg::Checksum { .. } => {}
 
                 Msg::JournalDone { .. } => panic!("unexpected journal result"),
             }
         }
         assert!(dest.join("present.txt").exists());
         assert!(!dest.join("missing.txt").exists());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn chmod_sets_mode_and_undo_restores_it() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = temp("chmod");
+        let file = root.join("a.txt");
+        fs::write(&file, b"x").unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+        let (summary, journal) = run_plan(Plan::chmod(vec![file.clone()], 0o644), Policy::Replace);
+        assert_eq!(summary.completed, 1);
+        assert_eq!(
+            fs::symlink_metadata(&file).unwrap().permissions().mode() & 0o777,
+            0o644
+        );
+        let (_, completed, error) = run_journal(Direction::Undo, journal);
+        assert!(error.is_none(), "{error:?}");
+        assert_eq!(completed, 1);
+        assert_eq!(
+            fs::symlink_metadata(&file).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
         let _ = fs::remove_dir_all(&root);
     }
 
@@ -3772,6 +3953,29 @@ mod tests {
                 .is_symlink()
         );
         assert_eq!(fs::read_link(&link).unwrap(), src);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn checksum_worker_matches_the_sha256_vector() {
+        let root = temp("checksum");
+        let path = root.join("abc.txt");
+        fs::write(&path, b"abc").unwrap();
+        let (tx, rx) = mpsc::channel();
+        let _h = start_checksum(path.clone(), tx, None);
+        match rx.recv_timeout(Duration::from_secs(5)).unwrap() {
+            Msg::Checksum {
+                hex, bytes, error, ..
+            } => {
+                assert!(error.is_none());
+                assert_eq!(bytes, 3);
+                assert_eq!(
+                    hex.as_deref(),
+                    Some("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+                );
+            }
+            _ => panic!("expected a checksum result"),
+        }
         let _ = fs::remove_dir_all(&root);
     }
 
@@ -5065,6 +5269,8 @@ mod tests {
                 Msg::ArchivePreview { .. } => panic!("unexpected archive preview"),
                 Msg::TempCandidates { .. } => panic!("unexpected temp candidates"),
                 Msg::DirSize { .. } => panic!("unexpected directory size"),
+                Msg::Identity { .. } => panic!("unexpected identity"),
+                Msg::Checksum { .. } => panic!("unexpected checksum"),
                 Msg::Item { .. } => {}
             }
         }
