@@ -482,6 +482,26 @@ fn draw_edit_prompt(app: &App, p: &mut Pen, edit: &Edit) {
             "Permissions",
             "Octal mode bits, 000–777. Ownership and setuid/setgid are not changed.",
         ),
+        EditTarget::AdminChmod => (
+            "Administrator permissions",
+            "One item, octal 000–777, through PolicyKit. No setuid/setgid.",
+        ),
+        EditTarget::AdminChown => (
+            "Administrator owner",
+            "One item, owner or owner:group, through PolicyKit.",
+        ),
+        EditTarget::AdminRename => (
+            "Administrator rename",
+            "One item; the target must not exist. PolicyKit may ask for authorization.",
+        ),
+        EditTarget::AdminAcl => (
+            "Administrator ACL",
+            "One item, for example u:alice:rw or g:users:rx. PolicyKit may ask.",
+        ),
+        EditTarget::AdminXattr => (
+            "Extended attribute",
+            "user.name=value. An empty value removes that user.* attribute.",
+        ),
         EditTarget::SearchSave => (
             "Save search",
             "Name this query; only the criteria are saved, not the results.",
@@ -2389,6 +2409,7 @@ fn command_icon(cmd: commands::Cmd) -> Icon {
         Symlink => Icon::Link,
         Chmod | AdminChmod | AdminChown | AdminRename => Icon::Edit,
         AdminDelete => Icon::Trash,
+        AdminAcl | AdminXattr => Icon::Edit,
     }
 }
 

@@ -199,7 +199,9 @@ effective on a Millscale-owned cache.
   **Change permissions…** path remains the default for files you own.
 - Administrator rename refuses an existing target and delete refuses
   directories; delete is permanent and never uses Trash. Undo of an admin
-  mode/owner/rename may prompt for PolicyKit authorization again.
+  mode/owner/rename/ACL/xattr may prompt for PolicyKit authorization again.
+- Only `user.*` extended attributes are accepted; capability
+  (`security.capability`) editing is deliberately not offered.
 - No password is read by Millscale; the PolicyKit agent owns authentication.
 
 ## No desktop notification appears

@@ -1144,6 +1144,8 @@ pub enum EditTarget {
     AdminChmod,
     AdminChown,
     AdminRename,
+    AdminAcl,
+    AdminXattr,
     CompressZip,
     CompressTarGz,
     CompressTarZst,
@@ -3150,7 +3152,12 @@ impl App {
             | Cmd::ToggleDiagnostics
             | Cmd::Quit
             | Cmd::Dismiss => None,
-            Cmd::AdminChmod | Cmd::AdminChown | Cmd::AdminRename | Cmd::AdminDelete => {
+            Cmd::AdminChmod
+            | Cmd::AdminChown
+            | Cmd::AdminRename
+            | Cmd::AdminDelete
+            | Cmd::AdminAcl
+            | Cmd::AdminXattr => {
                 if self.admin_busy {
                     Some("An administrator operation is already running")
                 } else if self.operation_paths().len() != 1 {
@@ -3224,6 +3231,8 @@ impl App {
                 }
             }
             Cmd::AdminDelete => self.prompt_admin_delete(),
+            Cmd::AdminAcl => self.start_edit_with_text(EditTarget::AdminAcl, String::new()),
+            Cmd::AdminXattr => self.start_edit_with_text(EditTarget::AdminXattr, String::new()),
             Cmd::AdminChown => {
                 let owner = self
                     .active_tab()
@@ -4386,7 +4395,9 @@ impl App {
             | EditTarget::WorkspaceRename
             | EditTarget::WorkspaceDelete
             | EditTarget::AdminChmod
-            | EditTarget::AdminChown => String::new(),
+            | EditTarget::AdminChown
+            | EditTarget::AdminAcl
+            | EditTarget::AdminXattr => String::new(),
             EditTarget::AdminRename => self
                 .active_tab()
                 .filter(|t| t.len() > 0)
@@ -4767,6 +4778,49 @@ impl App {
                     .and_then(|target| crate::admin::rename(&target, &old_name).ok())
                     .map(Self::admin_undo);
                 self.start_admin(request, undo);
+            }
+            EditTarget::AdminAcl => {
+                let paths = self.operation_paths();
+                if paths.len() != 1 {
+                    self.set_msg(
+                        "Select exactly one item for an administrator ACL edit",
+                        true,
+                    );
+                    self.invalidate_all();
+                    return;
+                }
+                match crate::admin::setfacl(&paths[0], &edit.text) {
+                    Ok(request) => self.start_admin(request, None),
+                    Err(e) => {
+                        self.set_msg(&e, true);
+                        self.invalidate_all();
+                    }
+                }
+            }
+            EditTarget::AdminXattr => {
+                let paths = self.operation_paths();
+                if paths.len() != 1 {
+                    self.set_msg("Select exactly one item for an extended attribute", true);
+                    self.invalidate_all();
+                    return;
+                }
+                let Some((name, value)) = edit.text.split_once('=') else {
+                    self.set_msg("Use user.name=value", true);
+                    self.invalidate_all();
+                    return;
+                };
+                let request = if value.is_empty() {
+                    crate::admin::remove_xattr(&paths[0], name)
+                } else {
+                    crate::admin::setxattr(&paths[0], name, value)
+                };
+                match request {
+                    Ok(request) => self.start_admin(request, None),
+                    Err(e) => {
+                        self.set_msg(&e, true);
+                        self.invalidate_all();
+                    }
+                }
             }
             EditTarget::Mode => {
                 let text = edit.text.trim().trim_start_matches("0o");
@@ -11558,7 +11612,9 @@ impl App {
             | EditTarget::WorkspaceDelete
             | EditTarget::AdminChmod
             | EditTarget::AdminChown
-            | EditTarget::AdminRename => {}
+            | EditTarget::AdminRename
+            | EditTarget::AdminAcl
+            | EditTarget::AdminXattr => {}
         }
     }
 
@@ -14935,19 +14991,21 @@ impl App {
                 self.admin_pending = None;
                 self.admin_busy = false;
                 match result {
-                    Ok(detail) => {
-                        if let Some(undo) = self.admin_undo.take() {
+                    Ok(outcome) => {
+                        let undo = outcome.inverse.or_else(|| self.admin_undo.take());
+                        if let Some(undo) = undo {
                             self.record_journal(crate::ops::Journal {
                                 label: label.clone(),
                                 undo: vec![undo],
                                 redo: Vec::new(),
                             });
                         }
+                        self.admin_undo = None;
                         self.refresh_all();
-                        let suffix = if detail.is_empty() {
+                        let suffix = if outcome.detail.is_empty() {
                             String::new()
                         } else {
-                            format!(": {detail}")
+                            format!(": {}", outcome.detail)
                         };
                         self.set_msg(&format!("{label}{suffix}"), false);
                     }
@@ -17094,6 +17152,22 @@ mod tests {
         let edit = app.edit.take().expect("mode prompt");
         assert_eq!(edit.target, EditTarget::AdminChmod);
         assert_eq!(edit.text, "644");
+    }
+
+    #[test]
+    fn admin_acl_and_xattr_prompts_require_one_selection() {
+        let mut app = test_app(800, 600);
+        assert!(
+            app.command_reason(Cmd::AdminAcl)
+                .is_some_and(|r| r.contains("exactly one"))
+        );
+        install_many_entries(&mut app, 1);
+        app.run_command(Cmd::AdminAcl);
+        let edit = app.edit.take().expect("ACL prompt");
+        assert_eq!(edit.target, EditTarget::AdminAcl);
+        app.run_command(Cmd::AdminXattr);
+        let edit = app.edit.take().expect("xattr prompt");
+        assert_eq!(edit.target, EditTarget::AdminXattr);
     }
 
     #[test]

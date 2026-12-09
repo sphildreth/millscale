@@ -77,7 +77,7 @@ pub enum Msg {
     Admin {
         id: u64,
         label: String,
-        result: Result<String, String>,
+        result: Result<Box<crate::admin::Outcome>, String>,
     },
     /// Completion of one bounded removable-device operation.
     Device {
@@ -667,7 +667,7 @@ impl Work {
                                 }
                                 AuxReq::Admin { id, request } => {
                                     let label = request.label.clone();
-                                    let result = crate::admin::run(&request);
+                                    let result = crate::admin::run(&request).map(Box::new);
                                     if tx.send(Msg::Admin { id, label, result }).is_err() {
                                         return;
                                     }

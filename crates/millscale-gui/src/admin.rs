@@ -27,11 +27,27 @@ pub enum Check {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Capture {
+    /// Old ACL text from `getfacl -cp`.
+    Acl,
+    /// Old value of one `user.*` xattr, if present.
+    Xattr(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Request {
     pub label: String,
     pub program: PathBuf,
     pub args: Vec<String>,
     pub check: Option<Check>,
+    pub capture: Option<Capture>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Outcome {
+    pub detail: String,
+    /// Inverse action captured before the change, when a safe one exists.
+    pub inverse: Option<crate::ops::Undo>,
 }
 
 impl Request {
@@ -46,6 +62,7 @@ impl Request {
             program: PathBuf::from("/usr/bin/pkexec"),
             args,
             check: None,
+            capture: None,
         }
     }
 }
@@ -100,6 +117,7 @@ pub fn chmod(path: &Path, mode: &str) -> Result<Request, String> {
             path.display().to_string(),
         ],
         check: None,
+        capture: None,
     })
 }
 
@@ -111,6 +129,7 @@ pub fn chown(path: &Path, owner: &str) -> Result<Request, String> {
         program: PathBuf::from("/usr/bin/chown"),
         args: vec![owner, "--".into(), path.display().to_string()],
         check: None,
+        capture: None,
     })
 }
 
@@ -144,6 +163,7 @@ pub fn rename(path: &Path, new_name: &str) -> Result<Request, String> {
             target.display().to_string(),
         ],
         check: Some(Check::TargetAbsent(target)),
+        capture: None,
     })
 }
 
@@ -156,11 +176,114 @@ pub fn delete(path: &Path) -> Result<Request, String> {
         program: PathBuf::from("/usr/bin/rm"),
         args: vec!["-f".into(), "--".into(), path.display().to_string()],
         check: Some(Check::NotADirectory(path.to_path_buf())),
+        capture: None,
+    })
+}
+
+fn validate_acl(spec: &str) -> Result<&str, String> {
+    if spec != spec.trim() {
+        return Err("The ACL entry must not start or end with whitespace".into());
+    }
+    let spec = spec.trim();
+    if spec.is_empty() || spec.len() > 512 {
+        return Err("Enter an ACL entry such as u:alice:rw or g:users:rx".into());
+    }
+    if spec
+        .chars()
+        .any(|c| c.is_control() || c.is_whitespace() || c == '\\')
+    {
+        return Err("The ACL entry contains unsupported whitespace or control characters".into());
+    }
+    for entry in spec.split(',') {
+        let mut parts = entry.split(':');
+        let tag = parts.next().unwrap_or_default();
+        if !matches!(tag, "u" | "g" | "o" | "m" | "d") {
+            return Err("ACL entries must start with u:, g:, o:, m: or d:".into());
+        }
+        let rest: Vec<&str> = parts.collect();
+        if rest.is_empty() {
+            return Err("An ACL entry needs a name or permissions".into());
+        }
+    }
+    Ok(spec)
+}
+
+fn validate_xattr(name: &str, value: &str) -> Result<(), String> {
+    if name != name.trim() {
+        return Err("The extended-attribute name must not contain surrounding whitespace".into());
+    }
+    let name = name.trim();
+    if !name.starts_with("user.") {
+        return Err("Only user.* extended attributes may be edited".into());
+    }
+    if name.len() > 240
+        || !name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+    {
+        return Err("Invalid extended-attribute name".into());
+    }
+    if value.len() > 1024 || value.contains('\0') {
+        return Err("The extended-attribute value is too long or contains NUL".into());
+    }
+    Ok(())
+}
+
+pub fn setfacl(path: &Path, spec: &str) -> Result<Request, String> {
+    validate_path(path)?;
+    let spec = validate_acl(spec)?;
+    Ok(Request {
+        label: format!("Edit ACL of {}", path.display()),
+        program: PathBuf::from("/usr/bin/setfacl"),
+        args: vec![
+            "-m".into(),
+            spec.into(),
+            "--".into(),
+            path.display().to_string(),
+        ],
+        check: None,
+        capture: Some(Capture::Acl),
+    })
+}
+
+pub fn setxattr(path: &Path, name: &str, value: &str) -> Result<Request, String> {
+    validate_path(path)?;
+    validate_xattr(name, value)?;
+    Ok(Request {
+        label: format!("Set extended attribute {name} on {}", path.display()),
+        program: PathBuf::from("/usr/bin/setfattr"),
+        args: vec![
+            "-n".into(),
+            name.into(),
+            "-v".into(),
+            value.into(),
+            "--".into(),
+            path.display().to_string(),
+        ],
+        check: None,
+        capture: Some(Capture::Xattr(name.to_string())),
+    })
+}
+
+pub fn remove_xattr(path: &Path, name: &str) -> Result<Request, String> {
+    validate_path(path)?;
+    validate_xattr(name, "")?;
+    Ok(Request {
+        label: format!("Remove extended attribute {name} from {}", path.display()),
+        program: PathBuf::from("/usr/bin/setfattr"),
+        args: vec![
+            "-x".into(),
+            name.into(),
+            "--".into(),
+            path.display().to_string(),
+        ],
+        check: None,
+        capture: None,
     })
 }
 
 /// Run one admin request through pkexec. Blocking; call only on a worker.
-pub fn run(request: &Request) -> Result<String, String> {
+pub fn run(request: &Request) -> Result<Outcome, String> {
     match &request.check {
         Some(Check::TargetAbsent(target)) => {
             if std::fs::symlink_metadata(target).is_ok() {
@@ -178,8 +301,85 @@ pub fn run(request: &Request) -> Result<String, String> {
         },
         None => {}
     }
+    let captured = match &request.capture {
+        Some(Capture::Acl) => capture_acl(Path::new(
+            request.args.last().map(String::as_str).unwrap_or_default(),
+        )),
+        Some(Capture::Xattr(name)) => capture_xattr(
+            Path::new(request.args.last().map(String::as_str).unwrap_or_default()),
+            name,
+        ),
+        None => None,
+    };
     let escalated = request.pkexec();
-    run_argv(&escalated.program, &escalated.args, DEFAULT_TIMEOUT)
+    let detail = run_argv(&escalated.program, &escalated.args, DEFAULT_TIMEOUT)?;
+    let inverse = captured.and_then(|captured| match captured {
+        Captured::Acl(acl) => Some(crate::ops::Undo::AdminAcl {
+            path: PathBuf::from(request.args.last()?),
+            acl,
+        }),
+        Captured::Xattr {
+            name,
+            value: Some(value),
+        } => {
+            let req = setxattr(Path::new(request.args.last()?), &name, &value).ok()?;
+            let esc = req.pkexec();
+            Some(crate::ops::Undo::AdminCommand {
+                label: req.label,
+                program: esc.program,
+                args: esc.args,
+            })
+        }
+        Captured::Xattr { name, value: None } => {
+            let req = remove_xattr(Path::new(request.args.last()?), &name).ok()?;
+            let esc = req.pkexec();
+            Some(crate::ops::Undo::AdminCommand {
+                label: req.label,
+                program: esc.program,
+                args: esc.args,
+            })
+        }
+    });
+    Ok(Outcome { detail, inverse })
+}
+
+enum Captured {
+    Acl(String),
+    Xattr { name: String, value: Option<String> },
+}
+
+fn capture_acl(path: &Path) -> Option<Captured> {
+    let out = run_argv(
+        Path::new("/usr/bin/getfacl"),
+        &["-cp".into(), "--".into(), path.display().to_string()],
+        Duration::from_secs(10),
+    )
+    .ok()?;
+    (!out.is_empty()).then_some(Captured::Acl(out))
+}
+
+fn capture_xattr(path: &Path, name: &str) -> Option<Captured> {
+    let out = run_argv(
+        Path::new("/usr/bin/getfattr"),
+        &[
+            "--only-values".into(),
+            "-n".into(),
+            name.into(),
+            "--".into(),
+            path.display().to_string(),
+        ],
+        Duration::from_secs(10),
+    );
+    match out {
+        Ok(value) => Some(Captured::Xattr {
+            name: name.to_string(),
+            value: Some(value),
+        }),
+        Err(_) => Some(Captured::Xattr {
+            name: name.to_string(),
+            value: None,
+        }),
+    }
 }
 
 /// Run a fixed argv with a deadline. Public for the undo journal; the caller
@@ -300,6 +500,42 @@ mod tests {
         assert_eq!(req.args, vec!["-f", "--", "/tmp/x"]);
         assert!(matches!(req.check, Some(Check::NotADirectory(_))));
         assert!(rename(Path::new("/tmp/x"), "a/b").is_err());
+    }
+
+    #[test]
+    fn acl_and_xattr_requests_validate_names_and_capture_state() {
+        let req = setfacl(Path::new("/tmp/x"), "u:alice:rw").unwrap();
+        assert_eq!(req.program, PathBuf::from("/usr/bin/setfacl"));
+        assert_eq!(req.args, vec!["-m", "u:alice:rw", "--", "/tmp/x"]);
+        assert!(matches!(req.capture, Some(Capture::Acl)));
+        assert!(setfacl(Path::new("/tmp/x"), "bad").is_err());
+        assert!(setfacl(Path::new("/tmp/x"), "u:alice:rw\n").is_err());
+
+        let req = setxattr(Path::new("/tmp/x"), "user.comment", "hello").unwrap();
+        assert_eq!(
+            req.args,
+            vec!["-n", "user.comment", "-v", "hello", "--", "/tmp/x"]
+        );
+        assert!(setxattr(Path::new("/tmp/x"), "security.selinux", "x").is_err());
+        let req = remove_xattr(Path::new("/tmp/x"), "user.comment").unwrap();
+        assert_eq!(req.args, vec!["-x", "user.comment", "--", "/tmp/x"]);
+
+        let dir = std::env::temp_dir().join(format!(
+            "ms-admin-capture-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("f");
+        std::fs::write(&file, b"x").unwrap();
+        match capture_acl(&file) {
+            Some(Captured::Acl(text)) => assert!(!text.is_empty()),
+            _ => panic!("ACL capture should succeed on a readable file"),
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

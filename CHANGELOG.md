@@ -13,11 +13,12 @@ in [`design/PACKAGING.md`](design/PACKAGING.md).
 ### Added
 
 - **Administrator file changes.** **Change permissions/owner as
-  administrator…**, **Rename as administrator…** and **Delete as
-  administrator…** run fixed system tools through PolicyKit for one selected
-  item, with validated arguments and no shell. Rename refuses overwrites, delete
-  is permanent and refuses directories, and mode/owner/rename are journaled for
-  undo.
+  administrator…**, **Rename as administrator…**, **Delete as administrator…**,
+  **Edit ACL as administrator…** and **Edit extended attribute…** run fixed
+  system tools through PolicyKit for one selected item, with validated arguments
+  and no shell. Rename refuses overwrites, delete is permanent and refuses
+  directories, and mode/owner/rename/ACL/`user.*` xattr changes are journaled
+  for undo. Capability editing is intentionally not offered.
 
 - **Operation notifications and crash reporting.** Long or failed file
   operations can post a desktop notification (on by default, configurable), and

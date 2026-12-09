@@ -480,6 +480,12 @@ pub enum Undo {
         program: PathBuf,
         args: Vec<String>,
     },
+    /// Restore an ACL captured with `getfacl -cp`. Applied through PolicyKit
+    /// from a temporary `--set-file`; the temporary file is removed afterwards.
+    AdminAcl {
+        path: PathBuf,
+        acl: String,
+    },
 }
 
 /// The exact inverse of an undo action, where one can be expressed safely.
@@ -3557,6 +3563,30 @@ fn undo_one(action: &Undo) -> Result<(), String> {
         } => crate::admin::run_argv(program, args, std::time::Duration::from_secs(90))
             .map(|_| ())
             .map_err(|e| format!("{label}: {e}")),
+        Undo::AdminAcl { path, acl } => {
+            let tmp = std::env::temp_dir().join(format!(
+                "ms-acl-undo-{}-{}.acl",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_nanos())
+                    .unwrap_or(0)
+            ));
+            std::fs::write(&tmp, acl).map_err(|e| format!("{}: {e}", tmp.display()))?;
+            let result = crate::admin::run_argv(
+                std::path::Path::new("/usr/bin/pkexec"),
+                &[
+                    "/usr/bin/setfacl".into(),
+                    "--set-file".into(),
+                    tmp.display().to_string(),
+                    "--".into(),
+                    path.display().to_string(),
+                ],
+                std::time::Duration::from_secs(90),
+            );
+            let _ = std::fs::remove_file(&tmp);
+            result.map(|_| ()).map_err(|e| format!("ACL undo: {e}"))
+        }
         Undo::MoveBack { from, to } => {
             if fs::symlink_metadata(from).is_err() {
                 return Err(format!("{} is no longer present", from.display()));

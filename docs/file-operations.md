@@ -17,6 +17,7 @@ rename, copy, move, Trash move, archive operation or recursive delete.
 | Palette | Change permissions… | Sets 000–777 mode bits; ownership, setuid and setgid are not changed |
 | Palette | Change permissions/owner as administrator… | One item; runs `/usr/bin/chmod` or `/usr/bin/chown` through PolicyKit; no shell; journaled |
 | Palette | Rename/Delete as administrator… | One item; `mv --no-clobber` / `rm -f` through PolicyKit; delete is permanent and refuses directories; rename journaled |
+| Palette | Edit ACL / extended attribute… | One item; `setfacl -m` / `setfattr` for `user.*` through PolicyKit; old ACL/xattr captured for undo; capabilities not offered |
 | `F8` / `Delete` | Move to Trash, or permanent if configured | Recoverable by default; Settings → General can make Delete permanent |
 | `Shift+Delete` | Delete permanently | Explicit irreversible action |
 | `Ctrl+C` / `Ctrl+X` / `Ctrl+V` | Copy / cut / paste | Internal files or a foreign `text/uri-list`; paste targets the active pane |
