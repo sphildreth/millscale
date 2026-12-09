@@ -108,7 +108,7 @@ mod tests {
         // "No such file or directory" whenever the scheduler was busy.
         std::fs::write(
             &fake,
-            b"#!/bin/sh\npwd > \"$0.cwd\"\nsync 2>/dev/null || true\n: > \"$0.done\"\n",
+            b"#!/bin/sh\npwd > \"$0.cwd\"\n: > \"$0.done\"\n",
         )
         .unwrap();
         std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
