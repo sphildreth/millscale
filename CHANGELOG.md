@@ -16,7 +16,7 @@ security changes here; when the project version moves, put them under a new
 
 ## [2026.12.9] - 2026-12-09
 
-Candidate release; not tagged, published or production-qualified. This is the
+Released 2026-12-09 from tag `v2026.12.9` (commit `174c3b5`). This is the
 first release under calendar versioning; the previous product version was
 `0.0.1`.
 
@@ -57,6 +57,8 @@ first release under calendar versioning; the previous product version was
 
 ### Fixed
 
+- Release RPM builds use a workspace temporary directory, so a read-only
+  `/var/tmp` cannot fail packaging.
 - Copy/move operations continue after an individual item fails instead of
   aborting the whole plan, while an all-failed operation still reports a terminal
   error.

@@ -16,7 +16,7 @@ version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 tarball="millscale-$version.tar.gz"
 
 rm -rf "$work" "$dist"
-mkdir -p "$work/SOURCES" "$work/top"/{BUILD,BUILDROOT,RPMS,SRPMS,SPECS} "$dist"
+mkdir -p "$work/SOURCES" "$work/top"/{BUILD,BUILDROOT,RPMS,SRPMS,SPECS} "$work/tmp" "$dist"
 git archive --format=tar.gz --prefix="millscale-$version/" -o "$work/SOURCES/$tarball" "$commit"
 
 export SOURCE_DATE_EPOCH=$epoch
@@ -26,6 +26,7 @@ for n in 1 2; do
   rpmbuild -bb \
     --define "_topdir $work/top" \
     --define "_sourcedir $work/SOURCES" \
+    --define "_tmppath $work/tmp" \
     --define "_buildhost reproducible" \
     --define "millscale_version $version" \
     --define "use_source_date_epoch_as_buildtime 1" \
