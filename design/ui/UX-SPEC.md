@@ -181,10 +181,10 @@ open.
 
 Read-only overlay with general metadata, thumbnail (when already cached/computed
 through the shared scheduler), media fields, ownership/permissions and full path.
-Directory size and checksums are not computed speculatively; the dialog says
-"not computed" and offers no fake action. No permission changes. Copy Path is a
-separate command in the context menu and command palette, not a button in this
-dialog.
+Directory size is not computed speculatively and is shown as not counted; no
+checksum row is shown until a checksum can actually be computed. No permission
+changes. Copy Path is a separate command in the context menu and command
+palette, not a button in this dialog.
 
 ## 9. Settings
 

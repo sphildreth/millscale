@@ -3704,7 +3704,6 @@ fn draw_props(app: &App, p: &mut Pen) {
                 "—".into()
             },
         ),
-        ("Checksum", "not computed".into()),
     ];
     for (k, v) in rows {
         p.text(p.m.type_.tiny, false, r.x + 16, y, k, th::TEXT_FAINT);
@@ -4157,7 +4156,6 @@ fn draw_props_generic(p: &mut Pen, r: Rect, path: &std::path::Path, meta: Option
             meta.map(|m| fmt_time(m.mtime))
                 .unwrap_or_else(|| "…".into()),
         ),
-        ("Checksum", "not computed".into()),
     ] {
         p.text(p.m.type_.tiny, false, r.x + 16, y, k, th::TEXT_FAINT);
         p.text_fit(
