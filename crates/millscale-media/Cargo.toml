@@ -20,6 +20,7 @@ fast_image_resize = "5"
 jpeg-decoder = { version = "0.3", default-features = false }
 oxideav-mpegts = "0.0.4"
 vp9dec = "0.2.0"
+vp8-decoder = "0.1.3"
 
 [dev-dependencies]
 # deliberately none: tests must run without ffmpeg or any native library

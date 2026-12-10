@@ -54,7 +54,8 @@ a visible reason. EXIF orientation is applied before display.
 | ASF/WMV3, VC-1 | Keyframe extraction verified against FFmpeg on public test samples at 50.9/50.1 dB PSNR (real samples are not redistributed); B-frames, interlaced and additional profiles remain outside the tested matrix |
 | MPEG-TS + H.264 | Supported: 188-byte packet sync detection, OxideAV MPEG-TS demuxer and the generic H.264 path; keyframe only |
 | WebM + VP9 | Supported: Matroska demux plus the pure-Rust `vp9dec` decoder; 8-bit 4:2:0, bounded packet read |
-| WebM + VP8/AV1 | Not supported (no VP8/AV1 decoder in this build) |
+| WebM + VP8 | Supported: Matroska demux plus the pure-Rust `vp8-decoder`; 8-bit 4:2:0, bounded packet read |
+| WebM + AV1 | Not supported (no AV1 decoder in this build) |
 | Fragmented MP4 | Not supported (explicit error) |
 
 Symbolic links are listed with their own type and are never followed by the media or

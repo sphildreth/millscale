@@ -12,6 +12,7 @@ pub mod metrics;
 pub mod mp4_demux;
 pub mod mp4_h264;
 pub mod resize;
+mod vp8;
 mod vp9;
 
 use std::path::Path;
@@ -168,6 +169,8 @@ pub fn thumbnail(path: &Path, p: ThumbParams) -> Result<Thumb> {
         Container::Matroska => {
             if vp9::is_vp9(path)? {
                 vp9::decode(path, p.position_pct)?
+            } else if vp8::is_vp8(path)? {
+                vp8::decode(path, p.position_pct)?
             } else {
                 generic::decode_keyframe(path, container, p.position_pct)?
             }
