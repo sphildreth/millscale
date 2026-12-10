@@ -111,6 +111,8 @@ each row names its own tests and commands.
 
 | TEXT-LOCALE | Dates use the locale's date order | PARTIAL for MS-33 — date order only; no translated month names/numbers | `gfx::date_order` reads `LC_ALL`/`LC_TIME`/`LANG`; `fmt_time_with` formats Y-M-D, D.M.Y or M/D/Y; `fmt_time` uses the detected order for listings/properties/Quick Look. Test `locale_date_orders_are_applied`. Not implemented: localized month names, 12/24-hour preference, locale number grouping, translated UI. | b00f2f3 |
 
+| TEXT-I18N | UI language can be switched and core settings text translated | PARTIAL for MS-33 — framework + Settings categories only | `i18n::tr` maps English source keys to German, leaves unknown keys unchanged, and provides a `qps` pseudo-locale for expansion checks; `Config.language` persists `en`/`de`/`qps`; `app.language` cycles it. Settings category labels/descriptions use `tr`. Tests: `i18n::tests::catalog_and_pseudo_locale`, `app::tests::language_command_cycles_and_labels_settings`. Not implemented: full UI extraction, translations for the rest of the app, pluralization, localized docs. | this change |
+
 | ID | Requirement | Status | Evidence | Commit(s) |
 |---|---|---|---|---|
 | F-A10 | File-op fidelity: mode, owner where permitted, times, xattrs, ACLs, hardlinks, symlinks, sparse, source preservation | VERIFIED | `ops.rs` tests: metadata round-trip, hardlinks, sparse, symlink, cross-device failure, ENOSPC/read-only; `security/OPERATIONS-AUDIT-2026-11-29.md` | earlier sessions + `e655622` |

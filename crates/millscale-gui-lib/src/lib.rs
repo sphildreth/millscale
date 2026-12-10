@@ -41,6 +41,8 @@ pub mod geom;
 pub mod gfx;
 #[path = "../../millscale-gui/src/gvfs.rs"]
 pub mod gvfs;
+#[path = "../../millscale-gui/src/i18n.rs"]
+pub mod i18n;
 #[path = "../../millscale-gui/src/icons.rs"]
 pub mod icons;
 #[path = "../../millscale-gui/src/identity.rs"]

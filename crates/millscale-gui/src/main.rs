@@ -17,6 +17,7 @@ mod discover;
 mod geom;
 mod gfx;
 mod gvfs;
+mod i18n;
 mod icons;
 mod identity;
 mod ipc;

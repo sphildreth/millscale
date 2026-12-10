@@ -25,6 +25,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
   beside the current listing; clicking a directory in any ancestor column
   navigates to it, and Left/Right move to the parent/activate.
 
+- **Language switch (partial).** `app.language` cycles English, German and a
+  pseudo-locale; Settings category labels/descriptions are translated first.
+
 - **Locale date order.** Modified-time columns follow `LC_TIME`/`LANG`
   (Y-M-D, D.M.Y or M/D/Y).
 

@@ -2700,6 +2700,7 @@ fn command_icon(cmd: commands::Cmd) -> Icon {
         CloseTab | Dismiss => Icon::Close,
         SelectAll => Icon::Check,
         ToggleHidden | TogglePreviewPane => Icon::Eye,
+        CycleLanguage => Icon::Palette,
         ViewColumns => Icon::Columns,
         ViewTree => Icon::List,
         CycleGroupBy => Icon::Columns,
@@ -3024,7 +3025,7 @@ fn draw_settings(app: &App, p: &mut Pen) {
     let cats_list = settings_categories();
     for (i, cr) in cats.iter().enumerate() {
         let active = i == app.settings_ui.cat;
-        let label = cats_list[i];
+        let label = crate::i18n::tr(&app.cfg.language, cats_list[i]);
         if active {
             p.round(*cr, th::RADIUS, th::ORANGE_SOFT);
             p.rect(Rect::new(cr.x, cr.y + 6, 3, cr.h - 12), th::ORANGE);
@@ -3036,7 +3037,7 @@ fn draw_settings(app: &App, p: &mut Pen) {
             active,
             cr.x + 12,
             p.base(*cr, p.m.type_.body),
-            label,
+            &label,
             cr.w - 24,
             if active { th::ORANGE_TEXT } else { th::TEXT },
         );
@@ -3047,7 +3048,10 @@ fn draw_settings(app: &App, p: &mut Pen) {
         true,
         body.x,
         body.y + 24,
-        cats_list[app.settings_ui.cat.min(cats_list.len() - 1)],
+        &crate::i18n::tr(
+            &app.cfg.language,
+            cats_list[app.settings_ui.cat.min(cats_list.len() - 1)],
+        ),
         th::TEXT,
     );
     p.text_fit(
@@ -3055,7 +3059,10 @@ fn draw_settings(app: &App, p: &mut Pen) {
         false,
         body.x,
         body.y + 46,
-        settings_category_desc(app.settings_ui.cat),
+        &crate::i18n::tr(
+            &app.cfg.language,
+            settings_category_desc(app.settings_ui.cat),
+        ),
         body.w,
         th::TEXT_DIM,
     );

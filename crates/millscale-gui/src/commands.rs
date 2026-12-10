@@ -110,6 +110,7 @@ pub enum Cmd {
     ToggleSortDirection,
     ToggleFoldersFirst,
     ToggleFkeys,
+    CycleLanguage,
     // Panes and layouts
     LayoutSingle,
     LayoutDualH,
@@ -237,6 +238,7 @@ impl Cmd {
         Cmd::ToggleSortDirection,
         Cmd::ToggleFoldersFirst,
         Cmd::ToggleFkeys,
+        Cmd::CycleLanguage,
         Cmd::LayoutSingle,
         Cmd::LayoutDualH,
         Cmd::LayoutDualV,
@@ -1386,6 +1388,20 @@ pub const COMMANDS: &[Command] = &[
         reference: true,
     },
     // ------------------------------------------------------ panes & layouts
+    Command {
+        id: Cmd::CycleLanguage,
+        key: "app.language",
+        label: "Language…",
+        desc: "Cycle English, German and the pseudo-locale",
+        category: Category::Application,
+        fkey: None,
+        shortcuts: NONE,
+        contexts: ANYWHERE,
+        destructive: false,
+        repeatable: true,
+        palette: true,
+        reference: false,
+    },
     Command {
         id: Cmd::LayoutSingle,
         key: "layout.single",

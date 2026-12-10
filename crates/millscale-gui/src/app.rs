@@ -3164,6 +3164,7 @@ impl App {
             | Cmd::ToggleSortDirection
             | Cmd::ToggleFoldersFirst
             | Cmd::ToggleFkeys
+            | Cmd::CycleLanguage
             | Cmd::LayoutSingle
             | Cmd::LayoutDualH
             | Cmd::LayoutDualV
@@ -3449,6 +3450,14 @@ impl App {
                     self.set_msg(&format!("Delete which workspace? {names}"), false);
                     self.start_edit_with_text(EditTarget::WorkspaceDelete, String::new());
                 }
+            }
+            Cmd::CycleLanguage => {
+                self.cfg.language = crate::i18n::next(&self.cfg.language).to_string();
+                self.set_msg(
+                    &format!("Language: {}", crate::i18n::label(&self.cfg.language)),
+                    false,
+                );
+                self.invalidate_all();
             }
             Cmd::ToggleFkeys => {
                 self.cfg.fkey_strip = !self.cfg.fkey_strip;
@@ -18069,6 +18078,19 @@ mod tests {
         assert_eq!(keysym_text_char(0x0100_0000 | '中' as u32), Some('中'));
         assert_eq!(keysym_text_char(0x0100_0000 | 'م' as u32), Some('م'));
         assert_eq!(keysym_text_char(0x0a), None);
+    }
+
+    #[test]
+    fn language_command_cycles_and_labels_settings() {
+        let mut app = test_app(800, 600);
+        assert_eq!(app.cfg.language, "en");
+        app.run_command(Cmd::CycleLanguage);
+        assert_eq!(app.cfg.language, "de");
+        assert_eq!(crate::i18n::tr(&app.cfg.language, "General"), "Allgemein");
+        app.run_command(Cmd::CycleLanguage);
+        assert_eq!(app.cfg.language, "qps");
+        app.run_command(Cmd::CycleLanguage);
+        assert_eq!(app.cfg.language, "en");
     }
 
     #[test]

@@ -318,6 +318,8 @@ pub struct Config {
     pub fkey_strip: bool,
     pub density: Density,
     pub text_scale: TextScale,
+    /// UI language code: `en`, `de` or the `qps` pseudo-locale.
+    pub language: String,
     /// Runtime semantic palette; defaults to Graphite.
     pub theme: ThemeId,
     pub contrast: Contrast,
@@ -435,6 +437,7 @@ impl Default for Config {
             fkey_strip: true,
             density: Density::Normal,
             text_scale: TextScale::Normal,
+            language: "en".into(),
             theme: ThemeId::Graphite,
             contrast: Contrast::Auto,
             thumb_size: ThumbSize::Medium,
@@ -580,6 +583,9 @@ impl Config {
                             continue;
                         }
                     }
+                }
+                "language" => {
+                    cfg.language = crate::i18n::normalize(v).to_string();
                 }
                 "theme" => match ThemeId::from_key(v) {
                     Some(t) => cfg.theme = t,
@@ -826,6 +832,7 @@ impl Config {
         s.push_str(&format!("restore_session = {}\n", self.restore_session));
         s.push_str(&format!("activation = {}\n", self.activation.key()));
         s.push_str(&format!("show_hidden = {}\n", self.show_hidden));
+        s.push_str(&format!("language = {}\n", self.language));
         s.push_str(&format!("sidebar = {}\n", self.sidebar.key()));
         s.push_str(&format!("fkey_strip = {}\n", self.fkey_strip));
         s.push_str(&format!(
