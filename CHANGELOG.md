@@ -25,6 +25,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
   beside the current listing; clicking a directory in any ancestor column
   navigates to it, and Left/Right move to the parent/activate.
 
+- **Locale date order.** Modified-time columns follow `LC_TIME`/`LANG`
+  (Y-M-D, D.M.Y or M/D/Y).
+
 - **Compose/Multi_key sequences.** Text fields resolve common Multi_key
   sequences for ligatures, punctuation, symbols and dashes.
 

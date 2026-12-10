@@ -116,6 +116,8 @@ remembered per tab.
 ## Preview
 
 - `Space` opens Quick Look for the selection; `F3` opens the larger viewer. Both render bounded text and support Markdown (including offline Mermaid), JSON tree/pretty/raw, JSONL and highlighted source; use the wheel/PageUp/PageDown to scroll, click-drag or Up/Down (+Shift) to select lines, Ctrl+A to select all and Ctrl+C to copy exact source.
+- Dates use the order implied by `LC_TIME`/`LANG` (Y-M-D, D.M.Y or M/D/Y); other
+  numbers and byte sizes remain ISO-style.
 - Quick Look shows a large still, name, path, size, type, dimensions, modified time,
   and for video the duration and codec when reported.
 - Text files show at most 512 KiB from the head; binary files are refused as

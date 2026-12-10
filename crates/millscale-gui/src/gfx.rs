@@ -1042,7 +1042,38 @@ pub fn fmt_size(b: u64) -> String {
 }
 
 /// `YYYY-MM-DD HH:MM` from a Unix timestamp, UTC (deliberately TZ-free here).
-pub fn fmt_time(secs: i64) -> String {
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum DateOrder {
+    YearMonthDay,
+    DayMonthYear,
+    MonthDayYear,
+}
+
+/// Read `LC_ALL`/`LC_TIME`/`LANG` for the display date order. This is a small
+/// formatting choice, not a full locale database.
+pub fn date_order() -> DateOrder {
+    let loc = std::env::var("LC_ALL")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .or_else(|| std::env::var("LC_TIME").ok().filter(|s| !s.is_empty()))
+        .or_else(|| std::env::var("LANG").ok())
+        .unwrap_or_default();
+    date_order_for(&loc)
+}
+
+fn date_order_for(loc: &str) -> DateOrder {
+    let lang = loc.split(['_', '.', '@']).next().unwrap_or("");
+    match lang {
+        "en" if loc.contains("US") => DateOrder::MonthDayYear,
+        "en" | "ja" | "ko" | "zh" | "sv" | "lt" => DateOrder::YearMonthDay,
+        "de" | "fr" | "es" | "it" | "pt" | "nl" | "pl" | "ru" | "uk" | "cs" | "fi" => {
+            DateOrder::DayMonthYear
+        }
+        _ => DateOrder::YearMonthDay,
+    }
+}
+
+pub fn fmt_time_with(secs: i64, order: DateOrder) -> String {
     if secs <= 0 {
         return "-".into();
     }
@@ -1050,7 +1081,15 @@ pub fn fmt_time(secs: i64) -> String {
     let rem = secs.rem_euclid(86400);
     let (h, mi) = (rem / 3600, (rem % 3600) / 60);
     let (y, m, d) = crate::localtime::civil_from_days(days);
-    format!("{y:04}-{m:02}-{d:02} {h:02}:{mi:02}")
+    match order {
+        DateOrder::YearMonthDay => format!("{y:04}-{m:02}-{d:02} {h:02}:{mi:02}"),
+        DateOrder::DayMonthYear => format!("{d:02}.{m:02}.{y:04} {h:02}:{mi:02}"),
+        DateOrder::MonthDayYear => format!("{m:02}/{d:02}/{y:04} {h:02}:{mi:02}"),
+    }
+}
+
+pub fn fmt_time(secs: i64) -> String {
+    fmt_time_with(secs, date_order())
 }
 
 /// `12:34` under an hour, `1:02:03` above.
@@ -1211,6 +1250,20 @@ mod tests {
         let mut f = Fonts::load().expect("font");
         assert!(f.width_face(16.0, Face::Regular, "中文") > 0.0);
         assert!(f.width_face(16.0, Face::Regular, "🙂") > 0.0);
+    }
+
+    #[test]
+    fn locale_date_orders_are_applied() {
+        assert_eq!(date_order_for("de_DE.UTF-8"), DateOrder::DayMonthYear);
+        assert_eq!(date_order_for("en_US.UTF-8"), DateOrder::MonthDayYear);
+        assert_eq!(date_order_for("ja_JP.UTF-8"), DateOrder::YearMonthDay);
+        let t = 1_700_000_000;
+        let ymd = fmt_time_with(t, DateOrder::YearMonthDay);
+        let dmy = fmt_time_with(t, DateOrder::DayMonthYear);
+        let mdy = fmt_time_with(t, DateOrder::MonthDayYear);
+        assert!(ymd.starts_with("2023-"));
+        assert_eq!(dmy[2..3].to_string(), ".");
+        assert_eq!(mdy[2..3].to_string(), "/");
     }
 
     #[test]
