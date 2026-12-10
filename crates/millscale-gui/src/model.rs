@@ -678,6 +678,27 @@ impl Tab {
         self.invalidate_selected_bytes();
     }
 
+    fn collect_tree(&self, dir: &std::path::Path, depth: u8, rows: &mut Vec<TreeRow>) {
+        if depth > 8 {
+            return;
+        }
+        let Some(children) = self.tree_children.get(dir) else {
+            return;
+        };
+        for (name, dtype) in children {
+            let path = dir.join(name);
+            rows.push(TreeRow {
+                path: path.clone(),
+                name: name.clone(),
+                dtype: *dtype,
+                depth,
+            });
+            if *dtype == millscale_io::DT_DIR && self.tree_expanded.contains(&path) {
+                self.collect_tree(&path, depth + 1, rows);
+            }
+        }
+    }
+
     /// Rebuild the flattened tree from the visible top-level entries and any
     /// expanded, already-loaded child directories.
     pub fn rebuild_tree(&mut self) {
@@ -702,18 +723,8 @@ impl Tab {
                 dtype,
                 depth: 0,
             });
-            if dtype == millscale_io::DT_DIR
-                && self.tree_expanded.contains(&path)
-                && let Some(children) = self.tree_children.get(&path).cloned()
-            {
-                for (cname, cdtype) in children {
-                    rows.push(TreeRow {
-                        path: path.join(&cname),
-                        name: cname,
-                        dtype: cdtype,
-                        depth: 1,
-                    });
-                }
+            if dtype == millscale_io::DT_DIR && self.tree_expanded.contains(&path) {
+                self.collect_tree(&path, 1, &mut rows);
             }
         }
         self.tree_rows = rows;

@@ -96,8 +96,8 @@ remembered per tab.
   thumbnail sizes and sort orders at once.
 - **Tree view** (command palette: `view.tree`) flattens the current folder and
   expands directories with the chevron; `Up`/`Down` move the tree cursor,
-  `Enter`/chevron toggles a folder. Child rows are loaded on demand by the
-  worker; file activation from child rows is not yet wired.
+  `Enter`/chevron toggles a folder, and `Enter` on a file opens it with the
+  desktop association. Children are loaded on demand (recursive to eight levels).
 - **Column view** (command palette: `view.columns`) shows the parent folder in
   a left column and the current folder on the right. Click a directory in the
   parent column to navigate to it. This is a two-column slice; deeper ancestor

@@ -13,8 +13,9 @@ in [`design/PACKAGING.md`](design/PACKAGING.md).
 ### Added
 
 - **Basic tree view.** The command palette can switch the listing to an
-  expandable tree; folders load children on demand. File activation from child
-  rows and deeper column views remain open.
+  expandable tree; folders load children on demand (recursive to eight levels)
+  and `Enter` opens a selected file with the desktop association. Deeper column
+  views remain open.
 
 - **Basic column view.** The command palette can show the parent folder beside
   the current listing; clicking a parent directory navigates. Deeper ancestor
