@@ -2802,9 +2802,9 @@ impl App {
 
     pub fn command_reason(&self, cmd: Cmd) -> Option<&'static str> {
         match cmd {
-            // Write operations remain gated behind the project's M3 safety
-            // milestone. The commands, shortcuts and UI exist and report an
-            // honest reason instead of pretending to work.
+            // Commands report an honest reason when they cannot run (nothing
+            // selected, a busy operation, no destination pane) instead of
+            // pretending to work.
             Cmd::Undo => {
                 if self.journal_pending.is_some() {
                     Some("A file operation is already running")

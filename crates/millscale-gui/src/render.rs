@@ -3290,7 +3290,7 @@ fn draw_settings(app: &App, p: &mut Pen) {
     let below = rows.last().map(|r| r.bottom() + 16).unwrap_or(body.y + 76);
     let card_h = match app.settings_ui.cat {
         1 => 116,
-        0 | 2 => 122,
+        2 => 122,
         _ => 0,
     };
     if card_h == 0 || below + card_h > body.bottom() {
@@ -3437,55 +3437,19 @@ fn draw_settings(app: &App, p: &mut Pen) {
                     y += 22;
                 }
             }
-            0 | 2 => {
+            2 => {
                 let card = Rect::new(body.x, below, body.w, 122);
                 p.round(card, th::RADIUS, th::PANE);
                 p.stroke_round(card, th::RADIUS, th::BORDER, 1);
-                if app.settings_ui.cat == 0 {
-                    p.text(
-                        p.m.type_.tiny,
-                        true,
-                        card.x + 16,
-                        card.y + 22,
-                        "READ-ONLY BUILD",
-                        th::ORANGE_TEXT,
-                    );
-                    p.text_fit(
-                    p.m.type_.small,
-                    false,
+                p.text(
+                    p.m.type_.tiny,
+                    true,
                     card.x + 16,
-                    card.y + 48,
-                    "Navigation, selection and previews are enabled. Rename, copy, move, delete, trash",
-                    card.w - 32,
-                    th::TEXT,
+                    card.y + 22,
+                    "WORKSPACE MODEL",
+                    th::TEXT_FAINT,
                 );
-                    p.text_fit(
-                        p.m.type_.small,
-                        false,
-                        card.x + 16,
-                        card.y + 68,
-                        "and permission changes stay disabled until the M3 safety milestone.",
-                        card.w - 32,
-                        th::TEXT,
-                    );
-                    p.text(
-                        p.m.type_.tiny,
-                        false,
-                        card.x + 16,
-                        card.y + 100,
-                        "Millscale 0.0.1 · pure Rust · no FFmpeg runtime · no external thumbnailer",
-                        th::TEXT_FAINT,
-                    );
-                } else {
-                    p.text(
-                        p.m.type_.tiny,
-                        true,
-                        card.x + 16,
-                        card.y + 22,
-                        "WORKSPACE MODEL",
-                        th::TEXT_FAINT,
-                    );
-                    p.text_fit(
+                p.text_fit(
                     p.m.type_.small,
                     false,
                     card.x + 16,
@@ -3494,7 +3458,7 @@ fn draw_settings(app: &App, p: &mut Pen) {
                     card.w - 32,
                     th::TEXT,
                 );
-                    p.text_fit(
+                p.text_fit(
                     p.m.type_.small,
                     false,
                     card.x + 16,
@@ -3503,7 +3467,7 @@ fn draw_settings(app: &App, p: &mut Pen) {
                     card.w - 32,
                     th::TEXT,
                 );
-                    p.text(
+                p.text(
                     p.m.type_.tiny,
                     false,
                     card.x + 16,
@@ -3511,7 +3475,6 @@ fn draw_settings(app: &App, p: &mut Pen) {
                     "Default layout changes apply to new sessions; the current workspace is saved on exit.",
                     th::TEXT_FAINT,
                 );
-                }
             }
             _ => {}
         }

@@ -38,13 +38,13 @@ clickable.
 | Key | Command |
 |---|---|
 | `F1` | Keyboard shortcuts / help |
-| `F2` | Rename (M3-gated) |
+| `F2` | Rename |
 | `F3` | Viewer |
 | `F4` | Open the selected file with the desktop application |
-| `F5` | Copy to destination pane (M3-gated) |
-| `F6` | Move to destination pane (M3-gated) |
-| `F7` | New folder (M3-gated) |
-| `F8` | Move to trash (M3-gated) |
+| `F5` | Copy to destination pane |
+| `F6` | Move to destination pane |
+| `F7` | New folder |
+| `F8` | Move to trash |
 | `F9` | Open a terminal in the active or selected directory |
 | `F10` | Application menu |
 

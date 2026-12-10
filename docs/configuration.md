@@ -288,9 +288,9 @@ the GNOME/KDE markers. Path-text commands advertise only text:
 Multiple values are newline-separated in entry order. Valid UTF-8 is copied
 literally; invalid bytes become `\xNN`; embedded newlines remain literal and are
 therefore ambiguous in a multi-path list. No command reads or modifies a source
-file. Paste remains M3-gated and is disabled with that reason. External clipboard
-interoperability was checked with `xclip`; drag-and-drop from other applications is
-not implemented in this build.
+file. Paste is available for Millscale files and for external `text/uri-list`
+clipboard content. External clipboard interoperability was checked with `xclip`;
+drag-and-drop from other applications is not implemented in this build.
 
 ## Window, terminal and editor
 

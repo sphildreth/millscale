@@ -189,6 +189,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ### Fixed
 
+- **Stale read-only notice.** Settings → General no longer shows the retired
+  "READ-ONLY BUILD" card that claimed rename, copy, move, delete, trash and
+  permission changes were disabled until the M3 safety milestone and that named
+  version 0.0.1. Those operations are implemented; About reports the current
+  CalVer version. The keyboard-shortcut and configuration docs no longer label
+  the corresponding commands as M3-gated.
+
 - **Test configuration isolation.** Unit-test Apps no longer write the
   operator's config/session; a stray test write could switch `language` to an
   RTL locale and move the sidebar to the right.
