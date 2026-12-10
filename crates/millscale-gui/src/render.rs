@@ -7242,7 +7242,12 @@ fn search_field(
         .as_ref()
         .filter(|e| e.target == EditTarget::Search(field))
     {
-        let (shown, before) = ellipsize_around(p, p.m.type_.small, &edit.text, edit.cursor, maxw);
+        let rtl = crate::model::rtl_only(&edit.text);
+        let (shown, before) = if rtl {
+            (edit.text.clone(), String::new())
+        } else {
+            ellipsize_around(p, p.m.type_.small, &edit.text, edit.cursor, maxw)
+        };
         if shown.is_empty() {
             p.text_fit(
                 p.m.type_.small,
@@ -7252,6 +7257,14 @@ fn search_field(
                 placeholder,
                 maxw,
                 th::TEXT_FAINT,
+            );
+        } else if rtl {
+            p.text_shaped_right(
+                p.m.type_.small,
+                rect.right() - 8,
+                p.base(rect, p.m.type_.small),
+                &shown,
+                th::TEXT,
             );
         } else {
             p.text(
@@ -7263,7 +7276,11 @@ fn search_field(
                 th::TEXT,
             );
         }
-        let caret = tx + p.width(p.m.type_.small, false, &before) + 1;
+        let caret = if rtl {
+            p.rtl_caret_x(p.m.type_.small, rect.right() - 8, &edit.text, edit.cursor)
+        } else {
+            tx + p.width(p.m.type_.small, false, &before) + 1
+        };
         p.fill(caret, rect.y + 8, 1, rect.h - 16, th::FOCUS);
     } else if value.is_empty() {
         p.text_fit(
