@@ -572,6 +572,8 @@ pub struct Fonts {
     pub regular: fontdue::Font,
     pub bold: fontdue::Font,
     pub mono: fontdue::Font,
+    cjk: Option<fontdue::Font>,
+    emoji: Option<fontdue::Font>,
     arabic_bytes: Option<Vec<u8>>,
     shape_cache: HashMap<(String, u16), Vec<ShapedGlyph>>,
     cache: HashMap<(u16, u8, u32), Glyph>,
@@ -724,6 +726,18 @@ impl Fonts {
             .map_err(|e| format!("cannot parse bold face: {e}"))?;
         let mono = fontdue::Font::from_bytes(mono, settings)
             .map_err(|e| format!("cannot parse monospace face: {e}"))?;
+        let cjk = find_font(&[
+            "NotoSansCJK-VF.ttc",
+            "NotoSansCJK-Regular.ttc",
+            "NotoSansCJKsc-Regular.otf",
+        ])
+        .and_then(|(b, _)| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok());
+        let emoji = find_font(&[
+            "NotoEmoji-Regular.ttf",
+            "NotoColorEmoji.ttf",
+            "NotoColorEmoji.ttf",
+        ])
+        .and_then(|(b, _)| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok());
         let arabic_bytes = find_font(&[
             "NotoSansArabic-Regular.ttf",
             "NotoSansArabicUI-Regular.ttf",
@@ -734,6 +748,8 @@ impl Fonts {
             regular,
             bold,
             mono,
+            cjk,
+            emoji,
             arabic_bytes,
             shape_cache: HashMap::with_capacity(128),
             cache: HashMap::with_capacity(1024),
@@ -752,11 +768,22 @@ impl Fonts {
             if self.cache.len() >= MAX_GLYPH_CACHE {
                 self.cache.clear();
             }
-            let font = match face {
+            let mut font = match face {
                 Face::Regular => &self.regular,
                 Face::Bold => &self.bold,
                 Face::Mono => &self.mono,
             };
+            if font.lookup_glyph_index(ch) == 0 {
+                if let Some(f) = self.cjk.as_ref().filter(|f| f.lookup_glyph_index(ch) != 0) {
+                    font = f;
+                } else if let Some(f) = self
+                    .emoji
+                    .as_ref()
+                    .filter(|f| f.lookup_glyph_index(ch) != 0)
+                {
+                    font = f;
+                }
+            }
             // A tab is whitespace, not a glyph: expanding it before rasterizing
             // avoids a missing-glyph box and gives the expected 4-column advance.
             let (m, cov) = font.rasterize(ch, size_px);
@@ -1179,6 +1206,13 @@ mod tests {
         assert_eq!(c.px[0], theme::WINDOW, "line must map once");
         assert_eq!(c.px[7 * 16 + 7], theme::WINDOW);
     }
+    #[test]
+    fn cjk_and_emoji_fall_back_to_installed_fonts() {
+        let mut f = Fonts::load().expect("font");
+        assert!(f.width_face(16.0, Face::Regular, "中文") > 0.0);
+        assert!(f.width_face(16.0, Face::Regular, "🙂") > 0.0);
+    }
+
     #[test]
     fn arabic_shaping_produces_glyphs() {
         let mut f = Fonts::load().expect("font");

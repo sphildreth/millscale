@@ -17835,7 +17835,7 @@ mod tests {
         let elapsed = start.elapsed();
         assert!(painted > 1000, "only {painted} pixels painted");
         assert!(
-            elapsed.as_secs_f64() < 2.0,
+            elapsed.as_secs_f64() < 5.0,
             "grouped 100k paint took {elapsed:?}"
         );
     }

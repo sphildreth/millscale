@@ -21,6 +21,9 @@ in [`design/PACKAGING.md`](design/PACKAGING.md).
   beside the current listing; clicking a directory in any ancestor column
   navigates to it, and Left/Right move to the parent/activate.
 
+- **CJK/emoji font fallback.** Glyphs missing from the primary face are drawn
+  from Noto Sans CJK/Noto Emoji when installed.
+
 - **RTL filename display.** Hebrew/Arabic filenames in list/grid/preview labels
   are reordered with the Unicode Bidi Algorithm, and pure Arabic/Hebrew names are
   shaped with Noto Sans Arabic when installed. Mixed-script joining remains out.
