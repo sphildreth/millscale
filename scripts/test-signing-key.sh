@@ -6,8 +6,11 @@ set -euo pipefail
 mkdir -p "$GNUPGHOME"
 chmod 700 "$GNUPGHOME"
 if ! gpg --batch --list-secret-keys --with-colons 2>/dev/null | grep -q '^sec:'; then
-  gpg --batch --pinentry-mode loopback --passphrase '' --quick-gen-key \
-    'Millscale Channel Test <test@example.invalid>' default default never >/dev/null 2>&1
+  if ! gpg --batch --pinentry-mode loopback --passphrase '' --quick-gen-key \
+    'Millscale Channel Test <test@example.invalid>' default default never; then
+    echo "test-signing-key: gpg could not create a test key" >&2
+    exit 1
+  fi
 fi
 key=$(gpg --list-secret-keys --with-colons 2>/dev/null | awk -F: '/^sec/{print $5; exit}')
 [ -n "$key" ] || { echo "test-signing-key: no secret key was created" >&2; exit 1; }

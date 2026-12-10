@@ -42,7 +42,7 @@ jobs:
         shell: bash
         run: |
           export GNUPGHOME=/tmp/millscale-gnupg
-          key=$(bash scripts/test-signing-key.sh)
+          key=$(bash -x scripts/test-signing-key.sh)
           GPG_KEY_ID="$key" bash scripts/make-apt-repo.sh
           REPO="$PWD/dist/channels/apt" bash scripts/check-apt-repo.sh
 
@@ -72,6 +72,6 @@ jobs:
         shell: bash
         run: |
           export GNUPGHOME=/tmp/millscale-gnupg
-          key=$(bash scripts/test-signing-key.sh)
+          key=$(bash -x scripts/test-signing-key.sh)
           GPG_KEY_ID="$key" bash scripts/make-dnf-repo.sh
           REPO="$PWD/dist/channels/dnf" bash scripts/check-dnf-repo.sh

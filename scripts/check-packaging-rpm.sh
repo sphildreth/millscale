@@ -15,6 +15,7 @@ rm -rf "$work" "$out"
 mkdir -p "$work"/{SOURCES,BUILD,BUILDROOT,RPMS,SRPMS,SPECS,tmp} "$out"
 cp "$tarball" "$work/SOURCES/millscale-$version.tar.gz"
 rpmbuild -bb --nodeps \
+  --define "debug_package %{nil}" \
   --define "_topdir $work" \
   --define "_sourcedir $work/SOURCES" \
   --define "_tmppath $work/tmp" \

@@ -313,7 +313,12 @@ mod tests {
         let sh = std::env::temp_dir().join(format!("ms-act-sh-{}", std::process::id()));
         std::fs::write(&sh, b"#!/bin/sh\necho to-stderr-with-space >&2\nexit 3\n").unwrap();
         std::fs::set_permissions(&sh, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-        let o = run_to_completion(&[sh.display().to_string(), "--flag".into()], &dir);
+        // Run the script through an explicit interpreter: overlay filesystems can
+        // briefly report ETXTBSY when executing a just-written file directly.
+        let o = run_to_completion(
+            &["/bin/sh".into(), sh.display().to_string(), "--flag".into()],
+            &dir,
+        );
         match o {
             ActionOutcome::Err(t) => {
                 assert!(t.contains("exit code 3"), "{t}");
