@@ -1613,6 +1613,8 @@ fn draw_detailed(app: &App, p: &mut Pen, id: PaneId, lr: Rect) {
     let dim = th::TEXT_FAINT;
     let pane_active = id == app.active;
     let row_h = p.m.row_h;
+    let grouping = tab.group_by != crate::model::GroupBy::None;
+    let gutter = if grouping { 88 } else { 0 };
     let first = (tab.scroll / row_h.max(1) as i64).max(0) as i32;
     let rows = (body.h / row_h.max(1)) + 2;
     p.rect(body, th::PANE);
@@ -1674,16 +1676,31 @@ fn draw_detailed(app: &App, p: &mut Pen, id: PaneId, lr: Rect) {
             tab.ext(item),
         );
         let icon_col = if cursor && selected { sel_fg } else { icon_col };
+        if grouping {
+            p.vline(body.x + gutter, y, row_h, th::BORDER);
+            if let Some(label) = tab.group_at(item) {
+                p.fill(body.x + 4, y + 2, gutter - 8, row_h - 4, th::PANE_ALT);
+                p.text_fit(
+                    p.m.type_.tiny,
+                    true,
+                    body.x + 8,
+                    p.base(rr, p.m.type_.tiny),
+                    label,
+                    gutter - 16,
+                    th::ORANGE_TEXT,
+                );
+            }
+        }
         let ib = y + (row_h - 18) / 2;
-        p.icon(icon, body.x + 10, ib, 18, icon_col);
+        p.icon(icon, body.x + 10 + gutter, ib, 18, icon_col);
         let base = p.base(rr, p.m.type_.body);
         p.text_fit(
             p.m.type_.body,
             cursor,
-            cols[0].x + 38,
+            cols[0].x + 38 + gutter,
             base,
             &tab.display_name(item),
-            cols[0].w - 48,
+            (cols[0].w - 48 - gutter).max(1),
             fg,
         );
         let is_dir = tab.is_dir(item);
@@ -2481,6 +2498,7 @@ fn command_icon(cmd: commands::Cmd) -> Icon {
         CloseTab | Dismiss => Icon::Close,
         SelectAll => Icon::Check,
         ToggleHidden | TogglePreviewPane => Icon::Eye,
+        CycleGroupBy => Icon::Columns,
         Refresh => Icon::Refresh,
         Properties | ToggleDiagnostics | About => Icon::Info,
         ToggleSidebar => Icon::Columns,

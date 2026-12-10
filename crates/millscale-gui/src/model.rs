@@ -168,6 +168,50 @@ pub struct EntryMedia {
     pub src_dims: (u32, u32),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum GroupBy {
+    #[default]
+    None,
+    Type,
+    Date,
+    Size,
+}
+
+impl GroupBy {
+    pub fn as_u8(self) -> u8 {
+        match self {
+            GroupBy::None => 0,
+            GroupBy::Type => 1,
+            GroupBy::Date => 2,
+            GroupBy::Size => 3,
+        }
+    }
+    pub fn from_u8(v: u8) -> Self {
+        match v {
+            1 => GroupBy::Type,
+            2 => GroupBy::Date,
+            3 => GroupBy::Size,
+            _ => GroupBy::None,
+        }
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            GroupBy::None => "no grouping",
+            GroupBy::Type => "type",
+            GroupBy::Date => "date",
+            GroupBy::Size => "size",
+        }
+    }
+    pub fn next(self) -> Self {
+        match self {
+            GroupBy::None => GroupBy::Type,
+            GroupBy::Type => GroupBy::Date,
+            GroupBy::Date => GroupBy::Size,
+            GroupBy::Size => GroupBy::None,
+        }
+    }
+}
+
 pub struct Tab {
     pub key: TabId,
     pub cwd: PathBuf,
@@ -202,6 +246,9 @@ pub struct Tab {
     pub mode: Mode,
     pub show_hidden: bool,
     pub filter: String,
+    pub group_by: GroupBy,
+    /// `(label, start, len)` sections for the grouped display.
+    pub groups: Vec<(String, usize, usize)>,
     /// Persistent preview side panel for this tab.
     pub preview_pane: bool,
     pub scroll: i64,
@@ -271,6 +318,8 @@ impl Tab {
             mode: Mode::Detailed,
             show_hidden,
             filter: String::new(),
+            group_by: GroupBy::None,
+            groups: Vec::new(),
             preview_pane: false,
             scroll: 0,
             name_w: None,
@@ -561,6 +610,15 @@ impl Tab {
             }
             self.view.push(e);
         }
+        if self.group_by != GroupBy::None && !self.view.is_empty() {
+            // Stable by group rank so the active name/size/date order is kept
+            // inside each section.
+            let mut keyed: Vec<(u8, u32)> =
+                self.view.iter().map(|&e| (self.group_rank(e), e)).collect();
+            keyed.sort_by_key(|&(rank, _)| rank);
+            self.view = keyed.into_iter().map(|(_, e)| e).collect();
+        }
+        self.rebuild_groups();
         // Keep multi-selection only for entries that are still visible under the
         // current filter; a filtered-out entry must not inflate the selected
         // count or be silently acted on later.
@@ -600,6 +658,193 @@ impl Tab {
             self.anchor = Some(e);
         }
         self.invalidate_selected_bytes();
+    }
+
+    /// Group rank for the current group-key mode. Lower ranks sort first.
+    fn group_rank(&self, e: u32) -> u8 {
+        let i = e as usize;
+        let is_dir = self.table.ents[i].dtype == millscale_io::DT_DIR;
+        match self.group_by {
+            GroupBy::None => 0,
+            GroupBy::Type => {
+                if is_dir {
+                    0
+                } else {
+                    let ext =
+                        String::from_utf8_lossy(extension(self.table.ents[i].name(&self.table)))
+                            .to_ascii_lowercase();
+                    if matches!(
+                        ext.as_str(),
+                        "jpg"
+                            | "jpeg"
+                            | "png"
+                            | "webp"
+                            | "gif"
+                            | "bmp"
+                            | "tif"
+                            | "tiff"
+                            | "svg"
+                            | "jxl"
+                            | "avif"
+                            | "heic"
+                            | "heif"
+                    ) {
+                        1
+                    } else if matches!(
+                        ext.as_str(),
+                        "mp4" | "mkv" | "avi" | "webm" | "mov" | "wmv" | "mpg" | "mpeg" | "ts"
+                    ) {
+                        2
+                    } else if matches!(
+                        ext.as_str(),
+                        "mp3"
+                            | "flac"
+                            | "ogg"
+                            | "opus"
+                            | "m4a"
+                            | "aac"
+                            | "wav"
+                            | "wv"
+                            | "ape"
+                            | "mpc"
+                            | "aiff"
+                    ) {
+                        3
+                    } else if matches!(
+                        ext.as_str(),
+                        "zip" | "tar" | "gz" | "bz2" | "xz" | "zst" | "7z" | "rar"
+                    ) {
+                        4
+                    } else if matches!(
+                        ext.as_str(),
+                        "txt"
+                            | "md"
+                            | "pdf"
+                            | "docx"
+                            | "xlsx"
+                            | "pptx"
+                            | "rs"
+                            | "py"
+                            | "js"
+                            | "ts"
+                            | "sh"
+                            | "c"
+                            | "h"
+                            | "toml"
+                            | "yaml"
+                            | "css"
+                            | "html"
+                            | "json"
+                    ) {
+                        5
+                    } else {
+                        6
+                    }
+                }
+            }
+            GroupBy::Date => {
+                let m = self.meta.get(i).copied().unwrap_or_default();
+                if !m.loaded {
+                    5
+                } else {
+                    let now = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_secs() as i64)
+                        .unwrap_or(0);
+                    let age = now.saturating_sub(m.mtime);
+                    if age < 86_400 {
+                        0
+                    } else if age < 172_800 {
+                        1
+                    } else if age < 604_800 {
+                        2
+                    } else if age < 2_592_000 {
+                        3
+                    } else {
+                        4
+                    }
+                }
+            }
+            GroupBy::Size => {
+                let m = self.meta.get(i).copied().unwrap_or_default();
+                if is_dir || !m.loaded {
+                    5
+                } else if m.size == 0 {
+                    0
+                } else if m.size < 1 << 20 {
+                    1
+                } else if m.size < 100 << 20 {
+                    2
+                } else if m.size < 1 << 30 {
+                    3
+                } else {
+                    4
+                }
+            }
+        }
+    }
+
+    fn group_label(&self, rank: u8) -> String {
+        let s = match self.group_by {
+            GroupBy::None => "All",
+            GroupBy::Type => match rank {
+                0 => "Folders",
+                1 => "Images",
+                2 => "Video",
+                3 => "Audio",
+                4 => "Archives",
+                5 => "Documents/text",
+                _ => "Other",
+            },
+            GroupBy::Date => match rank {
+                0 => "Today",
+                1 => "Yesterday",
+                2 => "This week",
+                3 => "This month",
+                4 => "Earlier",
+                _ => "Unknown",
+            },
+            GroupBy::Size => match rank {
+                0 => "Empty",
+                1 => "Small (<1 MiB)",
+                2 => "Medium (<100 MiB)",
+                3 => "Large (<1 GiB)",
+                4 => "Huge (>=1 GiB)",
+                _ => "Unknown",
+            },
+        };
+        s.to_string()
+    }
+
+    fn rebuild_groups(&mut self) {
+        self.groups.clear();
+        if self.group_by == GroupBy::None {
+            return;
+        }
+        let mut start = 0usize;
+        let mut last: Option<(u8, String)> = None;
+        for (i, &e) in self.view.iter().enumerate() {
+            let rank = self.group_rank(e);
+            let label = self.group_label(rank);
+            if let Some((lr, ll)) = &last
+                && (*lr != rank || *ll != label)
+            {
+                self.groups.push((ll.clone(), start, i - start));
+                start = i;
+            }
+            last = Some((rank, label));
+        }
+        if let Some((_, ll)) = last {
+            self.groups.push((ll, start, self.view.len() - start));
+        }
+    }
+
+    /// Label for a group header row, or `None` when the item is inside a group.
+    pub fn group_at(&self, item: usize) -> Option<&str> {
+        self.groups
+            .iter()
+            .find(|(_, start, _)| *start == item)
+            .map(|(label, _, _)| label.as_str())
     }
 
     pub fn invalidate_selected_bytes(&self) {

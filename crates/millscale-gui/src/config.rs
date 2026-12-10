@@ -1102,6 +1102,7 @@ pub struct SessionTab {
     pub desc: bool,
     pub mode: u8,
     pub filter: String,
+    pub group_by: u8,
     pub preview_pane: bool,
     pub scroll: i64,
     /// Legacy preset index from version 2 sessions.
@@ -1229,6 +1230,7 @@ impl Session {
                         desc,
                         mode: mode.min(2),
                         filter: filter.to_string_lossy().to_string(),
+                        group_by: 0,
                         preview_pane: false,
                         scroll,
                         thumb: 1,
@@ -1237,6 +1239,11 @@ impl Session {
                         name_w: 0,
                         col_w: [0; 3],
                     });
+                }
+                "group" => {
+                    if let Some(tab) = panes.last_mut().and_then(|p| p.tabs.last_mut()) {
+                        tab.group_by = v.trim().parse::<u8>().unwrap_or(0).min(3);
+                    }
                 }
                 "preview" => {
                     if let Some(tab) = panes.last_mut().and_then(|p| p.tabs.last_mut()) {
@@ -1353,6 +1360,9 @@ impl Session {
                     "cols {} {} {} {} {}\n",
                     t.thumb, t.name_w, t.col_w[0], t.col_w[1], t.col_w[2]
                 ));
+                if t.group_by != 0 {
+                    s.push_str(&format!("group {}\n", t.group_by));
+                }
                 if t.preview_pane {
                     s.push_str("preview 1\n");
                 }
@@ -1624,6 +1634,7 @@ mod tests {
                         desc: true,
                         mode: 1,
                         filter: String::new(),
+                        group_by: 1,
                         preview_pane: true,
                         scroll: 42,
                         thumb: 3,
@@ -1643,6 +1654,7 @@ mod tests {
                         desc: false,
                         mode: 2,
                         filter: "rust".into(),
+                        group_by: 0,
                         preview_pane: false,
                         scroll: 0,
                         thumb: 0,
@@ -1664,6 +1676,7 @@ mod tests {
         assert_eq!(g.panes[0].tabs[0].thumb, 3);
         assert_eq!(g.panes[0].tabs[0].thumb_box, Some((240, 180)));
         assert!(g.panes[0].tabs[0].preview_pane);
+        assert_eq!(g.panes[0].tabs[0].group_by, 1);
         assert!(!g.panes[0].tabs[0].folders_first);
         assert_eq!(g.panes[0].tabs[0].name_w, 480);
         assert_eq!(g.panes[0].tabs[0].col_w, [120, 160, 200]);

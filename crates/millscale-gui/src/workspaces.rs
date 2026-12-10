@@ -180,6 +180,7 @@ mod tests {
                     desc: true,
                     mode: 1,
                     filter: String::new(),
+                    group_by: 0,
                     preview_pane: false,
                     scroll: 7,
                     thumb: 4,

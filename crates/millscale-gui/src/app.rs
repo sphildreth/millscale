@@ -2634,6 +2634,7 @@ impl App {
                 tab.desc = st.desc;
                 tab.mode = Mode::from_u8(st.mode);
                 tab.filter = st.filter.clone();
+                tab.group_by = crate::model::GroupBy::from_u8(st.group_by);
                 tab.preview_pane = st.preview_pane;
                 tab.scroll = st.scroll.max(0);
                 tab.folders_first = st.folders_first;
@@ -3136,6 +3137,7 @@ impl App {
             | Cmd::SelectAll
             | Cmd::ViewList
             | Cmd::ViewGrid
+            | Cmd::CycleGroupBy
             | Cmd::TogglePreviewPane
             | Cmd::ToggleHidden
             | Cmd::ToggleSidebar
@@ -3211,6 +3213,16 @@ impl App {
             Cmd::NewTab => self.new_tab_here(),
             Cmd::CloseTab => self.close_active_tab(),
             Cmd::SelectAll => self.select_all(),
+            Cmd::CycleGroupBy => {
+                let mut label = String::new();
+                if let Some(tab) = self.active_tab_mut() {
+                    tab.group_by = tab.group_by.next();
+                    label = tab.group_by.label().to_string();
+                    tab.resort();
+                }
+                self.set_msg(&format!("Group by {label}"), false);
+                self.invalidate_all();
+            }
             Cmd::TogglePreviewPane => {
                 if let Some(tab) = self.active_tab_mut() {
                     tab.preview_pane = !tab.preview_pane;
@@ -16121,6 +16133,7 @@ impl App {
                     desc: t.desc,
                     mode: t.mode.as_u8(),
                     filter: t.filter.clone(),
+                    group_by: t.group_by.as_u8(),
                     preview_pane: t.preview_pane,
                     scroll: t.scroll,
                     thumb: t.thumb.as_u8(),
@@ -16149,6 +16162,7 @@ impl App {
                     desc: false,
                     mode: Mode::Detailed.as_u8(),
                     filter: String::new(),
+                    group_by: 0,
                     preview_pane: false,
                     scroll: 0,
                     thumb: self.cfg.thumb_size.as_u8(),
@@ -16991,6 +17005,25 @@ mod tests {
         assert!(tab.media(0).and_then(|m| m.retry_at).is_none());
     }
 
+    fn install_named_entries(app: &mut App, names: &[&str]) {
+        use millscale_io::dirent::Ent;
+        let mut table = millscale_io::NameTable::with_capacity(names.len());
+        let mut off = 0u32;
+        for name in names {
+            table.names.extend_from_slice(name.as_bytes());
+            table.names.push(0);
+            table.ents.push(Ent {
+                off,
+                len: name.len() as u32,
+                dtype: millscale_io::DT_REG,
+            });
+            off += name.len() as u32 + 1;
+        }
+        let id = app.active;
+        let tab = app.pane_mut(id).unwrap().tab_mut();
+        tab.install(table, (0..names.len() as u32).collect());
+    }
+
     fn install_many_entries(app: &mut App, n: usize) {
         use millscale_io::dirent::Ent;
         let mut table = millscale_io::NameTable::with_capacity(n);
@@ -17294,6 +17327,34 @@ mod tests {
         item.device_mount = mount.map(PathBuf::from);
         item.device_eject = eject;
         item
+    }
+
+    #[test]
+    fn group_by_cycles_type_date_size_and_sections() {
+        let mut app = test_app(800, 600);
+        install_named_entries(&mut app, &["a.txt", "b.png", "c.mp3", "d.zip"]);
+        app.run_command(Cmd::CycleGroupBy);
+        let tab = app.active_tab().unwrap();
+        assert_eq!(tab.group_by, crate::model::GroupBy::Type);
+        assert_eq!(tab.groups.len(), 4, "{:?}", tab.groups);
+        assert_eq!(tab.groups[0].0, "Images");
+        assert_eq!(tab.group_at(tab.groups[0].1), Some("Images"));
+        app.run_command(Cmd::CycleGroupBy);
+        assert_eq!(
+            app.active_tab().unwrap().group_by,
+            crate::model::GroupBy::Date
+        );
+        app.run_command(Cmd::CycleGroupBy);
+        assert_eq!(
+            app.active_tab().unwrap().group_by,
+            crate::model::GroupBy::Size
+        );
+        app.run_command(Cmd::CycleGroupBy);
+        assert_eq!(
+            app.active_tab().unwrap().group_by,
+            crate::model::GroupBy::None
+        );
+        assert!(app.active_tab().unwrap().groups.is_empty());
     }
 
     #[test]

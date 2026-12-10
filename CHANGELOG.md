@@ -12,6 +12,10 @@ in [`design/PACKAGING.md`](design/PACKAGING.md).
 
 ### Added
 
+- **Group-by view.** Cycle type/date/size grouping from the command palette; the
+  detailed list renders labelled sections while preserving the active sort
+  inside each group. Persisted per tab.
+
 - **Persistent preview pane.** A per-tab preview side panel shows the selected
   item's thumbnail, name, type, size, modified time and path; toggle it from the
   command palette and it restores with the session.
