@@ -107,7 +107,7 @@ each row names its own tests and commands.
 
 | TEXT-UNICODEINPUT | Text fields accept Unicode keysyms | PARTIAL for MS-33 — keysym acceptance only; no IME/candidate windows | `keysym_text_char` accepts printable Unicode for Wayland keysyms and X11 `0x01000000|cp`, rejecting control characters; used by the single-line editor. Test `app::tests::unicode_keysyms_are_accepted_as_text` covers ASCII, 中, م and a control code. Not implemented: IME preedit/candidates, XIM/Wayland text-input protocols. | 8571747 |
 
-| TEXT-MULTIKEY | Compose/Multi_key sequences work in text fields | PARTIAL for MS-33 — curated sequence table; no IME candidate windows | `App.multi_compose` records Multi_key (0xff20), appends keysyms, resolves via `compose_multi` and keeps partial prefixes via `multi_prefix`; Backspace edits the sequence. Tests: `app::tests::multi_key_sequences_compose_ligatures_and_punctuation`. Not implemented: arbitrary Compose files/locale tables, IME preedit/candidates, bidi editing. | this change |
+| TEXT-MULTIKEY | Compose/Multi_key sequences work in text fields | PARTIAL for MS-33 — curated sequence table; no IME candidate windows | `App.multi_compose` records Multi_key (0xff20), appends keysyms, resolves via `compose_multi` and keeps partial prefixes via `multi_prefix`; Backspace edits the sequence. Tests: `app::tests::multi_key_sequences_compose_ligatures_and_punctuation`. Not implemented: arbitrary Compose files/locale tables, IME preedit/candidates, bidi editing. | e097948 |
 
 | ID | Requirement | Status | Evidence | Commit(s) |
 |---|---|---|---|---|
