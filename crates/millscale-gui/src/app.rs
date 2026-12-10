@@ -1831,6 +1831,9 @@ pub struct App {
     pub canvas: Canvas,
     pub brand: Option<BrandMark>,
     pub cfg: Config,
+    /// Unit tests construct Apps without a configuration sandbox; never write
+    /// the operator's real config/session from those instances.
+    no_persist: bool,
     pub metrics: Metrics,
 
     pub panes: Vec<Pane>,
@@ -2176,6 +2179,7 @@ impl App {
             canvas: Canvas::new(),
             brand,
             cfg,
+            no_persist: false,
             metrics,
             panes: Vec::new(),
             layout: LayoutNode::Leaf(1),
@@ -3828,7 +3832,7 @@ impl App {
     }
 
     fn save_config(&mut self) {
-        if std::env::var_os("MILLSCALE_NO_CONFIG").is_some() {
+        if self.no_persist || std::env::var_os("MILLSCALE_NO_CONFIG").is_some() {
             return;
         }
         if let Err(e) = self.cfg.save() {
@@ -16271,6 +16275,9 @@ impl App {
     }
 
     pub fn shutdown(&mut self) {
+        if self.no_persist {
+            return;
+        }
         self.save_window_record();
         self.save_session();
         if std::env::var_os("MILLSCALE_NO_CONFIG").is_none()
@@ -18177,6 +18184,11 @@ mod tests {
     }
 
     #[test]
+    fn test_app_never_persists_to_the_operator_config() {
+        assert!(test_app(800, 600).no_persist);
+    }
+
+    #[test]
     fn settings_rows_stay_above_the_footer() {
         for (w, h) in [(800, 600), (1708, 961)] {
             let mut app = test_app(w, h);
@@ -18746,6 +18758,7 @@ mod tests {
             canvas: Canvas::new(),
             brand: None,
             cfg,
+            no_persist: true,
             metrics,
             panes: vec![Pane::new(1, tab)],
             layout: LayoutNode::Leaf(1),

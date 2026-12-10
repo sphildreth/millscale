@@ -189,6 +189,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ### Fixed
 
+- **Test configuration isolation.** Unit-test Apps no longer write the
+  operator's config/session; a stray test write could switch `language` to an
+  RTL locale and move the sidebar to the right.
+
 - **Settings overflow.** The settings body reserves the footer strip, clips
   scrolled rows, and the General rows scroll with Up/Down instead of painting
   past the dialog edge.
