@@ -8,6 +8,10 @@ The project uses calendar versioning (`YYYY.MM.DD`, with a `.N` suffix for a
 second release on the same day). The policy and the version-update procedure are
 in [`design/PACKAGING.md`](design/PACKAGING.md).
 
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
+
+---
+
 ## [Unreleased]
 
 ### Added
