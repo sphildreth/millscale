@@ -1761,6 +1761,47 @@ mod tests {
     }
 
     #[test]
+    fn group_by_respects_filter_and_sort_direction() {
+        use millscale_io::dirent::Ent;
+        let mut t = Tab::new(1, PathBuf::from("/"), false, ThumbSize::Medium);
+        let mut table = NameTable::with_capacity(6);
+        let mut off = 0u32;
+        for name in ["a.png", "b.png", "c.txt", "d.zip", "e.txt", "f.png"] {
+            table.names.extend_from_slice(name.as_bytes());
+            table.names.push(0);
+            table.ents.push(Ent {
+                off,
+                len: name.len() as u32,
+                dtype: millscale_io::DT_REG,
+            });
+            off += name.len() as u32 + 1;
+        }
+        t.install(table, (0..6).collect());
+        t.meta = vec![Meta::default(); 6];
+        t.group_by = GroupBy::Type;
+        t.sort = SortKey::Name;
+        t.desc = true;
+        t.resort();
+        let images = t.groups.iter().find(|(l, _, _)| l == "Images").unwrap();
+        let names: Vec<String> = (images.1..images.1 + images.2)
+            .map(|i| t.display_name(i))
+            .collect();
+        assert_eq!(names, vec!["f.png", "b.png", "a.png"], "{names:?}");
+
+        t.filter = "b.png".into();
+        t.rebuild_view();
+        assert_eq!(t.view.len(), 1);
+        assert_eq!(t.groups.len(), 1);
+        assert_eq!(t.groups[0].0, "Images");
+        assert_eq!(t.group_at(0), Some("Images"));
+
+        t.filter = "missing".into();
+        t.rebuild_view();
+        assert!(t.view.is_empty());
+        assert!(t.groups.is_empty());
+    }
+
+    #[test]
     fn groups_one_hundred_thousand_entries_by_type_and_size() {
         use millscale_io::dirent::Ent;
         use std::time::Instant;
@@ -1791,9 +1832,7 @@ mod tests {
         assert!(elapsed.as_secs_f64() < 5.0, "group-by took {elapsed:?}");
         // Within the Images section the Name sort is preserved.
         let images = t.groups.iter().find(|(l, _, _)| l == "Images").unwrap();
-        let first = t.view[images.1];
-        let second = t.view[images.1 + 1];
-        assert!(t.display_name(first as usize) < t.display_name(second as usize));
+        assert!(t.display_name(images.1) < t.display_name(images.1 + 1));
         t.group_by = GroupBy::Size;
         t.resort();
         assert_eq!(t.view.len(), 100_000);
