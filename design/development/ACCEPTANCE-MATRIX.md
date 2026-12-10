@@ -81,6 +81,8 @@ each row names its own tests and commands.
 
 | VIEW-GROUP | Group-by type/date/size works in the detailed list | PARTIAL for MS-35 — detailed list only; gallery ungrouped | `GroupBy` on `Tab`; `rebuild_view` stable-sorts the filtered view by group rank, then `rebuild_groups` records `(label,start,len)`. Type/date/size ranks use dtype/extension/mtime/size. The detailed renderer draws an 88px labelled section gutter and preserves the active sort inside sections. `view.group_by` cycles None→Type→Date→Size; session writes `group <n>` and restores it. Tests: `app::tests::group_by_cycles_type_date_size_and_sections`, `config::tests::session_roundtrips_paths_and_history`. Not implemented: column/tree views, gallery grouping, 100k perf, accessibility exposure. | 35ec5a3 |
 
+| VIEW-PERF | 100k-entry view operations stay bounded | PARTIAL for MS-35 — model group/sort measured; no UI FPS or column/tree | `model::tests::groups_one_hundred_thousand_entries_by_type_and_size` installs 100,000 mixed-extension entries, groups by type (4 sections) and size, asserts the full view and Name order within a section, and measures the group-by resort at ~0.03 s in the release test run. Existing `sorts_one_hundred_thousand_synthetic_entries` covers the sort keys. Not measured: paint/FPS, memory, column/tree, accessibility on 100k. | this change |
+
 | ID | Requirement | Status | Evidence | Commit(s) |
 |---|---|---|---|---|
 | F-A10 | File-op fidelity: mode, owner where permitted, times, xattrs, ACLs, hardlinks, symlinks, sparse, source preservation | VERIFIED | `ops.rs` tests: metadata round-trip, hardlinks, sparse, symlink, cross-device failure, ENOSPC/read-only; `security/OPERATIONS-AUDIT-2026-11-29.md` | earlier sessions + `e655622` |

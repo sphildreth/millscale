@@ -1761,6 +1761,50 @@ mod tests {
     }
 
     #[test]
+    fn groups_one_hundred_thousand_entries_by_type_and_size() {
+        use millscale_io::dirent::Ent;
+        use std::time::Instant;
+        let mut t = Tab::new(1, PathBuf::from("/"), false, ThumbSize::Medium);
+        let mut table = NameTable::with_capacity(100_000);
+        let mut off = 0u32;
+        let exts = ["txt", "png", "mp3", "zip"];
+        for i in 0..100_000u32 {
+            let name = format!("file{i:06}.{}", exts[i as usize % exts.len()]);
+            table.names.extend_from_slice(name.as_bytes());
+            table.names.push(0);
+            table.ents.push(Ent {
+                off,
+                len: name.len() as u32,
+                dtype: millscale_io::DT_REG,
+            });
+            off += name.len() as u32 + 1;
+        }
+        t.install(table, (0..100_000).collect());
+        t.meta = vec![Meta::default(); 100_000];
+        t.sort = SortKey::Name;
+        t.group_by = GroupBy::Type;
+        let start = Instant::now();
+        t.resort();
+        let elapsed = start.elapsed();
+        assert_eq!(t.view.len(), 100_000);
+        assert!(t.groups.len() >= 4, "{:?}", t.groups);
+        assert!(elapsed.as_secs_f64() < 5.0, "group-by took {elapsed:?}");
+        // Within the Images section the Name sort is preserved.
+        let images = t.groups.iter().find(|(l, _, _)| l == "Images").unwrap();
+        let first = t.view[images.1];
+        let second = t.view[images.1 + 1];
+        assert!(t.display_name(first as usize) < t.display_name(second as usize));
+        t.group_by = GroupBy::Size;
+        t.resort();
+        assert_eq!(t.view.len(), 100_000);
+        assert_eq!(
+            t.groups.len(),
+            1,
+            "unloaded size metadata is one Unknown section"
+        );
+    }
+
+    #[test]
     fn sorts_one_hundred_thousand_synthetic_entries() {
         use millscale_io::dirent::Ent;
         let mut t = Tab::new(1, PathBuf::from("/"), false, ThumbSize::Medium);
