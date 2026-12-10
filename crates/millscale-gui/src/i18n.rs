@@ -6,6 +6,10 @@ pub fn normalize(code: &str) -> &'static str {
     match code.split(['_', '-', '.']).next().unwrap_or("") {
         "de" => "de",
         "qps" => "qps",
+        "ar" => "ar",
+        "he" => "he",
+        "fa" => "fa",
+        "ur" => "ur",
         _ => "en",
     }
 }
@@ -14,6 +18,10 @@ pub fn label(code: &str) -> &'static str {
     match normalize(code) {
         "de" => "Deutsch",
         "qps" => "Pseudo",
+        "ar" => "العربية",
+        "he" => "עברית",
+        "fa" => "فارسی",
+        "ur" => "اردو",
         _ => "English",
     }
 }
@@ -79,6 +87,7 @@ mod tests {
         assert_eq!(tr("de", "Unknown key"), "Unknown key");
         assert_eq!(tr("qps", "General"), "[!! General !!]");
         assert_eq!(normalize("de-DE"), "de");
+        assert_eq!(normalize("ar_EG.UTF-8"), "ar");
         assert_eq!(next("en"), "de");
         assert_eq!(next("de"), "qps");
         assert_eq!(next("qps"), "en");

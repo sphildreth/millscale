@@ -118,6 +118,7 @@ remembered per tab.
 
 - `Space` opens Quick Look for the selection; `F3` opens the larger viewer. Both render bounded text and support Markdown (including offline Mermaid), JSON tree/pretty/raw, JSONL and highlighted source; use the wheel/PageUp/PageDown to scroll, click-drag or Up/Down (+Shift) to select lines, Ctrl+A to select all and Ctrl+C to copy exact source.
 - Command palette `app.language` cycles English, German and a pseudo-locale;
+  `language = ar|he|fa|ur` in the config mirrors the sidebar to the right.
   Settings category labels are translated, the rest of the UI is still English.
 - Dates use the order implied by `LC_TIME`/`LANG` (Y-M-D, D.M.Y or M/D/Y); other
   numbers and byte sizes remain ISO-style.

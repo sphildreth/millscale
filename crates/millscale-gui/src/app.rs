@@ -8753,6 +8753,13 @@ impl App {
 
     // ------------------------------------------------------------ geometry
 
+    pub fn rtl_layout(&self) -> bool {
+        matches!(
+            crate::i18n::normalize(&self.cfg.language),
+            "ar" | "he" | "fa" | "ur"
+        )
+    }
+
     pub fn chrome(&self) -> Chrome {
         let w = self.x.w as i32;
         let h = self.x.h as i32;
@@ -8768,16 +8775,19 @@ impl App {
             SidebarMode::Hidden => 0,
         };
         let bottom = h - fkey_h - status_h;
+        let rtl = self.rtl_layout();
+        let sidebar_x = if rtl { w - sidebar_w } else { 0 };
+        let workspace_x = if rtl { 0 } else { sidebar_w };
         Chrome {
             toolbar: Rect::new(0, 0, w, theme::TOOLBAR_H),
             sidebar: Rect::new(
-                0,
+                sidebar_x,
                 theme::TOOLBAR_H,
                 sidebar_w,
                 (bottom - theme::TOOLBAR_H).max(0),
             ),
             workspace: Rect::new(
-                sidebar_w,
+                workspace_x,
                 theme::TOOLBAR_H,
                 (w - sidebar_w).max(0),
                 (bottom - theme::TOOLBAR_H).max(0),
@@ -18110,6 +18120,22 @@ mod tests {
         assert_eq!(compose_dead('a', '\u{0308}'), Some('ä'));
         assert_eq!(compose_dead(' ', '\u{0301}'), Some('´'));
         assert_eq!(dead_combining(b'x' as u32), None);
+    }
+
+    #[test]
+    fn rtl_locale_mirrors_the_sidebar() {
+        let mut app = test_app(1000, 700);
+        app.cfg.sidebar = SidebarMode::Expanded;
+        let ltr = app.chrome();
+        assert_eq!(ltr.sidebar.x, 0);
+        app.cfg.language = "ar".into();
+        let rtl = app.chrome();
+        assert_eq!(rtl.sidebar.right(), 1000);
+        assert_eq!(rtl.workspace.x, 0);
+        assert_eq!(rtl.workspace.w, ltr.workspace.w);
+        assert!(app.rtl_layout());
+        app.cfg.language = "en".into();
+        assert!(!app.rtl_layout());
     }
 
     #[test]
