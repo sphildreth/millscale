@@ -19,7 +19,7 @@ in [`design/PACKAGING.md`](design/PACKAGING.md).
 
 - **Column view.** The command palette can show up to three ancestor folders
   beside the current listing; clicking a directory in any ancestor column
-  navigates to it.
+  navigates to it, and Left/Right move to the parent/activate.
 
 - **RTL filename display.** Hebrew/Arabic filenames in list/grid/preview labels
   are reordered with the Unicode Bidi Algorithm; shaping is still absent.

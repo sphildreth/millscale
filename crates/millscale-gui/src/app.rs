@@ -17416,6 +17416,27 @@ mod tests {
         tab.install(table, (0..names.len() as u32).collect());
     }
 
+    fn install_mixed_entries(app: &mut App, n: usize) {
+        use millscale_io::dirent::Ent;
+        let mut table = millscale_io::NameTable::with_capacity(n);
+        let mut off = 0u32;
+        let exts = ["txt", "png", "mp3", "zip"];
+        for i in 0..n {
+            let name = format!("file{i:06}.{}", exts[i % exts.len()]);
+            table.names.extend_from_slice(name.as_bytes());
+            table.names.push(0);
+            table.ents.push(Ent {
+                off,
+                len: name.len() as u32,
+                dtype: millscale_io::DT_REG,
+            });
+            off += name.len() as u32 + 1;
+        }
+        let id = app.active;
+        let tab = app.pane_mut(id).unwrap().tab_mut();
+        tab.install(table, (0..n as u32).collect());
+    }
+
     fn install_many_entries(app: &mut App, n: usize) {
         use millscale_io::dirent::Ent;
         let mut table = millscale_io::NameTable::with_capacity(n);
@@ -17755,6 +17776,23 @@ mod tests {
         // Back to detailed for the rest of the test environment.
         app.run_command(Cmd::ViewList);
         assert_eq!(app.active_tab().unwrap().mode, Mode::Detailed);
+    }
+
+    #[test]
+    fn hundred_thousand_entry_grouped_gallery_paints_bounded() {
+        use std::time::Instant;
+        let mut app = test_app(900, 600);
+        install_mixed_entries(&mut app, 100_000);
+        app.run_command(Cmd::ViewGrid);
+        app.run_command(Cmd::CycleGroupBy);
+        let start = Instant::now();
+        let painted = painted_pixels(&mut app);
+        let elapsed = start.elapsed();
+        assert!(painted > 1000, "only {painted} pixels painted");
+        assert!(
+            elapsed.as_secs_f64() < 2.0,
+            "grouped 100k paint took {elapsed:?}"
+        );
     }
 
     #[test]

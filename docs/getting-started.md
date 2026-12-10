@@ -100,7 +100,8 @@ remembered per tab.
   desktop association. Children are loaded on demand (recursive to eight levels).
 - **Column view** (command palette: `view.columns`) shows the parent folder in
   up to three ancestor folders on the left and the current folder on the right.
-  Click a directory in any ancestor column to navigate to it.
+  Click a directory in any ancestor column to navigate to it; `Left` goes to
+  the parent and `Right` activates the selected entry.
 - **Group by…** (command palette: `view.group_by`) cycles type, date and size
   grouping. The detailed list shows a labelled 88px section gutter; the
   thumbnail gallery starts a new row per group with a header band. The active
