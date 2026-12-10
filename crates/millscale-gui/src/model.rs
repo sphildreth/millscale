@@ -59,6 +59,7 @@ pub enum Mode {
     Detailed,
     Thumbs,
     Column,
+    Tree,
 }
 
 impl Mode {
@@ -66,6 +67,7 @@ impl Mode {
         match v {
             1 => Mode::Thumbs,
             2 => Mode::Column,
+            3 => Mode::Tree,
             _ => Mode::Detailed,
         }
     }
@@ -74,6 +76,7 @@ impl Mode {
             Mode::Detailed => 0,
             Mode::Thumbs => 1,
             Mode::Column => 2,
+            Mode::Tree => 3,
         }
     }
 }
@@ -218,6 +221,14 @@ impl GroupBy {
     }
 }
 
+#[derive(Clone, Debug)]
+pub struct TreeRow {
+    pub path: PathBuf,
+    pub name: String,
+    pub dtype: u8,
+    pub depth: u8,
+}
+
 pub struct Tab {
     pub key: TabId,
     pub cwd: PathBuf,
@@ -260,6 +271,12 @@ pub struct Tab {
     /// Parent-folder rows for column view; `None` until the worker replies.
     pub parent_rows: Option<Vec<(String, u8)>>,
     pub parent_nonce: u64,
+    /// Loaded children for expanded tree directories.
+    pub tree_children: std::collections::HashMap<PathBuf, Vec<(String, u8)>>,
+    pub tree_expanded: std::collections::BTreeSet<PathBuf>,
+    /// Flattened visible tree rows: `(path, name, dtype, depth)`.
+    pub tree_rows: Vec<TreeRow>,
+    pub tree_sel: usize,
     pub scroll: i64,
     /// Optional detailed-list name-column width in pixels.
     pub name_w: Option<i32>,
@@ -332,6 +349,10 @@ impl Tab {
             preview_pane: false,
             parent_rows: None,
             parent_nonce: 0,
+            tree_children: std::collections::HashMap::new(),
+            tree_expanded: std::collections::BTreeSet::new(),
+            tree_rows: Vec::new(),
+            tree_sel: 0,
             scroll: 0,
             name_w: None,
             col_w: [None; 3],
@@ -655,6 +676,48 @@ impl Tab {
             }
         }
         self.invalidate_selected_bytes();
+    }
+
+    /// Rebuild the flattened tree from the visible top-level entries and any
+    /// expanded, already-loaded child directories.
+    pub fn rebuild_tree(&mut self) {
+        self.tree_rows.clear();
+        if self.mode != Mode::Tree {
+            return;
+        }
+        let cwd = self.cwd.clone();
+        let mut rows = Vec::new();
+        for &e in &self.view {
+            let i = e as usize;
+            let name = std::str::from_utf8(self.table.ents[i].name(&self.table))
+                .map(str::to_string)
+                .unwrap_or_else(|_| {
+                    String::from_utf8_lossy(self.table.ents[i].name(&self.table)).into_owned()
+                });
+            let dtype = self.table.ents[i].dtype;
+            let path = cwd.join(&name);
+            rows.push(TreeRow {
+                path: path.clone(),
+                name,
+                dtype,
+                depth: 0,
+            });
+            if dtype == millscale_io::DT_DIR
+                && self.tree_expanded.contains(&path)
+                && let Some(children) = self.tree_children.get(&path).cloned()
+            {
+                for (cname, cdtype) in children {
+                    rows.push(TreeRow {
+                        path: path.join(&cname),
+                        name: cname,
+                        dtype: cdtype,
+                        depth: 1,
+                    });
+                }
+            }
+        }
+        self.tree_rows = rows;
+        self.tree_sel = self.tree_sel.min(self.tree_rows.len().saturating_sub(1));
     }
 
     /// Synchronise a single-selection cursor (used by plain navigation).
@@ -1590,6 +1653,41 @@ mod tests {
                 b"c-file".as_slice()
             ]
         );
+    }
+
+    #[test]
+    fn tree_view_flattens_expanded_cached_children() {
+        use millscale_io::dirent::Ent;
+        let mut t = Tab::new(1, PathBuf::from("/root"), false, ThumbSize::Medium);
+        let mut table = NameTable::with_capacity(2);
+        let mut off = 0u32;
+        for (name, dtype) in [
+            ("dir", millscale_io::DT_DIR),
+            ("file.txt", millscale_io::DT_REG),
+        ] {
+            table.names.extend_from_slice(name.as_bytes());
+            table.names.push(0);
+            table.ents.push(Ent {
+                off,
+                len: name.len() as u32,
+                dtype,
+            });
+            off += name.len() as u32 + 1;
+        }
+        t.install(table, (0..2).collect());
+        t.meta = vec![Meta::default(); 2];
+        t.mode = Mode::Tree;
+        let dir = PathBuf::from("/root/dir");
+        t.tree_children.insert(
+            dir.clone(),
+            vec![("child.txt".into(), millscale_io::DT_REG)],
+        );
+        t.tree_expanded.insert(dir);
+        t.rebuild_tree();
+        assert_eq!(t.tree_rows.len(), 3);
+        assert_eq!(t.tree_rows[0].depth, 0);
+        assert_eq!(t.tree_rows[1].name, "child.txt");
+        assert_eq!(t.tree_rows[1].depth, 1);
     }
 
     #[test]

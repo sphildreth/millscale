@@ -1228,7 +1228,7 @@ impl Session {
                         hist_pos,
                         sort: sort.min(3),
                         desc,
-                        mode: mode.min(2),
+                        mode: mode.min(3),
                         filter: filter.to_string_lossy().to_string(),
                         group_by: 0,
                         preview_pane: false,

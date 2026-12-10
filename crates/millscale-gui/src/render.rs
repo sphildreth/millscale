@@ -1572,6 +1572,7 @@ fn draw_pane(app: &App, p: &mut Pen, id: PaneId, pr: Rect) {
             match tab.mode {
                 Mode::Detailed => draw_detailed(app, p, id, lr),
                 Mode::Column => draw_columns(app, p, id, lr),
+                Mode::Tree => draw_tree(app, p, id, lr),
                 Mode::Thumbs => draw_grid(app, p, id, lr),
             }
         }
@@ -1600,6 +1601,70 @@ fn draw_state_message(p: &mut Pen, lr: Rect, icon: Icon, title: &str, sub: &str,
         sub,
         th::TEXT_FAINT,
     );
+}
+
+fn draw_tree(app: &App, p: &mut Pen, id: PaneId, lr: Rect) {
+    let Some(tab) = app.pane(id).map(|pane| pane.tab()) else {
+        return;
+    };
+    p.rect(lr, th::PANE);
+    let row_h = p.m.row_h;
+    let first = (tab.scroll / row_h.max(1) as i64).max(0) as usize;
+    let rows = (lr.h / row_h.max(1)) as usize + 2;
+    for (i, row) in tab.tree_rows.iter().enumerate().skip(first).take(rows) {
+        let y = lr.y + (i - first) as i32 * row_h;
+        if y + row_h <= lr.y || y >= lr.bottom() {
+            continue;
+        }
+        let rr = Rect::new(lr.x, y, lr.w, row_h);
+        let cursor = i == tab.tree_sel;
+        if cursor {
+            p.rect(rr, th::SEL_ROW);
+            p.fill(lr.x, y, 3, row_h, th::ORANGE);
+        } else if i % 2 == 1 {
+            p.rect(rr, th::PANE_ALT);
+        }
+        let x = lr.x + 8 + row.depth as i32 * 18;
+        let is_dir = row.dtype == millscale_io::DT_DIR;
+        if is_dir {
+            let open = tab.tree_expanded.contains(&row.path);
+            p.icon(
+                if open {
+                    Icon::ChevronDown
+                } else {
+                    Icon::ChevronRight
+                },
+                x,
+                y + (row_h - 12) / 2,
+                12,
+                th::TEXT_DIM,
+            );
+            p.icon(
+                if open { Icon::FolderOpen } else { Icon::Folder },
+                x + 16,
+                y + (row_h - 17) / 2,
+                17,
+                th::C_DIR,
+            );
+        } else {
+            p.icon(Icon::File, x + 16, y + (row_h - 16) / 2, 16, th::TEXT_FAINT);
+        }
+        p.text_fit(
+            p.m.type_.body,
+            cursor,
+            x + 40,
+            p.base(rr, p.m.type_.body),
+            &crate::model::visual_text(&row.name),
+            lr.w - (x - lr.x) - 48,
+            if cursor {
+                th::SEL_TEXT
+            } else if is_dir {
+                th::C_DIR
+            } else {
+                th::TEXT
+            },
+        );
+    }
 }
 
 fn draw_columns(app: &App, p: &mut Pen, id: PaneId, lr: Rect) {
@@ -2564,6 +2629,7 @@ fn command_icon(cmd: commands::Cmd) -> Icon {
         SelectAll => Icon::Check,
         ToggleHidden | TogglePreviewPane => Icon::Eye,
         ViewColumns => Icon::Columns,
+        ViewTree => Icon::List,
         CycleGroupBy => Icon::Columns,
         Refresh => Icon::Refresh,
         Properties | ToggleDiagnostics | About => Icon::Info,

@@ -94,6 +94,10 @@ remembered per tab.
   display-scale multiplier used for physical thumbnail requests.
 - Each pane keeps its own mode and size. Four panes can show four different
   thumbnail sizes and sort orders at once.
+- **Tree view** (command palette: `view.tree`) flattens the current folder and
+  expands directories with the chevron; `Up`/`Down` move the tree cursor,
+  `Enter`/chevron toggles a folder. Child rows are loaded on demand by the
+  worker; file activation from child rows is not yet wired.
 - **Column view** (command palette: `view.columns`) shows the parent folder in
   a left column and the current folder on the right. Click a directory in the
   parent column to navigate to it. This is a two-column slice; deeper ancestor

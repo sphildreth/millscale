@@ -3138,6 +3138,7 @@ impl App {
             | Cmd::ViewList
             | Cmd::ViewGrid
             | Cmd::ViewColumns
+            | Cmd::ViewTree
             | Cmd::CycleGroupBy
             | Cmd::TogglePreviewPane
             | Cmd::ToggleHidden
@@ -3195,7 +3196,13 @@ impl App {
             Cmd::About => self.open_about(),
             Cmd::Viewer => self.open_quick(true),
             Cmd::QuickLook => self.open_quick(false),
-            Cmd::Open => self.activate_selection(),
+            Cmd::Open => {
+                if self.active_tab().is_some_and(|t| t.mode == Mode::Tree) {
+                    self.tree_activate();
+                } else {
+                    self.activate_selection();
+                }
+            }
             Cmd::NextPane => self.cycle_pane(true),
             Cmd::PrevPane => self.cycle_pane(false),
             Cmd::Parent => self.up(),
@@ -3214,6 +3221,14 @@ impl App {
             Cmd::NewTab => self.new_tab_here(),
             Cmd::CloseTab => self.close_active_tab(),
             Cmd::SelectAll => self.select_all(),
+            Cmd::ViewTree => {
+                if let Some(tab) = self.active_tab_mut() {
+                    tab.mode = Mode::Tree;
+                    tab.tree_sel = tab.tree_sel.min(tab.tree_rows.len().saturating_sub(1));
+                    tab.rebuild_tree();
+                }
+                self.invalidate_all();
+            }
             Cmd::ViewColumns => {
                 if let Some(tab) = self.active_tab_mut() {
                     tab.mode = Mode::Column;
@@ -8959,7 +8974,7 @@ impl App {
     /// Columns, cell width and row height for the pane's current mode.
     pub fn cell_metrics(&self, tab: &Tab, lr: Rect) -> (usize, i32, i32) {
         match tab.mode {
-            Mode::Detailed | Mode::Column => (1, lr.w.max(1), self.metrics.row_h),
+            Mode::Detailed | Mode::Column | Mode::Tree => (1, lr.w.max(1), self.metrics.row_h),
             Mode::Thumbs => {
                 let (base_w, base_h) = tab.thumb_cell();
                 let cols = (lr.w / base_w).max(1) as usize;
@@ -9697,7 +9712,7 @@ impl App {
                     let tab = self.pane(id).map(|p| p.tab());
                     if let Some(t) = tab {
                         return match t.mode {
-                            Mode::Detailed | Mode::Column => Hover::Row(t.key, item),
+                            Mode::Detailed | Mode::Column | Mode::Tree => Hover::Row(t.key, item),
                             Mode::Thumbs => Hover::Cell(t.key, item),
                         };
                     }
@@ -10149,6 +10164,9 @@ impl App {
                 return;
             }
             self.focus_pane(id);
+            if self.tree_click(id, x, y) {
+                return;
+            }
             if self.column_parent_click(id, x, y) {
                 return;
             }
@@ -11255,6 +11273,27 @@ impl App {
         // Pure navigation keys stay physical: they move the cursor, extend a
         // selection or page the listing, and are deliberately not rebindable
         // in this iteration.
+        if !chord.ctrl
+            && !chord.alt
+            && !chord.super_
+            && self.active_tab().is_some_and(|t| t.mode == Mode::Tree)
+        {
+            let step = match chord.key {
+                Some(keymap::Key::Up) => Some(-1),
+                Some(keymap::Key::Down) => Some(1),
+                Some(keymap::Key::PageUp) => {
+                    Some(-((self.list_rect(self.active).h / self.metrics.row_h.max(1)).max(1)))
+                }
+                Some(keymap::Key::PageDown) => {
+                    Some((self.list_rect(self.active).h / self.metrics.row_h.max(1)).max(1))
+                }
+                _ => None,
+            };
+            if let Some(step) = step {
+                self.tree_move(step);
+                return;
+            }
+        }
         if !chord.ctrl && !chord.alt && !chord.super_ {
             match chord.key {
                 Some(keymap::Key::Up) => {
@@ -14480,7 +14519,7 @@ impl App {
                 continue;
             }
             match t.mode {
-                Mode::Detailed | Mode::Column => {}
+                Mode::Detailed | Mode::Column | Mode::Tree => {}
                 Mode::Thumbs => {
                     let mut v = Vec::new();
                     self.window_items(*id, &mut v);
@@ -14953,6 +14992,21 @@ impl App {
                     // must be repainted with the throttled progress update.
                     self.dirty_list_for(key);
                 }
+            }
+            Msg::Children {
+                key,
+                nonce,
+                path,
+                result,
+            } => {
+                let _ = nonce;
+                if let Some(tab) = self.tab_by_key_mut(key)
+                    && let Ok(rows) = result
+                {
+                    tab.tree_children.insert(path, rows);
+                    tab.rebuild_tree();
+                }
+                self.invalidate_all();
             }
             Msg::Parent { key, nonce, result } => {
                 if let Some(tab) = self.tab_by_key_mut(key)
@@ -16136,6 +16190,102 @@ impl App {
             a11y.update(&snapshot);
             a11y.set_bounds(self.x.w, self.x.h);
         }
+    }
+
+    fn tree_move(&mut self, delta: i32) {
+        let row_h = self.metrics.row_h.max(1) as i64;
+        let lr = self.list_rect(self.active);
+        let visible = (lr.h as i64 / row_h).max(1);
+        let Some(tab) = self.active_tab_mut() else {
+            return;
+        };
+        if tab.tree_rows.is_empty() {
+            return;
+        }
+        let max = tab.tree_rows.len() - 1;
+        tab.tree_sel = (tab.tree_sel as i32 + delta).clamp(0, max as i32) as usize;
+        let sel = tab.tree_sel as i64;
+        if sel * row_h < tab.scroll {
+            tab.scroll = sel * row_h;
+        } else if sel >= tab.scroll / row_h + visible {
+            tab.scroll = (sel - visible + 1) * row_h;
+        }
+    }
+
+    fn tree_toggle(&mut self, index: usize) {
+        let Some(tab) = self.active_tab() else { return };
+        let Some(row) = tab.tree_rows.get(index).cloned() else {
+            return;
+        };
+        if row.dtype != millscale_io::DT_DIR {
+            return;
+        }
+        let key = tab.key;
+        let expanded = tab.tree_expanded.contains(&row.path);
+        let has_children = tab.tree_children.contains_key(&row.path);
+        if let Some(tab) = self.active_tab_mut() {
+            if expanded {
+                tab.tree_expanded.remove(&row.path);
+            } else {
+                tab.tree_expanded.insert(row.path.clone());
+            }
+            tab.rebuild_tree();
+        }
+        if !expanded && !has_children {
+            let nonce = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos() as u64)
+                .unwrap_or(1);
+            let _ = self.work.children(key, nonce, row.path);
+        }
+        self.invalidate_all();
+    }
+
+    fn tree_activate(&mut self) {
+        let Some(tab) = self.active_tab() else { return };
+        let Some(row) = tab.tree_rows.get(tab.tree_sel).cloned() else {
+            return;
+        };
+        if row.dtype == millscale_io::DT_DIR {
+            let index = tab.tree_sel;
+            self.tree_toggle(index);
+        } else {
+            self.set_msg(
+                "Tree view selects files; use Quick Look to preview them",
+                false,
+            );
+        }
+    }
+
+    fn tree_click(&mut self, id: PaneId, x: i32, y: i32) -> bool {
+        let Some(tab) = self.pane(id).map(|p| p.tab()) else {
+            return false;
+        };
+        if tab.mode != Mode::Tree {
+            return false;
+        }
+        let lr = self.list_rect(id);
+        if !lr.contains(x, y) {
+            return false;
+        }
+        let row_h = self.metrics.row_h.max(1) as i64;
+        let first = (tab.scroll / row_h).max(0) as usize;
+        let index = first + ((y - lr.y) / row_h as i32) as usize;
+        if index >= tab.tree_rows.len() {
+            return false;
+        }
+        let depth = tab.tree_rows[index].depth as i32;
+        let chevron_x = lr.x + 8 + depth * 18;
+        let on_chevron = x >= chevron_x && x < chevron_x + 18;
+        if let Some(tab) = self.active_tab_mut() {
+            tab.tree_sel = index;
+            tab.select_cursor();
+        }
+        if on_chevron {
+            self.tree_toggle(index);
+        }
+        self.invalidate_all();
+        true
     }
 
     fn request_parent_for_active(&mut self) {
@@ -17420,6 +17570,20 @@ mod tests {
         item.device_mount = mount.map(PathBuf::from);
         item.device_eject = eject;
         item
+    }
+
+    #[test]
+    fn tree_view_switches_mode_and_exposes_rows() {
+        let mut app = test_app(900, 600);
+        install_many_entries(&mut app, 3);
+        app.run_command(Cmd::ViewTree);
+        let tab = app.active_tab().unwrap();
+        assert_eq!(tab.mode, Mode::Tree);
+        assert_eq!(tab.tree_rows.len(), 3);
+        app.run_command(Cmd::ViewTree);
+        assert_eq!(app.active_tab().unwrap().mode, Mode::Tree);
+        app.run_command(Cmd::ViewList);
+        assert_eq!(app.active_tab().unwrap().mode, Mode::Detailed);
     }
 
     #[test]

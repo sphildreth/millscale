@@ -48,6 +48,12 @@ pub enum Msg {
         nonce: u64,
         result: Result<Vec<(String, u8)>, String>,
     },
+    Children {
+        key: u64,
+        nonce: u64,
+        path: PathBuf,
+        result: Result<Vec<(String, u8)>, String>,
+    },
     Bookmarks {
         generation: u64,
         items: Vec<(usize, bool)>,
@@ -138,6 +144,11 @@ enum AuxReq {
         request: crate::admin::Request,
     },
     Parent {
+        key: u64,
+        nonce: u64,
+        path: PathBuf,
+    },
+    Children {
         key: u64,
         nonce: u64,
         path: PathBuf,
@@ -675,6 +686,20 @@ impl Work {
                                         return;
                                     }
                                 }
+                                AuxReq::Children { key, nonce, path } => {
+                                    let result = read_parent_rows(&path);
+                                    if tx
+                                        .send(Msg::Children {
+                                            key,
+                                            nonce,
+                                            path,
+                                            result,
+                                        })
+                                        .is_err()
+                                    {
+                                        return;
+                                    }
+                                }
                                 AuxReq::Parent { key, nonce, path } => {
                                     let result = read_parent_rows(&path);
                                     if tx.send(Msg::Parent { key, nonce, result }).is_err() {
@@ -810,6 +835,12 @@ impl Work {
     /// is in flight; a slow mount therefore delays only the sidebar contents,
     /// never input or first paint.
     /// Submit one PolicyKit-authorized operation. The caller enforces one-at-a-time.
+    pub fn children(&self, key: u64, nonce: u64, path: PathBuf) -> bool {
+        self.aux_tx
+            .send(AuxReq::Children { key, nonce, path })
+            .is_ok()
+    }
+
     pub fn parent(&self, key: u64, nonce: u64, path: PathBuf) -> bool {
         self.aux_tx
             .send(AuxReq::Parent { key, nonce, path })
