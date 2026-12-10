@@ -29,8 +29,8 @@ in [`design/PACKAGING.md`](design/PACKAGING.md).
   case-insensitively; invalid UTF-8 keeps the byte fallback.
 
 - **Group-by view.** Cycle type/date/size grouping from the command palette; the
-  detailed list renders labelled sections while preserving the active sort
-  inside each group. Persisted per tab.
+  detailed list renders labelled sections and the gallery starts a new row per
+  group, preserving the active sort inside each group. Persisted per tab.
 
 - **Persistent preview pane.** A per-tab preview side panel shows the selected
   item's thumbnail, name, type, size, modified time and path; toggle it from the

@@ -103,9 +103,9 @@ remembered per tab.
   parent column to navigate to it. This is a two-column slice; deeper ancestor
   columns are not drawn yet.
 - **Group by…** (command palette: `view.group_by`) cycles type, date and size
-  grouping. In detailed list a labelled 88px section gutter shows each group;
-  the active sort order is preserved inside a group. Grouping is a detailed-list
-  view; the thumbnail gallery remains ungrouped.
+  grouping. The detailed list shows a labelled 88px section gutter; the
+  thumbnail gallery starts a new row per group with a header band. The active
+  sort order is preserved inside a group.
 - **Preview pane** (command palette: `view.preview_pane`) toggles a persistent
   side panel for the active tab. It shows the selected item's thumbnail, name,
   type, size, modified time and path. The state is per tab and restored with the

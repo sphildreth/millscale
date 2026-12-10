@@ -32,6 +32,9 @@ use crate::platform::{BackendKind, Event as PlatformEvent};
 use crate::theme::{self, Metrics};
 use crate::work::{MetaReq, Msg, TextReq, Work};
 
+type GridPlacement = (usize, i32, i32);
+type GridHeader = (i32, String);
+
 // ---------------------------------------------------------------- arguments
 
 pub struct Args {
@@ -9019,10 +9022,97 @@ impl App {
     }
 
     pub fn max_scroll(&self, tab: &Tab, lr: Rect) -> i64 {
-        let (_, _, row_h) = self.cell_metrics(tab, lr);
+        let (cols, _, row_h) = self.cell_metrics(tab, lr);
+        if tab.mode == Mode::Thumbs && tab.group_by != crate::model::GroupBy::None {
+            let (_, height) = self.grid_group_total(tab, cols, row_h);
+            let view_h = self.content_view_h(tab, lr) as i64;
+            return (height as i64 - view_h).max(0);
+        }
         let rows = self.total_rows(tab, lr) as i64;
         let view_h = self.content_view_h(tab, lr) as i64;
         (rows * row_h as i64 - view_h).max(0)
+    }
+
+    /// Total rows and pixel height of a grouped gallery.
+    pub fn grid_group_total(&self, tab: &Tab, cols: usize, cell_h: i32) -> (usize, i32) {
+        let cols = cols.max(1);
+        let mut rows = 0usize;
+        let mut height = 0i32;
+        for (_, _, len) in &tab.groups {
+            let r = len.div_ceil(cols);
+            rows += r + 1;
+            height += 24 + (r as i32) * cell_h;
+        }
+        (rows, height)
+    }
+
+    /// Visible grouped-gallery cells and header positions for `lr`/`scroll`.
+    pub fn grid_group_placements(
+        &self,
+        tab: &Tab,
+        cols: usize,
+        cell_h: i32,
+        scroll: i64,
+        lr: Rect,
+    ) -> (Vec<GridPlacement>, Vec<GridHeader>) {
+        let cols = cols.max(1);
+        let mut cells = Vec::new();
+        let mut headers = Vec::new();
+        let mut y = lr.y - scroll as i32;
+        for (label, start, len) in &tab.groups {
+            headers.push((y, label.clone()));
+            y += 24;
+            let rows = len.div_ceil(cols);
+            for r in 0..rows {
+                let cy = y + (r as i32) * cell_h;
+                if cy + cell_h <= lr.y || cy >= lr.bottom() {
+                    continue;
+                }
+                for c in 0..cols {
+                    let off = r * cols + c;
+                    if off >= *len {
+                        break;
+                    }
+                    cells.push((start + off, lr.x + (c as i32) * (lr.w / cols as i32), cy));
+                }
+            }
+            y += (rows as i32) * cell_h;
+        }
+        (cells, headers)
+    }
+
+    /// Item under a grouped-gallery point, ignoring group header bands.
+    pub fn grid_group_item_at(
+        &self,
+        tab: &Tab,
+        scroll: i64,
+        lr: Rect,
+        point: (i32, i32),
+    ) -> Option<usize> {
+        let (cols, _, cell_h) = self.cell_metrics(tab, lr);
+        let cols = cols.max(1);
+        let (x, y) = point;
+        let cell_w = (lr.w / cols as i32).max(1);
+        let mut top = lr.y - scroll as i32;
+        for (_, start, len) in &tab.groups {
+            let header_bottom = top + 24;
+            if y < header_bottom {
+                return None;
+            }
+            let rows = len.div_ceil(cols);
+            let bottom = header_bottom + (rows as i32) * cell_h;
+            if y < bottom {
+                let r = ((y - header_bottom) / cell_h.max(1)) as usize;
+                let c = ((x - lr.x) / cell_w).clamp(0, cols as i32 - 1) as usize;
+                let off = r * cols + c;
+                if off < *len {
+                    return Some(start + off);
+                }
+                return None;
+            }
+            top = bottom;
+        }
+        None
     }
 
     // ------------------------------------------------------------ events
@@ -11196,6 +11286,9 @@ impl App {
             return None;
         }
         let (cols, cell_w, row_h) = self.cell_metrics(tab, lr);
+        if tab.mode == Mode::Thumbs && tab.group_by != crate::model::GroupBy::None {
+            return self.grid_group_item_at(tab, tab.scroll, lr, (x, y));
+        }
         let mut y0 = lr.y;
         if tab.mode == Mode::Detailed {
             y0 += theme::COLHDR_H;
@@ -17599,6 +17692,32 @@ mod tests {
         // Back to detailed for the rest of the test environment.
         app.run_command(Cmd::ViewList);
         assert_eq!(app.active_tab().unwrap().mode, Mode::Detailed);
+    }
+
+    #[test]
+    fn gallery_grouping_places_headers_and_hit_tests() {
+        let mut app = test_app(900, 600);
+        install_named_entries(&mut app, &["a.txt", "b.png", "c.mp3", "d.zip"]);
+        app.run_command(Cmd::ViewGrid);
+        app.run_command(Cmd::CycleGroupBy);
+        let tab = app.active_tab().unwrap();
+        assert_eq!(tab.mode, Mode::Thumbs);
+        assert_eq!(tab.group_by, crate::model::GroupBy::Type);
+        let lr = app.list_rect(app.active);
+        let (cols, _, cell_h) = app.cell_metrics(tab, lr);
+        let (cells, headers) = app.grid_group_placements(tab, cols, cell_h, 0, lr);
+        assert_eq!(headers.len(), tab.groups.len());
+        assert!(!cells.is_empty());
+        let (item, x, y) = cells[0];
+        assert_eq!(
+            app.grid_group_item_at(tab, 0, lr, (x + 8, y + 8)),
+            Some(item)
+        );
+        assert_eq!(
+            app.grid_group_item_at(tab, 0, lr, (x + 8, headers[0].0 + 4)),
+            None,
+            "header band is not a cell"
+        );
     }
 
     #[test]

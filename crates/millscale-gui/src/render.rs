@@ -1972,205 +1972,230 @@ fn draw_grid(app: &App, p: &mut Pen, id: PaneId, lr: Rect) {
     };
     let (cols, cell_w, cell_h) = app.cell_metrics(tab, lr);
     let img_h = tab.thumb_h;
-    let first = (tab.scroll / cell_h.max(1) as i64).max(0) as i32;
-    let rows = (lr.h / cell_h.max(1)) + 2;
     p.rect(lr, th::PANE);
-    for row in first..first + rows {
-        let y = lr.y + row * cell_h - tab.scroll as i32;
-        if y + cell_h <= lr.y || y >= lr.bottom() {
+    let grouped = tab.group_by != crate::model::GroupBy::None;
+    let (cells, headers) = if grouped {
+        app.grid_group_placements(tab, cols, cell_h, tab.scroll, lr)
+    } else {
+        let first = (tab.scroll / cell_h.max(1) as i64).max(0) as i32;
+        let rows = (lr.h / cell_h.max(1)) + 2;
+        let mut cells = Vec::new();
+        for row in first..first + rows {
+            let y = lr.y + row * cell_h - tab.scroll as i32;
+            if y + cell_h <= lr.y || y >= lr.bottom() {
+                continue;
+            }
+            for col in 0..cols {
+                let item = row as usize * cols + col;
+                if item >= tab.len() {
+                    break;
+                }
+                cells.push((item, lr.x + col as i32 * cell_w, y));
+            }
+        }
+        (cells, Vec::new())
+    };
+    for (y, label) in headers {
+        if y + 24 <= lr.y || y >= lr.bottom() {
             continue;
         }
-        for col in 0..cols {
-            let item = row as usize * cols + col;
-            if item >= tab.len() {
-                break;
+        p.fill(lr.x, y, lr.w, 24, th::PANE_ALT);
+        p.hline(lr.x, y + 23, lr.w, th::BORDER);
+        p.text_fit(
+            p.m.type_.tiny,
+            true,
+            lr.x + 8,
+            p.base(Rect::new(lr.x, y, lr.w, 24), p.m.type_.tiny),
+            &label,
+            lr.w - 16,
+            th::ORANGE_TEXT,
+        );
+    }
+    for (item, x, y) in cells {
+        let e = tab.entry(item) as usize;
+        let m = tab.meta.get(e).copied().unwrap_or_default();
+        let cell = Rect::new(x + 4, y + 4, cell_w - 8, cell_h - 8);
+        let pane_active = id == app.active;
+        let cursor = item == tab.sel;
+        let selected = tab.selected.contains(&(e as u32));
+        let hovered = app.hover == Hover::Cell(tab.key, item);
+        if cursor {
+            p.round(cell, th::RADIUS, th::SEL_ROW);
+            p.stroke_round(
+                cell,
+                th::RADIUS,
+                if pane_active {
+                    th::ORANGE
+                } else {
+                    th::BORDER_STRONG
+                },
+                1,
+            );
+        } else if selected {
+            p.round(cell, th::RADIUS, th::ORANGE_SOFT);
+            p.stroke_round(cell, th::RADIUS, th::ORANGE, 1);
+        } else if hovered {
+            p.round(cell, th::RADIUS, th::HOVER);
+            p.stroke_round(cell, th::RADIUS, th::BORDER_STRONG, 1);
+        }
+        let img = Rect::new(cell.x + 6, cell.y + 6, cell.w - 12, img_h);
+        p.round(img, th::RADIUS_SMALL, th::WINDOW);
+        p.stroke_round(img, th::RADIUS_SMALL, th::BORDER, 1);
+        let is_dir = tab.is_dir(item);
+        let is_link = tab.dtype(item) == millscale_io::DT_LNK;
+        let thumb = if is_link { None } else { tab.thumb_px(e) };
+        let ext = tab.ext(item);
+        let kind = if is_link {
+            None
+        } else {
+            media_kind(&ext.to_ascii_lowercase())
+        };
+        match thumb {
+            Some((px, w, h)) => {
+                // The decode may be larger than the logical box when the
+                // display scale requires extra pixels. Fit it down into the
+                // slot rather than clipping or ignoring the scale.
+                let (sw, sh) = p.image_size(*w, *h);
+                let scale = (img.w as f32 / sw.max(1) as f32)
+                    .min(img.h as f32 / sh.max(1) as f32)
+                    .min(1.0);
+                let dw = (sw as f32 * scale).round().max(1.0) as i32;
+                let dh = (sh as f32 * scale).round().max(1.0) as i32;
+                let bx = img.x + (img.w - dw) / 2;
+                let by = img.y + (img.h - dh) / 2;
+                p.blit_scaled(bx, by, dw, dh, px, *w, *h);
             }
-            let e = tab.entry(item) as usize;
-            let m = tab.meta.get(e).copied().unwrap_or_default();
-            let x = lr.x + col as i32 * cell_w;
-            let cell = Rect::new(x + 4, y + 4, cell_w - 8, cell_h - 8);
-            let pane_active = id == app.active;
-            let cursor = item == tab.sel;
-            let selected = tab.selected.contains(&(e as u32));
-            let hovered = app.hover == Hover::Cell(tab.key, item);
-            if cursor {
-                p.round(cell, th::RADIUS, th::SEL_ROW);
-                p.stroke_round(
-                    cell,
-                    th::RADIUS,
-                    if pane_active {
-                        th::ORANGE
-                    } else {
-                        th::BORDER_STRONG
-                    },
-                    1,
-                );
-            } else if selected {
-                p.round(cell, th::RADIUS, th::ORANGE_SOFT);
-                p.stroke_round(cell, th::RADIUS, th::ORANGE, 1);
-            } else if hovered {
-                p.round(cell, th::RADIUS, th::HOVER);
-                p.stroke_round(cell, th::RADIUS, th::BORDER_STRONG, 1);
-            }
-            let img = Rect::new(cell.x + 6, cell.y + 6, cell.w - 12, img_h);
-            p.round(img, th::RADIUS_SMALL, th::WINDOW);
-            p.stroke_round(img, th::RADIUS_SMALL, th::BORDER, 1);
-            let is_dir = tab.is_dir(item);
-            let is_link = tab.dtype(item) == millscale_io::DT_LNK;
-            let thumb = if is_link { None } else { tab.thumb_px(e) };
-            let ext = tab.ext(item);
-            let kind = if is_link {
-                None
-            } else {
-                media_kind(&ext.to_ascii_lowercase())
-            };
-            match thumb {
-                Some((px, w, h)) => {
-                    // The decode may be larger than the logical box when the
-                    // display scale requires extra pixels. Fit it down into the
-                    // slot rather than clipping or ignoring the scale.
-                    let (sw, sh) = p.image_size(*w, *h);
-                    let scale = (img.w as f32 / sw.max(1) as f32)
-                        .min(img.h as f32 / sh.max(1) as f32)
-                        .min(1.0);
-                    let dw = (sw as f32 * scale).round().max(1.0) as i32;
-                    let dh = (sh as f32 * scale).round().max(1.0) as i32;
-                    let bx = img.x + (img.w - dw) / 2;
-                    let by = img.y + (img.h - dh) / 2;
-                    p.blit_scaled(bx, by, dw, dh, px, *w, *h);
-                }
-                None => {
-                    let (label, col) = if is_link {
-                        ("Link", th::C_LINK)
-                    } else if is_dir {
-                        ("Folder", th::C_DIR)
-                    } else if kind.is_none() {
-                        ("File", th::TEXT_FAINT)
-                    } else if (kind == Some(0) && !app.cfg.images)
-                        || (kind == Some(1) && !app.cfg.videos)
-                    {
-                        ("Thumbnails off", th::TEXT_FAINT)
-                    } else {
-                        match tab.thumbs.get(e) {
-                            Some(ThumbState::Queued) | Some(ThumbState::Ready) => {
-                                ("Decoding…", th::TEXT_FAINT)
-                            }
-                            _ => {
-                                let r = tab.reason(e);
-                                if r != 0 {
-                                    ("Unavailable", th::WARN)
-                                } else {
-                                    ("File", th::TEXT_FAINT)
-                                }
+            None => {
+                let (label, col) = if is_link {
+                    ("Link", th::C_LINK)
+                } else if is_dir {
+                    ("Folder", th::C_DIR)
+                } else if kind.is_none() {
+                    ("File", th::TEXT_FAINT)
+                } else if (kind == Some(0) && !app.cfg.images)
+                    || (kind == Some(1) && !app.cfg.videos)
+                {
+                    ("Thumbnails off", th::TEXT_FAINT)
+                } else {
+                    match tab.thumbs.get(e) {
+                        Some(ThumbState::Queued) | Some(ThumbState::Ready) => {
+                            ("Decoding…", th::TEXT_FAINT)
+                        }
+                        _ => {
+                            let r = tab.reason(e);
+                            if r != 0 {
+                                ("Unavailable", th::WARN)
+                            } else {
+                                ("File", th::TEXT_FAINT)
                             }
                         }
-                    };
-                    if is_dir {
-                        p.icon(
-                            Icon::Folder,
-                            img.x + (img.w - 54) / 2,
-                            img.y + (img.h - 54) / 2,
-                            54,
-                            th::C_DIR,
-                        );
-                    } else if kind.is_none() {
-                        p.icon(
-                            Icon::File,
-                            img.x + (img.w - 42) / 2,
-                            img.y + (img.h - 42) / 2,
-                            42,
-                            th::TEXT_FAINT,
-                        );
-                    } else {
-                        let (icon, ic_col) = if kind == Some(1) {
-                            (Icon::Video, th::C_VIDEO)
-                        } else {
-                            (Icon::Image, th::C_IMAGE)
-                        };
-                        p.icon(
-                            icon,
-                            img.x + (img.w - 34) / 2,
-                            img.y + (img.h - 34) / 2 - 10,
-                            34,
-                            ic_col,
-                        );
-                        p.text_center(
-                            p.m.type_.tiny,
-                            label != "Decoding…",
-                            img.x + img.w / 2,
-                            img.y + img.h / 2 + 28,
-                            label,
-                            col,
-                        );
                     }
+                };
+                if is_dir {
+                    p.icon(
+                        Icon::Folder,
+                        img.x + (img.w - 54) / 2,
+                        img.y + (img.h - 54) / 2,
+                        54,
+                        th::C_DIR,
+                    );
+                } else if kind.is_none() {
+                    p.icon(
+                        Icon::File,
+                        img.x + (img.w - 42) / 2,
+                        img.y + (img.h - 42) / 2,
+                        42,
+                        th::TEXT_FAINT,
+                    );
+                } else {
+                    let (icon, ic_col) = if kind == Some(1) {
+                        (Icon::Video, th::C_VIDEO)
+                    } else {
+                        (Icon::Image, th::C_IMAGE)
+                    };
+                    p.icon(
+                        icon,
+                        img.x + (img.w - 34) / 2,
+                        img.y + (img.h - 34) / 2 - 10,
+                        34,
+                        ic_col,
+                    );
+                    p.text_center(
+                        p.m.type_.tiny,
+                        label != "Decoding…",
+                        img.x + img.w / 2,
+                        img.y + img.h / 2 + 28,
+                        label,
+                        col,
+                    );
                 }
             }
-            // Duration badge, bottom-right so it does not cover the caption.
-            let dur = tab.duration_ms(e);
-            if dur > 0 && thumb.is_some() {
-                let label = fmt_duration(dur);
-                let tw = p.width(p.m.type_.tiny, true, &label) + 22;
-                let bad = Rect::new(img.right() - tw - 6, img.bottom() - 21, tw, 16);
-                p.round(bad, th::RADIUS_SMALL, th::WINDOW);
-                p.icon(Icon::Video, bad.x + 5, bad.y + 3, 10, th::TEXT);
-                p.text(
-                    p.m.type_.tiny,
-                    true,
-                    bad.x + 18,
-                    bad.y + 12,
-                    &label,
-                    th::TEXT,
-                );
-            }
-            let name_base = cell.y + img_h + 22;
-            let fg = if cursor {
-                th::SEL_TEXT
-            } else if is_link {
-                th::C_LINK
-            } else if is_dir {
-                th::C_DIR
-            } else {
-                th::TEXT
-            };
-            p.text_fit(
-                p.m.type_.small,
-                cursor,
-                cell.x + 6,
-                name_base,
-                &crate::model::visual_text(&tab.display_name(item)),
-                cell.w - 12,
-                fg,
+        }
+        // Duration badge, bottom-right so it does not cover the caption.
+        let dur = tab.duration_ms(e);
+        if dur > 0 && thumb.is_some() {
+            let label = fmt_duration(dur);
+            let tw = p.width(p.m.type_.tiny, true, &label) + 22;
+            let bad = Rect::new(img.right() - tw - 6, img.bottom() - 21, tw, 16);
+            p.round(bad, th::RADIUS_SMALL, th::WINDOW);
+            p.icon(Icon::Video, bad.x + 5, bad.y + 3, 10, th::TEXT);
+            p.text(
+                p.m.type_.tiny,
+                true,
+                bad.x + 18,
+                bad.y + 12,
+                &label,
+                th::TEXT,
             );
-            let meta_base = name_base + 16;
-            let reason = tab.reason(e);
-            let meta = if reason != 0 {
-                app.reason_text(reason).to_string()
-            } else if m.loaded && !m.err && !is_dir {
-                if kind == Some(1) {
-                    let dims = tab.src_dims(e);
-                    if dims.0 > 0 {
-                        format!("{} · {}×{}", fmt_size(m.size), dims.0, dims.1)
-                    } else {
-                        fmt_size(m.size)
-                    }
+        }
+        let name_base = cell.y + img_h + 22;
+        let fg = if cursor {
+            th::SEL_TEXT
+        } else if is_link {
+            th::C_LINK
+        } else if is_dir {
+            th::C_DIR
+        } else {
+            th::TEXT
+        };
+        p.text_fit(
+            p.m.type_.small,
+            cursor,
+            cell.x + 6,
+            name_base,
+            &crate::model::visual_text(&tab.display_name(item)),
+            cell.w - 12,
+            fg,
+        );
+        let meta_base = name_base + 16;
+        let reason = tab.reason(e);
+        let meta = if reason != 0 {
+            app.reason_text(reason).to_string()
+        } else if m.loaded && !m.err && !is_dir {
+            if kind == Some(1) {
+                let dims = tab.src_dims(e);
+                if dims.0 > 0 {
+                    format!("{} · {}×{}", fmt_size(m.size), dims.0, dims.1)
                 } else {
                     fmt_size(m.size)
                 }
-            } else if is_dir {
-                "Folder".into()
             } else {
-                "…".into()
-            };
-            p.text_fit(
-                p.m.type_.tiny,
-                false,
-                cell.x + 6,
-                meta_base,
-                &meta,
-                cell.w - 12,
-                if cursor { th::SEL_TEXT } else { th::TEXT_FAINT },
-            );
-        }
+                fmt_size(m.size)
+            }
+        } else if is_dir {
+            "Folder".into()
+        } else {
+            "…".into()
+        };
+        p.text_fit(
+            p.m.type_.tiny,
+            false,
+            cell.x + 6,
+            meta_base,
+            &meta,
+            cell.w - 12,
+            if cursor { th::SEL_TEXT } else { th::TEXT_FAINT },
+        );
     }
     let preview = app.preview_pane_rect(id);
     if preview.w > 0 {
