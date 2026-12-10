@@ -765,6 +765,16 @@ dependencies = [
 
 [[package]]
 name = "gif"
+version = "0.13.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4ae047235e33e2829703574b54fdec96bfbad892062d97fed2f76022287de61b"
+dependencies = [
+ "color_quant",
+ "weezl",
+]
+
+[[package]]
+name = "gif"
 version = "0.14.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ee8cfcc411d9adbbaba82fb72661cc1bcca13e8bba98b364e62b2dba8f960159"
@@ -1027,7 +1037,7 @@ dependencies = [
  "bytemuck",
  "byteorder-lite",
  "color_quant",
- "gif",
+ "gif 0.14.2",
  "image-webp",
  "moxcms",
  "num-traits",
@@ -1397,6 +1407,7 @@ dependencies = [
  "fast_image_resize",
  "flate2",
  "fontdue",
+ "gif 0.13.3",
  "hayro",
  "heifer",
  "image",
@@ -1461,6 +1472,7 @@ dependencies = [
  "fast_image_resize",
  "flate2",
  "fontdue",
+ "gif 0.13.3",
  "image",
  "jpeg-decoder",
  "mermaid-text",
@@ -2003,7 +2015,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "30b1d5d388d99fc4d575e4bb7c649638990e4468b1f4ac17ac6a92f974f96851"
 dependencies = [
  "filtra",
- "gif",
+ "gif 0.14.2",
  "image-webp",
  "log",
  "pico-args",

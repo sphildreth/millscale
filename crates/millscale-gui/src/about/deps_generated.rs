@@ -11,7 +11,7 @@
 pub const FORMAT_VERSION: u32 = 1;
 pub const TARGETS: &[&str] = &["aarch64-unknown-linux-gnu", "x86_64-unknown-linux-gnu"];
 pub const ROOT_VERSION: &str = "2026.12.9";
-pub const LOCK_DIGEST: &str = "54630a901e4864a4";
+pub const LOCK_DIGEST: &str = "a3c02270932e6346";
 
 /// One third-party Rust crate in the resolved runtime graph.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -74,6 +74,14 @@ pub static DIRECT: &[CrateEntry] = &[
         license: Some("MIT OR Apache-2.0 OR Zlib"),
         repository: Some("https://github.com/mooman219/fontdue"),
         homepage: None,
+        crates_io: true,
+    },
+    CrateEntry {
+        name: "gif",
+        version: "0.13.3",
+        license: Some("MIT OR Apache-2.0"),
+        repository: Some("https://github.com/image-rs/image-gif"),
+        homepage: Some("https://github.com/image-rs/image-gif"),
         crates_io: true,
     },
     CrateEntry {
@@ -930,6 +938,14 @@ pub static TRANSITIVE: &[CrateEntry] = &[
         license: Some("MIT OR Apache-2.0"),
         repository: Some("https://github.com/rust-random/getrandom"),
         homepage: None,
+        crates_io: true,
+    },
+    CrateEntry {
+        name: "gif",
+        version: "0.13.3",
+        license: Some("MIT OR Apache-2.0"),
+        repository: Some("https://github.com/image-rs/image-gif"),
+        homepage: Some("https://github.com/image-rs/image-gif"),
         crates_io: true,
     },
     CrateEntry {

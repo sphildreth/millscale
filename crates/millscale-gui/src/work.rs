@@ -21,6 +21,66 @@ use millscale_io::NameTable;
 /// device identity and inode identity.
 pub type StatRow = (u32, u64, i64, u32, u32, u32, bool, u64, u64);
 
+#[derive(Clone)]
+pub struct GifFrame {
+    pub px: std::sync::Arc<Vec<crate::gfx::Px>>,
+    pub w: u32,
+    pub h: u32,
+    pub delay_ms: u32,
+}
+
+pub struct GifPlayback {
+    pub frames: Vec<GifFrame>,
+    /// 0 means infinite; otherwise the number of repeats after the first play.
+    repeat: u16,
+    loops: u16,
+    pub idx: usize,
+    next_at: std::time::Instant,
+}
+
+impl GifPlayback {
+    fn new(frames: Vec<GifFrame>, repeat: u16) -> Self {
+        Self {
+            frames,
+            repeat,
+            loops: 0,
+            idx: 0,
+            next_at: std::time::Instant::now(),
+        }
+    }
+
+    pub fn advance(&mut self, now: std::time::Instant) -> bool {
+        if self.frames.is_empty() {
+            return false;
+        }
+        let mut changed = false;
+        while now >= self.next_at {
+            self.next_at +=
+                std::time::Duration::from_millis(self.frames[self.idx].delay_ms.max(20) as u64);
+            if self.idx + 1 < self.frames.len() {
+                self.idx += 1;
+            } else {
+                self.idx = 0;
+                self.loops = self.loops.saturating_add(1);
+                if self.repeat != 0 && self.loops > self.repeat {
+                    self.idx = self.frames.len() - 1;
+                    self.next_at = now + std::time::Duration::from_secs(86_400);
+                    break;
+                }
+            }
+            changed = true;
+            if self.frames[self.idx].delay_ms == 0 {
+                break;
+            }
+        }
+        changed
+    }
+
+    pub fn next_at(&self) -> Option<std::time::Instant> {
+        (!self.frames.is_empty()).then_some(self.next_at)
+    }
+}
+
 pub enum Msg {
     Scanned {
         key: u64,
@@ -48,6 +108,12 @@ pub enum Msg {
         nonce: u64,
         path: PathBuf,
         result: Result<Vec<(String, u8)>, String>,
+    },
+    Gif {
+        key: u64,
+        nonce: u64,
+        path: PathBuf,
+        result: Result<GifPlayback, String>,
     },
     Ancestors {
         key: u64,
@@ -152,6 +218,11 @@ enum AuxReq {
         key: u64,
         nonce: u64,
         paths: Vec<PathBuf>,
+    },
+    Gif {
+        key: u64,
+        nonce: u64,
+        path: PathBuf,
     },
 }
 
@@ -686,6 +757,20 @@ impl Work {
                                         return;
                                     }
                                 }
+                                AuxReq::Gif { key, nonce, path } => {
+                                    let result = decode_gif(&path);
+                                    if tx
+                                        .send(Msg::Gif {
+                                            key,
+                                            nonce,
+                                            path,
+                                            result,
+                                        })
+                                        .is_err()
+                                    {
+                                        return;
+                                    }
+                                }
                                 AuxReq::Ancestors { key, nonce, paths } => {
                                     let rows = paths
                                         .iter()
@@ -838,6 +923,10 @@ impl Work {
     /// is in flight; a slow mount therefore delays only the sidebar contents,
     /// never input or first paint.
     /// Submit one PolicyKit-authorized operation. The caller enforces one-at-a-time.
+    pub fn gif(&self, key: u64, nonce: u64, path: PathBuf) -> bool {
+        self.aux_tx.send(AuxReq::Gif { key, nonce, path }).is_ok()
+    }
+
     pub fn ancestors(&self, key: u64, nonce: u64, paths: Vec<PathBuf>) -> bool {
         self.aux_tx
             .send(AuxReq::Ancestors { key, nonce, paths })
@@ -978,6 +1067,114 @@ fn stat_batch(dir: &Arc<PathBuf>, items: &[(u32, Box<[u8]>)]) -> Vec<StatRow> {
 }
 
 // ---------------------------------------------------------------- preview
+
+fn decode_gif(path: &Path) -> Result<GifPlayback, String> {
+    const MAX_FRAMES: usize = 256;
+    const MAX_TOTAL_PIXELS: u64 = 64_000_000;
+    const MAX_SIDE: u32 = 1600;
+    let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    let mut opts = gif::DecodeOptions::new();
+    opts.set_color_output(gif::ColorOutput::RGBA);
+    let mut dec = opts.read_info(file).map_err(|e| format!("gif: {e}"))?;
+    let (w, h) = (dec.width() as u32, dec.height() as u32);
+    if w == 0 || h == 0 || (w as u64) * (h as u64) > 64_000_000 {
+        return Err("gif: dimensions out of bounds".into());
+    }
+    let repeat = match dec.repeat() {
+        gif::Repeat::Infinite => 0,
+        gif::Repeat::Finite(n) => n,
+    };
+    let mut canvas = vec![0u8; (w as usize) * (h as usize) * 4];
+    let mut previous: Option<Vec<u8>> = None;
+    let mut frames = Vec::new();
+    let mut total_px = 0u64;
+    while let Some(frame) = dec.read_next_frame().map_err(|e| format!("gif: {e}"))? {
+        if frame.width == 0 || frame.height == 0 {
+            continue;
+        }
+        if matches!(frame.dispose, gif::DisposalMethod::Previous) {
+            previous = Some(canvas.clone());
+        }
+        let (fw, fh) = (frame.width as usize, frame.height as usize);
+        if frame.buffer.len() < fw * fh * 4 {
+            return Err("gif: truncated frame buffer".into());
+        }
+        for y in 0..fh {
+            for x in 0..fw {
+                let si = (y * fw + x) * 4;
+                if frame.buffer[si + 3] == 0 {
+                    continue;
+                }
+                let dx = frame.left as usize + x;
+                let dy = frame.top as usize + y;
+                if dx >= w as usize || dy >= h as usize {
+                    continue;
+                }
+                let di = (dy * w as usize + dx) * 4;
+                canvas[di..di + 4].copy_from_slice(&frame.buffer[si..si + 4]);
+            }
+        }
+        let (ow, oh) = if w > MAX_SIDE || h > MAX_SIDE {
+            let s = MAX_SIDE as f64 / w.max(h) as f64;
+            (
+                ((w as f64 * s).round() as u32).max(1),
+                ((h as f64 * s).round() as u32).max(1),
+            )
+        } else {
+            (w, h)
+        };
+        let rgba = image::RgbaImage::from_raw(w, h, canvas.clone())
+            .ok_or_else(|| "gif: bad canvas".to_string())?;
+        let resized = if (ow, oh) != (w, h) {
+            image::imageops::resize(&rgba, ow, oh, image::imageops::FilterType::Triangle)
+        } else {
+            rgba
+        };
+        let mut px = Vec::with_capacity((ow as usize) * (oh as usize));
+        for c in resized.as_chunks::<4>().0 {
+            let a = c[3] as u32;
+            px.push((a << 24) | ((c[0] as u32) << 16) | ((c[1] as u32) << 8) | c[2] as u32);
+        }
+        total_px = total_px.saturating_add((ow as u64) * (oh as u64));
+        if total_px > MAX_TOTAL_PIXELS {
+            break;
+        }
+        frames.push(GifFrame {
+            px: std::sync::Arc::new(px),
+            w: ow,
+            h: oh,
+            delay_ms: (frame.delay as u32).max(2) * 10,
+        });
+        match frame.dispose {
+            gif::DisposalMethod::Background => {
+                for y in 0..fh {
+                    let dy = frame.top as usize + y;
+                    if dy >= h as usize {
+                        break;
+                    }
+                    let x0 = frame.left as usize;
+                    let x1 = (x0 + fw).min(w as usize);
+                    let start = (dy * w as usize + x0) * 4;
+                    let end = (dy * w as usize + x1) * 4;
+                    canvas[start..end].fill(0);
+                }
+            }
+            gif::DisposalMethod::Previous => {
+                if let Some(prev) = previous.take() {
+                    canvas = prev;
+                }
+            }
+            _ => {}
+        }
+        if frames.len() >= MAX_FRAMES {
+            break;
+        }
+    }
+    if frames.is_empty() {
+        return Err("gif: no frames".into());
+    }
+    Ok(GifPlayback::new(frames, repeat))
+}
 
 fn read_parent_rows(path: &Path) -> Result<Vec<(String, u8)>, String> {
     let rd = std::fs::read_dir(path).map_err(|e| e.to_string())?;
@@ -1420,6 +1617,26 @@ mod tests {
             );
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn animated_gif_decodes_frames_and_advances() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .find(|p| p.join("crates/millscale-content").is_dir())
+            .expect("workspace root");
+        let path = root.join("crates/millscale-content/fixtures/anim_red_green.gif");
+        let mut g = decode_gif(&path).expect("gif decode");
+        assert!(g.frames.len() >= 2, "frames {}", g.frames.len());
+        assert_eq!((g.frames[0].w, g.frames[0].h), (32, 32));
+        let a = g.frames[0].px[16 * 32 + 16];
+        let b = g.frames[1].px[16 * 32 + 16];
+        assert_ne!(a, b, "frames should differ");
+        assert_ne!(a & 0x00FF_FFFF, 0, "first frame is not blank");
+        assert!(g.frames[0].delay_ms >= 20);
+        let at = g.next_at().unwrap() + std::time::Duration::from_millis(1);
+        assert!(g.advance(at));
+        assert_eq!(g.idx, 1);
     }
 
     #[test]

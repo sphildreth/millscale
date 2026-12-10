@@ -35,6 +35,7 @@ accesskit = "0.25"
 nexaccess-unix = "0.1.1"
 unicode-bidi = "0.3"
 rustybuzz = "0.20.1"
+gif = "0.13"
 
 [dev-dependencies]
 bzip2 = { workspace = true }

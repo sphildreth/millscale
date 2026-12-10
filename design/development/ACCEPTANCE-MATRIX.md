@@ -101,6 +101,8 @@ each row names its own tests and commands.
 
 | TEXT-FILTER | Pane filtering is Unicode case-insensitive | PARTIAL for MS-33 — filter only; IME/localization absent | `model::contains_ci` uses Unicode lowercase for valid UTF-8 haystack/needle and keeps the byte-wise ASCII path for invalid UTF-8; `rebuild_view` applies it to the lowercased filter. Test `pane_filter_is_unicode_case_insensitive` covers `яБЛОКО`/`ЁЖ` against Cyrillic names. Docs `docs/search.md`. Not implemented: locale-specific collation/transliteration, IME, localization. | 6dad279 |
 
+| IMG-GIF | Animated GIFs play in the viewer | VERIFIED for a synthetic 2-frame fixture; real-world corpus untested | `work::decode_gif` reads GIF frames with `gif` (RGBA), composites disposal methods, scales each frame to a 1600 px long side, converts straight-alpha ARGB, and caps 256 frames / 64 MP total. `GifPlayback` applies frame delays/loop count; `QuickState.gif` is rendered by `draw_quick` and advanced by `App::advance_gif`/`next_wait_ms`. Test `animated_gif_decodes_frames_and_advances`. Docs/supported formats updated. Not verified: real-world GIF corpus, color-table edge cases. | this change |
+
 | ID | Requirement | Status | Evidence | Commit(s) |
 |---|---|---|---|---|
 | F-A10 | File-op fidelity: mode, owner where permitted, times, xattrs, ACLs, hardlinks, symlinks, sparse, source preservation | VERIFIED | `ops.rs` tests: metadata round-trip, hardlinks, sparse, symlink, cross-device failure, ENOSPC/read-only; `security/OPERATIONS-AUDIT-2026-11-29.md` | earlier sessions + `e655622` |

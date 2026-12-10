@@ -122,7 +122,8 @@ remembered per tab.
   text but can be shown as a bounded 64 KiB hex dump with `x`.
 - Image viewer: `+`/`-` zoom, `0` resets zoom and pan, `Shift`+arrows pan, `r`
   rotates a quarter turn clockwise. Zoom, pan and rotation reset when you move
-  to the next file.
+  to the next file. Animated GIFs play in Quick Look/F3 (first frame in the
+  thumbnail).
 - `Open externally` is an explicit button in Quick Look and an `Open externally`
   command in the command palette. It uses the desktop default application and is
   never used to generate previews.

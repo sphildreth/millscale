@@ -11,7 +11,7 @@ decoder path and tests exist.
 | JPEG | `.jpg`, `.jpeg` | EXIF orientation, embedded thumbnail and reduced-scale JPEG paths; full decode is bounded |
 | PNG | `.png` | Bounded dimensions and allocation |
 | WebP | `.webp` | First still frame |
-| GIF | `.gif` | First frame; no animation playback |
+| GIF | `.gif` | Thumbnails use the first frame; Quick Look/F3 play the animation (up to 256 frames, 64 MP total, frames scaled to 1600 px) |
 | BMP | `.bmp` | Bounded |
 | TIFF | `.tif`, `.tiff` | Bounded |
 | SVG | `.svg` | Pure-Rust `usvg`/`resvg` parse and rasterise; source capped at 8 MiB, external fonts/images are not fetched, output clipped to the thumbnail box |

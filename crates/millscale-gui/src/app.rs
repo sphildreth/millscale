@@ -1346,6 +1346,9 @@ pub struct QuickState {
     pub viewer: bool,
     pub text: Option<Result<(String, bool), String>>,
     pub text_nonce: u64,
+    /// Animated GIF playback for the F3 viewer.
+    pub gif: Option<crate::work::GifPlayback>,
+    pub gif_nonce: u64,
     /// Parsed/rendered document for text-like files.
     pub doc: Option<crate::textview::Doc>,
     pub scroll: usize,
@@ -3905,6 +3908,8 @@ impl App {
             viewer,
             text: None,
             text_nonce: nonce,
+            gif: None,
+            gif_nonce: nonce,
             doc: None,
             scroll: 0,
             sel: None,
@@ -3930,6 +3935,10 @@ impl App {
             }
         }
         // Text previews are bounded and off-thread; only for non-media files.
+        if ext == "gif" {
+            let gif_path = path.clone();
+            let _ = self.work.gif(key, nonce, gif_path);
+        }
         if !is_image_ext(&ext) && !is_video_ext(&ext) && !is_dir && !is_link {
             let ok = self.work.text(TextReq {
                 key,
@@ -14412,6 +14421,12 @@ impl App {
         if let Some((_, at, _)) = &self.msg {
             consider(*at + Duration::from_secs(8));
         }
+        if let Some(q) = &self.quick
+            && let Some(g) = &q.gif
+            && let Some(at) = g.next_at()
+        {
+            consider(at);
+        }
         if let Some((_, at)) = self.about.as_ref().and_then(|a| a.flash.as_ref()) {
             consider(*at + Duration::from_millis(1800));
         }
@@ -15124,6 +15139,21 @@ impl App {
                     tab.tree_children.insert(path, rows);
                     tab.rebuild_tree();
                 }
+                self.invalidate_all();
+            }
+            Msg::Gif {
+                key,
+                nonce,
+                path,
+                result,
+            } => {
+                if let Some(q) = &mut self.quick
+                    && q.tab_key == key
+                    && q.gif_nonce == nonce
+                {
+                    q.gif = result.ok();
+                }
+                let _ = path;
                 self.invalidate_all();
             }
             Msg::Text {
@@ -16346,6 +16376,17 @@ impl App {
         }
     }
 
+    fn advance_gif(&mut self) {
+        let changed = self
+            .quick
+            .as_mut()
+            .and_then(|q| q.gif.as_mut())
+            .is_some_and(|g| g.advance(Instant::now()));
+        if changed {
+            self.invalidate_all();
+        }
+    }
+
     fn update_accessibility(&mut self) {
         let actions: Vec<_> = self
             .a11y_actions
@@ -16688,6 +16729,7 @@ impl App {
                 busy = true;
             }
             self.tick();
+            self.advance_gif();
             if self.dirty_all || !self.dirty.is_empty() {
                 self.present_pending();
                 busy = true;
@@ -18276,6 +18318,8 @@ mod tests {
             viewer: false,
             text: Some(Ok(("plain text".into(), false))),
             text_nonce: 1,
+            gif: None,
+            gif_nonce: 1,
             doc: None,
             scroll: 0,
             sel: None,

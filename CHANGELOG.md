@@ -152,6 +152,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
   address RUSTSEC-2026-0649, RUSTSEC-2026-0650 and RUSTSEC-2026-0659 and to
   leave the yanked `serde_core` 1.0.229.
 
+### Added
+
+- **Animated GIF viewing.** Quick Look/F3 plays animated GIF frames with their
+  delays and loop count; thumbnails still use the first frame. Frames are bounded
+  (256 frames, 64 MP total, 1600 px long side).
+
 ### Fixed
 
 - **Settings overflow.** The settings body reserves the footer strip, clips

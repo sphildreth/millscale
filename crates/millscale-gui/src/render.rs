@@ -3484,8 +3484,15 @@ fn draw_quick(app: &App, p: &mut Pen) {
 
     let is_media = media_kind(&tab.ext(pos).to_ascii_lowercase());
     let e = q.entry as usize;
+    let gif_thumb = q
+        .gif
+        .as_ref()
+        .and_then(|g| g.frames.get(g.idx))
+        .map(|f| (f.px.as_slice(), f.w, f.h));
     let thumb: Option<(&[crate::gfx::Px], u32, u32)> = if q.hex {
         None
+    } else if let Some((buf, tw, th)) = gif_thumb {
+        Some((buf, tw, th))
     } else if let Some((buf, tw, th)) = &q.rotated {
         Some((buf.as_slice(), *tw, *th))
     } else if tab.preview_entry == Some(e) {
