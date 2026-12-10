@@ -22,7 +22,8 @@ in [`design/PACKAGING.md`](design/PACKAGING.md).
   navigates to it, and Left/Right move to the parent/activate.
 
 - **RTL filename display.** Hebrew/Arabic filenames in list/grid/preview labels
-  are reordered with the Unicode Bidi Algorithm; shaping is still absent.
+  are reordered with the Unicode Bidi Algorithm, and pure Arabic/Hebrew names are
+  shaped with Noto Sans Arabic when installed. Mixed-script joining remains out.
 
 - **Unicode name sorting.** Valid UTF-8 filenames compare by Unicode simple
   lowercase rather than ASCII bytes, so Cyrillic/Greek/accented names order

@@ -11,7 +11,7 @@
 pub const FORMAT_VERSION: u32 = 1;
 pub const TARGETS: &[&str] = &["aarch64-unknown-linux-gnu", "x86_64-unknown-linux-gnu"];
 pub const ROOT_VERSION: &str = "2026.12.9";
-pub const LOCK_DIGEST: &str = "d14caa1585990453";
+pub const LOCK_DIGEST: &str = "54630a901e4864a4";
 
 /// One third-party Rust crate in the resolved runtime graph.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -213,6 +213,14 @@ pub static DIRECT: &[CrateEntry] = &[
         version: "0.51.0",
         license: Some("Apache-2.0 OR MIT"),
         repository: Some("https://github.com/linebender/resvg"),
+        homepage: None,
+        crates_io: true,
+    },
+    CrateEntry {
+        name: "rustybuzz",
+        version: "0.20.1",
+        license: Some("MIT"),
+        repository: Some("https://github.com/harfbuzz/rustybuzz"),
         homepage: None,
         crates_io: true,
     },
@@ -1697,6 +1705,14 @@ pub static TRANSITIVE: &[CrateEntry] = &[
         crates_io: true,
     },
     CrateEntry {
+        name: "rustybuzz",
+        version: "0.20.1",
+        license: Some("MIT"),
+        repository: Some("https://github.com/harfbuzz/rustybuzz"),
+        homepage: None,
+        crates_io: true,
+    },
+    CrateEntry {
         name: "ruzstd",
         version: "0.9.1",
         license: Some("MIT"),
@@ -1977,11 +1993,35 @@ pub static TRANSITIVE: &[CrateEntry] = &[
         crates_io: true,
     },
     CrateEntry {
+        name: "unicode-bidi-mirroring",
+        version: "0.4.0",
+        license: Some("MIT/Apache-2.0"),
+        repository: Some("https://github.com/RazrFalcon/unicode-bidi-mirroring"),
+        homepage: None,
+        crates_io: true,
+    },
+    CrateEntry {
+        name: "unicode-ccc",
+        version: "0.4.0",
+        license: Some("MIT/Apache-2.0"),
+        repository: Some("https://github.com/RazrFalcon/unicode-ccc"),
+        homepage: None,
+        crates_io: true,
+    },
+    CrateEntry {
         name: "unicode-ident",
         version: "1.0.27",
         license: Some("(MIT OR Apache-2.0) AND Unicode-3.0"),
         repository: Some("https://github.com/dtolnay/unicode-ident"),
         homepage: None,
+        crates_io: true,
+    },
+    CrateEntry {
+        name: "unicode-properties",
+        version: "0.1.5",
+        license: Some("(MIT OR Apache-2.0) AND Unicode-3.0"),
+        repository: Some("https://github.com/unicode-rs/unicode-properties"),
+        homepage: Some("https://github.com/unicode-rs/unicode-properties"),
         crates_io: true,
     },
     CrateEntry {

@@ -572,7 +572,17 @@ pub struct Fonts {
     pub regular: fontdue::Font,
     pub bold: fontdue::Font,
     pub mono: fontdue::Font,
+    arabic_bytes: Option<Vec<u8>>,
+    shape_cache: HashMap<(String, u16), Vec<ShapedGlyph>>,
     cache: HashMap<(u16, u8, u32), Glyph>,
+}
+
+#[derive(Clone, Copy)]
+struct ShapedGlyph {
+    gid: u16,
+    advance: f32,
+    x_offset: f32,
+    y_offset: f32,
 }
 
 /// Well-known font locations, checked before any directory walking.
@@ -714,10 +724,18 @@ impl Fonts {
             .map_err(|e| format!("cannot parse bold face: {e}"))?;
         let mono = fontdue::Font::from_bytes(mono, settings)
             .map_err(|e| format!("cannot parse monospace face: {e}"))?;
+        let arabic_bytes = find_font(&[
+            "NotoSansArabic-Regular.ttf",
+            "NotoSansArabicUI-Regular.ttf",
+            "NotoSansArabic[wght].ttf",
+        ])
+        .map(|(b, _)| b);
         Ok(Self {
             regular,
             bold,
             mono,
+            arabic_bytes,
+            shape_cache: HashMap::with_capacity(128),
             cache: HashMap::with_capacity(1024),
         })
     }
@@ -813,6 +831,87 @@ impl Fonts {
                         let drow = (yy as usize) * (cv.w as usize);
                         for xx in gx0..gx1 {
                             let a = g.cov[srow + (xx as i32 - gx) as usize];
+                            if a != 0 {
+                                let i = drow + xx as usize;
+                                cv.px[i] = blend(cv.px[i], color, a);
+                            }
+                        }
+                    }
+                }
+            }
+            pen += g.advance;
+        }
+        pen.round() as i32 - x
+    }
+
+    fn shaped(&mut self, s: &str, size_px: f32) -> &[ShapedGlyph] {
+        let key = (
+            (size_px.clamp(1.0, 2048.0) * 16.0).round() as u16,
+            s.to_string(),
+        );
+        let key = (key.1, key.0);
+        if !self.shape_cache.contains_key(&key) {
+            let Some(bytes) = &self.arabic_bytes else {
+                return &[];
+            };
+            let Some(face) = rustybuzz::Face::from_slice(bytes, 0) else {
+                return &[];
+            };
+            let mut buf = rustybuzz::UnicodeBuffer::new();
+            buf.push_str(s);
+            buf.set_direction(rustybuzz::Direction::RightToLeft);
+            buf.set_script(rustybuzz::script::ARABIC);
+            if let Ok(lang) = "ar".parse() {
+                buf.set_language(lang);
+            }
+            let out = rustybuzz::shape(&face, &[], buf);
+            let upem = face.units_per_em() as f32;
+            let scale = size_px / upem.max(1.0);
+            let mut glyphs = Vec::new();
+            for (info, pos) in out.glyph_infos().iter().zip(out.glyph_positions().iter()) {
+                glyphs.push(ShapedGlyph {
+                    gid: info.glyph_id as u16,
+                    advance: pos.x_advance as f32 * scale,
+                    x_offset: pos.x_offset as f32 * scale,
+                    y_offset: pos.y_offset as f32 * scale,
+                });
+            }
+            self.shape_cache.insert(key.clone(), glyphs);
+        }
+        self.shape_cache
+            .get(&key)
+            .map(|v| v.as_slice())
+            .unwrap_or(&[])
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_shaped(
+        &mut self,
+        cv: &mut Canvas,
+        size_px: f32,
+        x: i32,
+        baseline: i32,
+        s: &str,
+        color: Px,
+    ) -> i32 {
+        let color = cv.palette.map(color);
+        let glyphs = self.shaped(s, size_px).to_vec();
+        let mut pen = x as f32;
+        for g in glyphs {
+            let (metrics, bitmap) = self.regular.rasterize_indexed(g.gid, size_px);
+            let gx = (pen + g.x_offset).round() as i32 + metrics.xmin;
+            let gy = baseline - g.y_offset.round() as i32 - metrics.ymin - metrics.height as i32;
+            if metrics.width > 0 && metrics.height > 0 {
+                let gx0 = gx.max(cv.clip.0).max(0) as u32;
+                let gy0 = gy.max(cv.clip.1).max(0) as u32;
+                let gx1 = (gx + metrics.width as i32).max(0).min(cv.clip.2) as u32;
+                let gy1 = (gy + metrics.height as i32).max(0).min(cv.clip.3) as u32;
+                if gx0 < gx1 && gy0 < gy1 {
+                    for yy in gy0..gy1 {
+                        let srow = ((yy as i32 - gy) as usize) * metrics.width;
+                        let drow = (yy as usize) * (cv.w as usize);
+                        for xx in gx0..gx1 {
+                            let a = bitmap[srow + (xx as i32 - gx) as usize];
                             if a != 0 {
                                 let i = drow + xx as usize;
                                 cv.px[i] = blend(cv.px[i], color, a);
@@ -1080,6 +1179,14 @@ mod tests {
         assert_eq!(c.px[0], theme::WINDOW, "line must map once");
         assert_eq!(c.px[7 * 16 + 7], theme::WINDOW);
     }
+    #[test]
+    fn arabic_shaping_produces_glyphs() {
+        let mut f = Fonts::load().expect("font");
+        let glyphs = f.shaped("مرحبا", 16.0);
+        assert!(!glyphs.is_empty(), "Arabic shaping returned no glyphs");
+        assert!(glyphs.iter().any(|g| g.advance > 0.0));
+    }
+
     #[test]
     fn glyph_cache_distinguishes_fractional_scaled_sizes_and_bounds_capacity() {
         let mut f = Fonts::load().unwrap();

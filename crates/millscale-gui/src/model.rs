@@ -1329,6 +1329,22 @@ pub fn visual_text(text: &str) -> String {
     bidi.reorder_line(para, para.range.clone()).into_owned()
 }
 
+/// True when every letter in `text` is Arabic/Hebrew, so the shaped RTL path
+/// can be used without mixing directional runs.
+pub fn rtl_only(text: &str) -> bool {
+    let mut any = false;
+    for c in text.chars() {
+        let u = c as u32;
+        let rtl = (0x0590..=0x05FF).contains(&u) || (0x0600..=0x06FF).contains(&u);
+        if rtl {
+            any = true;
+        } else if c.is_alphabetic() {
+            return false;
+        }
+    }
+    any
+}
+
 pub fn cmp_ci(a: &[u8], b: &[u8]) -> std::cmp::Ordering {
     // Valid UTF-8 names compare by Unicode simple lowercase, so Cyrillic,
     // Greek, accented Latin and CJK names order sensibly. Invalid UTF-8 falls
@@ -1702,6 +1718,14 @@ mod tests {
         assert_eq!(t.tree_rows[0].depth, 0);
         assert_eq!(t.tree_rows[1].name, "child.txt");
         assert_eq!(t.tree_rows[1].depth, 1);
+    }
+
+    #[test]
+    fn rtl_only_distinguishes_pure_rtl_from_mixed_text() {
+        assert!(rtl_only("مرحبا"));
+        assert!(rtl_only("שלום"));
+        assert!(!rtl_only("مرحبا.txt"));
+        assert!(!rtl_only("plain"));
     }
 
     #[test]

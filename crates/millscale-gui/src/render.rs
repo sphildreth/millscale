@@ -123,6 +123,18 @@ impl<'a> Pen<'a> {
     /// into the logical space shared by every other `Pen` coordinate; the
     /// font itself is rasterised at physical size.
     #[inline]
+    pub fn text_shaped(&mut self, size: f32, x: i32, base: i32, s: &str, c: Px) -> i32 {
+        let advance = self.f.draw_shaped(
+            self.cv,
+            self.fs(size),
+            self.px(x) - self.ox,
+            self.px(base) - self.oy,
+            s,
+            c,
+        );
+        self.to_logical(advance as f32)
+    }
+
     pub fn text(&mut self, size: f32, bold: bool, x: i32, base: i32, s: &str, c: Px) -> i32 {
         let advance = self.f.draw(
             self.cv,
@@ -1739,6 +1751,32 @@ fn draw_columns(app: &App, p: &mut Pen, id: PaneId, lr: Rect) {
     draw_detailed(app, p, id, lr);
 }
 
+#[allow(clippy::too_many_arguments)]
+fn draw_name(
+    p: &mut Pen,
+    size: f32,
+    bold: bool,
+    x: i32,
+    base: i32,
+    raw: &str,
+    max_w: i32,
+    color: Px,
+) {
+    if crate::model::rtl_only(raw) {
+        p.text_shaped(size, x, base, raw, color);
+    } else {
+        p.text_fit(
+            size,
+            bold,
+            x,
+            base,
+            &crate::model::visual_text(raw),
+            max_w,
+            color,
+        );
+    }
+}
+
 fn draw_detailed(app: &App, p: &mut Pen, id: PaneId, lr: Rect) {
     let Some(tab) = app.pane(id).map(|p| p.tab()) else {
         return;
@@ -1832,12 +1870,13 @@ fn draw_detailed(app: &App, p: &mut Pen, id: PaneId, lr: Rect) {
         let ib = y + (row_h - 18) / 2;
         p.icon(icon, body.x + 10 + gutter, ib, 18, icon_col);
         let base = p.base(rr, p.m.type_.body);
-        p.text_fit(
+        draw_name(
+            p,
             p.m.type_.body,
             cursor,
             cols[0].x + 38 + gutter,
             base,
-            &crate::model::visual_text(&tab.display_name(item)),
+            &tab.display_name(item),
             (cols[0].w - 48 - gutter).max(1),
             fg,
         );
