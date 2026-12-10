@@ -852,8 +852,10 @@ fn draw_toolbar(app: &App, p: &mut Pen) {
     // Compact brand block: approved fast-folder mark plus the Millscale
     // wordmark. No edition or mode descriptor is appended to the product name.
     // The plate keeps the silver outline visible on light themes.
+    let rtl = app.rtl_layout();
+    let plate_x = if rtl { r.right() - 43 } else { 9 };
     if let Some(b) = &app.brand {
-        let plate = Rect::new(9, r.y + (r.h - 34) / 2, 34, 34);
+        let plate = Rect::new(plate_x, r.y + (r.h - 34) / 2, 34, 34);
         p.round(plate, th::RADIUS_SMALL, th::LOGO_PLATE);
         p.stroke_round(plate, th::RADIUS_SMALL, th::BORDER, 1);
         let (bw, bh) = p.image_size(b.w, b.h);
@@ -862,8 +864,20 @@ fn draw_toolbar(app: &App, p: &mut Pen) {
         p.blit_rgba(bx, by, &b.px, b.w, b.h);
     }
     let title_base = r.y + (r.h as f32 + 16.0 * 0.72) as i32 / 2;
-    p.text(16.0, true, 50, title_base, "Millscale", th::BRAND_SILVER);
-    p.vline(161, r.y + 10, r.h - 20, th::BORDER);
+    if rtl {
+        p.text_right(
+            16.0,
+            true,
+            plate_x - 6,
+            title_base,
+            "Millscale",
+            th::BRAND_SILVER,
+        );
+        p.vline(r.right() - 161, r.y + 10, r.h - 20, th::BORDER);
+    } else {
+        p.text(16.0, true, 50, title_base, "Millscale", th::BRAND_SILVER);
+        p.vline(161, r.y + 10, r.h - 20, th::BORDER);
+    }
 
     let tr = app.toolbar_rects();
     let tab = app.active_tab();
