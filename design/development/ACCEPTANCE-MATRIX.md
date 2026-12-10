@@ -87,6 +87,8 @@ each row names its own tests and commands.
 
 | TEXT-COLLATION | Filename sorting is Unicode case-insensitive for valid UTF-8 | PARTIAL for MS-33 — collation only; IME/bidi/shaping/localization absent | `model::cmp_ci` compares valid UTF-8 by `char::to_lowercase` streams and falls back to byte-wise ASCII for invalid UTF-8; used by Name and Type sorts and tie-breaks. Test `unicode_names_sort_case_insensitively` covers Latin/Cyrillic mixed names. Not implemented: locale-specific collation (e.g. ё/е, accented ordering), full Unicode normalization, IME, bidi, shaping, UI localization. | d47c7e7 |
 
+| TEXT-BIDI | RTL filenames are reordered for display | PARTIAL for MS-33 — bidi only; shaping/IME/localization absent | `model::visual_text` applies `unicode-bidi` `reorder_line` to valid UTF-8 names with RTL levels and is used by detailed, grid and preview-pane labels. Test `rtl_names_are_reordered_for_display` covers Hebrew and mixed Latin/Hebrew. Not implemented: Arabic joining/shaping (letters render isolated), bidi in text fields/cursor movement, RTL layout mirroring, IME. | this change |
+
 | ID | Requirement | Status | Evidence | Commit(s) |
 |---|---|---|---|---|
 | F-A10 | File-op fidelity: mode, owner where permitted, times, xattrs, ACLs, hardlinks, symlinks, sparse, source preservation | VERIFIED | `ops.rs` tests: metadata round-trip, hardlinks, sparse, symlink, cross-device failure, ENOSPC/read-only; `security/OPERATIONS-AUDIT-2026-11-29.md` | earlier sessions + `e655622` |

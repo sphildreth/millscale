@@ -60,6 +60,7 @@ avif-rust = "0.3.0"
 heifer = { version = "1.3.0", default-features = false, features = ["heic"] }
 hayro = "0.10.0"
 vp9dec = "0.2.0"
+unicode-bidi = "0.3"
 
 [workspace]
 resolver = "3"

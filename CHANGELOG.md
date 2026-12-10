@@ -12,6 +12,9 @@ in [`design/PACKAGING.md`](design/PACKAGING.md).
 
 ### Added
 
+- **RTL filename display.** Hebrew/Arabic filenames in list/grid/preview labels
+  are reordered with the Unicode Bidi Algorithm; shaping is still absent.
+
 - **Unicode name sorting.** Valid UTF-8 filenames compare by Unicode simple
   lowercase rather than ASCII bytes, so Cyrillic/Greek/accented names order
   case-insensitively; invalid UTF-8 keeps the byte fallback.

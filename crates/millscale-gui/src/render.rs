@@ -1699,7 +1699,7 @@ fn draw_detailed(app: &App, p: &mut Pen, id: PaneId, lr: Rect) {
             cursor,
             cols[0].x + 38 + gutter,
             base,
-            &tab.display_name(item),
+            &crate::model::visual_text(&tab.display_name(item)),
             (cols[0].w - 48 - gutter).max(1),
             fg,
         );
@@ -2007,7 +2007,7 @@ fn draw_grid(app: &App, p: &mut Pen, id: PaneId, lr: Rect) {
                 cursor,
                 cell.x + 6,
                 name_base,
-                &tab.display_name(item),
+                &crate::model::visual_text(&tab.display_name(item)),
                 cell.w - 12,
                 fg,
             );

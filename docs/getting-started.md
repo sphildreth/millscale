@@ -81,7 +81,9 @@ remembered per tab.
 
 - `Ctrl+2` detailed list: Name, Size, Type, Modified. Click a column header to
   sort; click again to reverse. Name sorting is case-insensitive Unicode for
-  valid UTF-8 names (with a byte-wise fallback for invalid UTF-8). Symlinks keep
+  valid UTF-8 names (with a byte-wise fallback for invalid UTF-8), and RTL
+  filenames are reordered for display with the Unicode Bidi Algorithm (Arabic
+  joining/shaping is not yet applied). Symlinks keep
   their own type; unknown metadata is shown as `…`, never as zero bytes.
 - `Ctrl+1` thumbnail gallery: real image/video thumbnails with duration badges.
 - Thumbnail size is continuous. Drag the per-pane footer slider, use

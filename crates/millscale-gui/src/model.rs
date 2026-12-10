@@ -1227,6 +1227,20 @@ impl LayoutNode {
 
 /// Case-insensitive byte compare without allocating a folded copy.
 #[inline]
+/// Visual-order text for a filename/list label. Pure LTR text is returned
+/// unchanged; text with RTL characters is reordered with the Unicode Bidi
+/// Algorithm. Shaping (Arabic joining) is a separate step.
+pub fn visual_text(text: &str) -> String {
+    let bidi = unicode_bidi::BidiInfo::new(text, None);
+    if !bidi.has_rtl() {
+        return text.to_string();
+    }
+    let Some(para) = bidi.paragraphs.first() else {
+        return text.to_string();
+    };
+    bidi.reorder_line(para, para.range.clone()).into_owned()
+}
+
 pub fn cmp_ci(a: &[u8], b: &[u8]) -> std::cmp::Ordering {
     // Valid UTF-8 names compare by Unicode simple lowercase, so Cyrillic,
     // Greek, accented Latin and CJK names order sensibly. Invalid UTF-8 falls
@@ -1565,6 +1579,15 @@ mod tests {
                 b"c-file".as_slice()
             ]
         );
+    }
+
+    #[test]
+    fn rtl_names_are_reordered_for_display() {
+        assert_eq!(visual_text("plain.txt"), "plain.txt");
+        assert_eq!(visual_text("abc שלום"), "abc םולש");
+        let hebrew = visual_text("שלום.txt");
+        assert_ne!(hebrew, "שלום.txt");
+        assert!(hebrew.contains("txt"));
     }
 
     #[test]
