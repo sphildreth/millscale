@@ -1863,6 +1863,8 @@ pub struct App {
     pub edit: Option<Edit>,
     /// Pending dead-key combining mark for the next text input.
     dead_compose: Option<char>,
+    /// Pending Multi_key compose sequence.
+    multi_compose: Option<String>,
     pub palette: PaletteState,
     pub settings_ui: SettingsUi,
     pub quick: Option<QuickState>,
@@ -2199,6 +2201,7 @@ impl App {
             overlay: Overlay::None,
             edit: None,
             dead_compose: None,
+            multi_compose: None,
             palette: PaletteState::default(),
             settings_ui: SettingsUi::default(),
             quick: None,
@@ -4358,6 +4361,7 @@ impl App {
 
     fn start_edit_with_text(&mut self, target: EditTarget, text: String) {
         self.dead_compose = None;
+        self.multi_compose = None;
         self.edit = Some(Edit {
             target,
             cursor: text.chars().count(),
@@ -4532,6 +4536,7 @@ impl App {
     /// opened; every other target has no side effects before commit.
     fn cancel_edit(&mut self) {
         self.dead_compose = None;
+        self.multi_compose = None;
         self.text_paste_pending = false;
         let Some(edit) = self.edit.take() else { return };
         match edit.target {
@@ -4568,6 +4573,7 @@ impl App {
 
     fn commit_edit(&mut self) {
         self.dead_compose = None;
+        self.multi_compose = None;
         // A reply that arrives after the field is gone must not land in the
         // next field the user happens to open.
         self.text_paste_pending = false;
@@ -11636,7 +11642,13 @@ impl App {
                 return;
             }
             KEY_BACKSPACE => {
-                if edit.select_all {
+                if let Some(buf) = &mut self.multi_compose {
+                    buf.pop();
+                    changed = true;
+                    if buf.is_empty() {
+                        self.multi_compose = None;
+                    }
+                } else if edit.select_all {
                     edit.text.clear();
                     edit.cursor = 0;
                     edit.select_all = false;
@@ -11721,7 +11733,27 @@ impl App {
             }
             _ => {
                 if !ctrl {
-                    if let Some(combining) = dead_combining(sym) {
+                    if sym == 0xff20 {
+                        self.multi_compose = Some(String::new());
+                        self.set_msg("Compose: …", false);
+                        changed = true;
+                    } else if let Some(mut buf) = self.multi_compose.take() {
+                        if let Some(base) = keysym_text_char(sym) {
+                            buf.push(base);
+                            if let Some(ch) = compose_multi(&buf) {
+                                insert_edit_char(&mut edit, ch);
+                                changed = true;
+                            } else if multi_prefix(&buf) {
+                                self.set_msg(&format!("Compose: {buf}"), false);
+                                self.multi_compose = Some(buf);
+                                changed = true;
+                            } else {
+                                self.set_msg(&format!("Compose cancelled: {buf}"), true);
+                            }
+                        } else {
+                            self.multi_compose = Some(buf);
+                        }
+                    } else if let Some(combining) = dead_combining(sym) {
                         self.dead_compose = Some(combining);
                         self.set_msg(&format!("Compose: {}", accent_label(combining)), false);
                         changed = true;
@@ -11731,15 +11763,7 @@ impl App {
                         } else {
                             base
                         };
-                        if edit.select_all {
-                            edit.text.clear();
-                            edit.cursor = 0;
-                            edit.select_all = false;
-                        }
-                        if edit.text.chars().count() < MAX_EDIT_CHARS {
-                            let byte = char_to_byte(&edit.text, edit.cursor);
-                            edit.text.insert(byte, ch);
-                            edit.cursor += 1;
+                        if insert_edit_char(&mut edit, ch) {
                             changed = true;
                         }
                     }
@@ -16764,6 +16788,68 @@ impl App {
     }
 }
 
+fn insert_edit_char(edit: &mut Edit, ch: char) -> bool {
+    if edit.select_all {
+        edit.text.clear();
+        edit.cursor = 0;
+        edit.select_all = false;
+    }
+    if edit.text.chars().count() >= MAX_EDIT_CHARS {
+        return false;
+    }
+    let byte = char_to_byte(&edit.text, edit.cursor);
+    edit.text.insert(byte, ch);
+    edit.cursor += 1;
+    true
+}
+
+fn compose_multi(seq: &str) -> Option<char> {
+    Some(match seq {
+        "ae" => 'æ',
+        "AE" => 'Æ',
+        "oe" => 'œ',
+        "OE" => 'Œ',
+        "ss" => 'ß',
+        "!!" => '¡',
+        "??" => '¿',
+        "<<" => '«',
+        ">>" => '»',
+        "//" => '÷',
+        "/O" => 'Ø',
+        "/o" => 'ø',
+        "c," => 'ç',
+        "C," => 'Ç',
+        "n~" => 'ñ',
+        "N~" => 'Ñ',
+        "e'" => 'é',
+        "E'" => 'É',
+        "a`" => 'à',
+        "a^" => 'â',
+        "a\"" => 'ä',
+        "o^" => 'ô',
+        "u\"" => 'ü',
+        "i^" => 'î',
+        "''" => '’',
+        "<3" => '♥',
+        "tm" => '™',
+        "(c)" => '©',
+        "(r)" => '®',
+        "--" => '–',
+        "---" => '—',
+        "..." => '…',
+        _ => return None,
+    })
+}
+
+fn multi_prefix(seq: &str) -> bool {
+    const KEYS: &[&str] = &[
+        "ae", "AE", "oe", "OE", "ss", "!!", "??", "<<", ">>", "//", "/O", "/o", "c,", "C,", "n~",
+        "N~", "e'", "E'", "a`", "a^", "a\"", "o^", "u\"", "i^", "''", "<3", "tm", "(c)", "(r)",
+        "--", "---", "...",
+    ];
+    KEYS.iter().any(|k| k.starts_with(seq))
+}
+
 /// Printable character for a keysym. Wayland text keys are Unicode codepoints;
 /// X11 uses the legacy 0x01000000 | codepoint form for Unicode keysyms. Control
 /// characters are rejected so they cannot enter a single-line field.
@@ -17986,6 +18072,16 @@ mod tests {
     }
 
     #[test]
+    fn multi_key_sequences_compose_ligatures_and_punctuation() {
+        assert_eq!(compose_multi("ae"), Some('æ'));
+        assert_eq!(compose_multi("oe"), Some('œ'));
+        assert_eq!(compose_multi("ss"), Some('ß'));
+        assert_eq!(compose_multi("<<"), Some('«'));
+        assert!(!multi_prefix("zz"));
+        assert!(multi_prefix("a"));
+    }
+
+    #[test]
     fn dead_keys_compose_latin_accents() {
         assert_eq!(dead_combining(0xfe51), Some('\u{0301}'));
         assert_eq!(compose_dead('e', '\u{0301}'), Some('é'));
@@ -18589,6 +18685,7 @@ mod tests {
             overlay: Overlay::None,
             edit: None,
             dead_compose: None,
+            multi_compose: None,
             palette: PaletteState::default(),
             settings_ui: SettingsUi::default(),
             quick: None,

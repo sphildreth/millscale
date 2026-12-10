@@ -25,6 +25,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
   beside the current listing; clicking a directory in any ancestor column
   navigates to it, and Left/Right move to the parent/activate.
 
+- **Compose/Multi_key sequences.** Text fields resolve common Multi_key
+  sequences for ligatures, punctuation, symbols and dashes.
+
 - **Unicode keysym input.** Text fields accept Unicode keysyms (including the
   X11 `0x01000000|cp` form), not only Latin-1.
 
