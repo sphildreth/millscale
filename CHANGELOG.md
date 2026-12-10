@@ -18,6 +18,9 @@ in [`design/PACKAGING.md`](design/PACKAGING.md).
   live pyatspi client verified the application, pane rows and selection. Orca
   end-to-end testing remains open.
 
+- **Audio metadata in Quick Look.** Title, artist, album, duration and cover
+  dimensions are shown beside the cover image.
+
 - **Office text previews.** DOCX/XLSX/PPTX Quick Look extracts bounded plain text
   from the document XML; layout and images are not rendered.
 

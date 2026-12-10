@@ -3495,6 +3495,22 @@ fn draw_quick(app: &App, p: &mut Pen) {
                 },
             ),
         ];
+        if millscale_content::audio::is_audio_extension(&tab.path(pos))
+            && let Some(Ok((text, _))) = q.text.as_ref()
+        {
+            for line in text.lines().take(5) {
+                if let Some((key, value)) = line.split_once(": ") {
+                    let key = match key {
+                        "Title" => "Title",
+                        "Artist" => "Artist",
+                        "Album" => "Album",
+                        "Cover" => "Cover",
+                        _ => continue,
+                    };
+                    rows.push((key, value.to_string()));
+                }
+            }
+        }
         if tab.kind(e) == 1 {
             let dur = tab.duration_ms(e);
             rows.push(("Duration", fmt_duration(dur)));

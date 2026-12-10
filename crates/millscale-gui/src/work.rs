@@ -931,6 +931,9 @@ fn read_text_preview(path: &Path, max_bytes: usize) -> Result<(String, bool), St
     if !md.file_type().is_file() {
         return Err("not a regular file".into());
     }
+    if millscale_content::audio::is_audio_extension(path) {
+        return Ok((audio_metadata_text(path)?, false));
+    }
     if let Some(text) = read_office_text(path, max_bytes)? {
         return Ok(text);
     }
@@ -956,6 +959,36 @@ fn read_text_preview(path: &Path, max_bytes: usize) -> Result<(String, bool), St
         return Err("binary file".into());
     }
     Ok((String::from_utf8_lossy(&buf).into_owned(), truncated))
+}
+
+/// Format the audio tag metadata already parsed by the content crate. Quick
+/// Look shows this in its metadata column alongside the cover image.
+fn audio_metadata_text(path: &Path) -> Result<String, String> {
+    let info = millscale_content::audio::probe(path)?;
+    let mut lines = Vec::new();
+    if let Some(title) = info.title {
+        lines.push(format!("Title: {title}"));
+    }
+    if let Some(artist) = info.artist {
+        lines.push(format!("Artist: {artist}"));
+    }
+    if let Some(album) = info.album {
+        lines.push(format!("Album: {album}"));
+    }
+    if info.duration_ms > 0 {
+        let secs = info.duration_ms / 1000;
+        lines.push(format!("Duration: {:02}:{:02}", secs / 60, secs % 60));
+    }
+    if info.cover_width > 0 && info.cover_height > 0 {
+        lines.push(format!(
+            "Cover: {} × {}",
+            info.cover_width, info.cover_height
+        ));
+    }
+    if lines.is_empty() {
+        return Err("audio: no metadata tags".into());
+    }
+    Ok(lines.join("\n"))
 }
 
 /// Extract a bounded plain-text preview from a DOCX/XLSX/PPTX ZIP package.
@@ -1261,6 +1294,18 @@ mod tests {
         assert_eq!(got[0].display_label(), "Work");
         assert_eq!(got[1].path, PathBuf::from("/tmp/plain"));
         assert_eq!(got[1].display_label(), "plain");
+    }
+
+    #[test]
+    fn audio_preview_returns_tag_metadata() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .find(|p| p.join("crates/millscale-content").is_dir())
+            .expect("workspace root");
+        let p = root.join("crates/millscale-content/fixtures/audio_cover.mp3");
+        let (text, truncated) = read_text_preview(&p, 1024).unwrap();
+        assert!(!truncated);
+        assert!(text.contains("Cover: 64 × 64"), "{text}");
     }
 
     #[test]
