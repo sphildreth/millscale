@@ -19,6 +19,7 @@ wmv-decoder = { version = "0.2.0", default-features = false, features = ["video-
 fast_image_resize = "5"
 jpeg-decoder = { version = "0.3", default-features = false }
 oxideav-mpegts = "0.0.4"
+vp9dec = "0.2.0"
 
 [dev-dependencies]
 # deliberately none: tests must run without ffmpeg or any native library

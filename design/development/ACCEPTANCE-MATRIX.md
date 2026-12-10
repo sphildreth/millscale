@@ -73,6 +73,8 @@ each row names its own tests and commands.
 
 | DOC-OFFICE | DOCX/XLSX/PPTX expose a bounded preview | PARTIAL — text preview only; no thumbnail/layout | `work::read_text_preview` routes `.docx`/`.xlsx`/`.pptx` through `read_office_text`, which opens the ZIP, reads only `word/document.xml` / `xl/sharedStrings.xml` / `ppt/slides/slide1.xml` (4 MiB cap), extracts text runs, decodes basic XML entities and truncates at the preview limit. Tests: `work::tests::{office_text_preview_extracts_docx_runs, office_text_preview_extracts_xlsx_and_pptx_runs}`. Not implemented: thumbnails, page/sheet/slide rasterisation, images, formulas, comments. | 3f207ea |
 
+| VID-WEBM | WebM/VP9 thumbnails decode | VERIFIED for an 8-bit 4:2:0 fixture | `millscale-media/src/vp9.rs` detects a Matroska VP9 track, reads at most 64 packets/32 MiB, decodes with pure-Rust `vp9dec`, accepts only 8-bit 4:2:0 and returns a bounded YUV. `thumbnail` routes Matroska VP9 before the OxideAV generic path. Tests: `vp9::tests::recognises_and_decodes_vp9`, `tests/correctness.rs::webm_vp9_decodes`, updated `new_container_sniffing`; fixture `webm_vp9_320x180_1s.webm` generated with FFmpeg/libvpx at development time. | this change |
+
 | ID | Requirement | Status | Evidence | Commit(s) |
 |---|---|---|---|---|
 | F-A10 | File-op fidelity: mode, owner where permitted, times, xattrs, ACLs, hardlinks, symlinks, sparse, source preservation | VERIFIED | `ops.rs` tests: metadata round-trip, hardlinks, sparse, symlink, cross-device failure, ENOSPC/read-only; `security/OPERATIONS-AUDIT-2026-11-29.md` | earlier sessions + `e655622` |

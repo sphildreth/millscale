@@ -12,6 +12,7 @@ pub mod metrics;
 pub mod mp4_demux;
 pub mod mp4_h264;
 pub mod resize;
+mod vp9;
 
 use std::path::Path;
 
@@ -164,7 +165,14 @@ pub fn thumbnail(path: &Path, p: ThumbParams) -> Result<Thumb> {
             Err(_) => generic::decode_keyframe(path, container, p.position_pct)?,
         },
         Container::Asf => asf_wmv::decode_keyframe(path, p.position_pct)?,
-        Container::Matroska | Container::Avi | Container::MpegTs => {
+        Container::Matroska => {
+            if vp9::is_vp9(path)? {
+                vp9::decode(path, p.position_pct)?
+            } else {
+                generic::decode_keyframe(path, container, p.position_pct)?
+            }
+        }
+        Container::Avi | Container::MpegTs => {
             generic::decode_keyframe(path, container, p.position_pct)?
         }
         other => return Err(MediaError::Unsupported(format!("container {other:?}"))),

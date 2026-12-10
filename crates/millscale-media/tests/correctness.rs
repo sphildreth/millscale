@@ -489,6 +489,23 @@ fn mpegts_h264_decodes() {
 }
 
 #[test]
+fn webm_vp9_decodes() {
+    let t = thumbnail(
+        &fixtures().join("webm_vp9_320x180_1s.webm"),
+        ThumbParams {
+            width: 160,
+            height: 90,
+            position_pct: 25,
+        },
+    )
+    .expect("WebM/VP9");
+    assert_eq!((t.src_width, t.src_height), (320, 180));
+    assert!(t.codec.contains("VP9"), "{}", t.codec);
+    assert!(t.duration_ms >= 900, "duration {}", t.duration_ms);
+    assert!(t.rgb.as_chunks::<3>().0.windows(2).any(|w| w[0] != w[1]));
+}
+
+#[test]
 fn mov_h264_decodes() {
     let t = thumbnail(
         &fixtures().join("mov_h264_320x180_1s.mov"),
@@ -591,6 +608,10 @@ fn new_container_sniffing() {
     assert_eq!(
         sniff(&fixtures().join("ts_h264_320x180_1s.ts")).unwrap(),
         Container::MpegTs
+    );
+    assert_eq!(
+        sniff(&fixtures().join("webm_vp9_320x180_1s.webm")).unwrap(),
+        Container::Matroska
     );
     assert_eq!(
         sniff(&fixtures().join("mov_h264_320x180_1s.mov")).unwrap(),

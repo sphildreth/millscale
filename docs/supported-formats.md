@@ -53,7 +53,8 @@ a visible reason. EXIF orientation is applied before display.
 | ASF/WMV1 | Supported for keyframe thumbnails through a dedicated WMV1 picture-header path plus the MS-MPEG4 v3 macroblock layer. P pictures are not decoded (the thumbnail path only decodes keyframes); multi-slice and Advanced Intra Coding streams report an explicit error instead of a corrupt picture |
 | ASF/WMV3, VC-1 | Keyframe extraction verified against FFmpeg on public test samples at 50.9/50.1 dB PSNR (real samples are not redistributed); B-frames, interlaced and additional profiles remain outside the tested matrix |
 | MPEG-TS + H.264 | Supported: 188-byte packet sync detection, OxideAV MPEG-TS demuxer and the generic H.264 path; keyframe only |
-| WebM + VP8/VP9/AV1 | Not supported (no VP8/VP9/AV1 decoder in this build) |
+| WebM + VP9 | Supported: Matroska demux plus the pure-Rust `vp9dec` decoder; 8-bit 4:2:0, bounded packet read |
+| WebM + VP8/AV1 | Not supported (no VP8/AV1 decoder in this build) |
 | Fragmented MP4 | Not supported (explicit error) |
 
 Symbolic links are listed with their own type and are never followed by the media or

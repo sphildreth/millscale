@@ -18,6 +18,9 @@ in [`design/PACKAGING.md`](design/PACKAGING.md).
   live pyatspi client verified the application, pane rows and selection. Orca
   end-to-end testing remains open.
 
+- **WebM VP9 thumbnails.** WebM/VP9 keyframes decode through the pure-Rust
+  `vp9dec` decoder with a bounded packet read.
+
 - **Audio metadata in Quick Look.** Title, artist, album, duration and cover
   dimensions are shown beside the cover image.
 
