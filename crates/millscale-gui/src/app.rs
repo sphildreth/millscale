@@ -8805,6 +8805,14 @@ impl App {
         let area = c.workspace.inset(theme::GAP / 2);
         if area.w > 0 && area.h > 0 {
             self.layout.arrange(area, &mut panes, &mut divs, &mut path);
+            if self.rtl_layout() {
+                for (_, r) in &mut panes {
+                    r.x = area.x + area.w - (r.x - area.x) - r.w;
+                }
+                for (r, _) in &mut divs {
+                    r.x = area.x + area.w - (r.x - area.x) - r.w;
+                }
+            }
         }
         (panes, divs)
     }
@@ -9732,6 +9740,10 @@ impl App {
             let c = self.chrome();
             let path = path.clone();
             let area = c.workspace.inset(theme::GAP / 2);
+            let mut x = x;
+            if self.rtl_layout() {
+                x = area.x * 2 + area.w - x;
+            }
             self.layout.drag(&path, area, (x, y));
             self.invalidate_all();
             return;
@@ -18134,6 +18146,13 @@ mod tests {
         assert_eq!(rtl.workspace.x, 0);
         assert_eq!(rtl.workspace.w, ltr.workspace.w);
         assert!(app.rtl_layout());
+        app.set_preset(LayoutPreset::DualH);
+        let (rects, _) = app.pane_rects();
+        assert!(rects.len() >= 2);
+        assert!(
+            rects[0].1.x > rects[1].1.x,
+            "RTL should place the first pane on the right"
+        );
         app.cfg.language = "en".into();
         assert!(!app.rtl_layout());
     }
