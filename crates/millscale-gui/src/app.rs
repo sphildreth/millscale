@@ -16231,6 +16231,40 @@ impl App {
                 }
             })
             .collect();
+        let mut side_lists = Vec::new();
+        if let Some(tab) = self.active_tab() {
+            if tab.mode == Mode::Column {
+                for (path, rows) in &tab.ancestors {
+                    side_lists.push(crate::accessibility::PaneSnapshot {
+                        label: format!("Ancestor: {}", path.display()),
+                        rows: rows
+                            .iter()
+                            .take(crate::accessibility::MAX_ROWS)
+                            .map(|(name, _)| crate::accessibility::RowSnapshot {
+                                name: name.clone(),
+                                selected: false,
+                            })
+                            .collect(),
+                        selected: 0,
+                    });
+                }
+            }
+            if tab.group_by != crate::model::GroupBy::None {
+                side_lists.push(crate::accessibility::PaneSnapshot {
+                    label: "Groups".into(),
+                    rows: tab
+                        .groups
+                        .iter()
+                        .take(crate::accessibility::MAX_ROWS)
+                        .map(|(label, _, _)| crate::accessibility::RowSnapshot {
+                            name: label.clone(),
+                            selected: false,
+                        })
+                        .collect(),
+                    selected: 0,
+                });
+            }
+        }
         let sidebar = self
             .sidebar_layout()
             .into_iter()
@@ -16262,6 +16296,7 @@ impl App {
             sidebar,
             panes,
             active_pane: active_index,
+            side_lists,
             dialog,
         }
     }
@@ -17773,6 +17808,16 @@ mod tests {
         let right = app.list_rect(app.active);
         assert!(right.x > full.x, "current listing starts right of parent");
         assert!(right.w < full.w);
+        if let Some(tab) = app.active_tab_mut() {
+            tab.ancestors
+                .push((std::path::PathBuf::from("/"), vec![("etc".into(), 1)]));
+        }
+        let snap = app.accessibility_snapshot();
+        assert!(
+            snap.side_lists
+                .iter()
+                .any(|s| s.label.starts_with("Ancestor:"))
+        );
         // Back to detailed for the rest of the test environment.
         app.run_command(Cmd::ViewList);
         assert_eq!(app.active_tab().unwrap().mode, Mode::Detailed);

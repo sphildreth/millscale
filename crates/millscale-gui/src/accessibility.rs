@@ -30,6 +30,8 @@ pub struct Snapshot {
     pub sidebar: Vec<String>,
     pub panes: Vec<PaneSnapshot>,
     pub active_pane: usize,
+    /// Read-only lists that are not the main pane (ancestor columns, groups).
+    pub side_lists: Vec<PaneSnapshot>,
     pub dialog: Option<DialogSnapshot>,
 }
 
@@ -55,6 +57,8 @@ const STATUS: NodeId = NodeId(2);
 const DIALOG: NodeId = NodeId(3);
 const PANE_BASE: u64 = 100;
 const ROW_BASE: u64 = 10_000;
+const SIDE_BASE: u64 = 50_000;
+const SIDE_ROW_BASE: u64 = 60_000;
 
 /// A user action requested by assistive technology.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -220,6 +224,22 @@ pub fn build(s: &Snapshot) -> TreeUpdate {
     status.set_label(s.status.clone());
     nodes.push((STATUS, status));
 
+    for (si, side) in s.side_lists.iter().enumerate() {
+        let id = NodeId(SIDE_BASE + si as u64);
+        children.push(id);
+        let mut node = Node::new(Role::List);
+        node.set_label(side.label.clone());
+        let mut row_ids = Vec::new();
+        for (ri, row) in side.rows.iter().take(MAX_ROWS).enumerate() {
+            let rid = NodeId(SIDE_ROW_BASE + 1_000 * (si as u64 + 1) + ri as u64);
+            let mut r = Node::new(Role::ListItem);
+            r.set_label(row.name.clone());
+            nodes.push((rid, r));
+            row_ids.push(rid);
+        }
+        node.set_children(row_ids);
+        nodes.push((id, node));
+    }
     if let Some(dialog) = &s.dialog {
         let mut node = Node::new(Role::Dialog);
         node.set_label(dialog.title.clone());
@@ -263,6 +283,7 @@ mod tests {
                 selected: 0,
             }],
             active_pane: 0,
+            side_lists: vec![],
             dialog: None,
         }
     }
@@ -312,6 +333,37 @@ mod tests {
             .clone();
         assert_eq!(dialog.role(), Role::Dialog);
         assert_eq!(dialog.label(), Some("Confirm"));
+    }
+
+    #[test]
+    fn side_lists_get_their_own_read_only_nodes() {
+        let mut s = sample();
+        s.side_lists = vec![PaneSnapshot {
+            label: "Ancestor: /tmp".into(),
+            rows: vec![RowSnapshot {
+                name: "parent-item".into(),
+                selected: false,
+            }],
+            selected: 0,
+        }];
+        let update = build(&s);
+        let side = update
+            .nodes
+            .iter()
+            .find(|(id, _)| *id == NodeId(SIDE_BASE))
+            .unwrap()
+            .1
+            .clone();
+        assert_eq!(side.role(), Role::List);
+        assert_eq!(side.label(), Some("Ancestor: /tmp"));
+        let row = update
+            .nodes
+            .iter()
+            .find(|(id, _)| *id == NodeId(SIDE_ROW_BASE + 1_000))
+            .unwrap()
+            .1
+            .clone();
+        assert_eq!(row.label(), Some("parent-item"));
     }
 
     #[test]
