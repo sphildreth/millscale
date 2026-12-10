@@ -154,6 +154,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ### Fixed
 
+- **Settings overflow.** The settings body reserves the footer strip, clips
+  scrolled rows, and the General rows scroll with Up/Down instead of painting
+  past the dialog edge.
+
 - CI: the Fedora container installs `git`/`diffutils` before the gate, the fuzz
   smoke job installs the Wayland/xkbcommon headers, and a failed reproducible
   RPM build now prints its build log instead of only an exit code.

@@ -1205,6 +1205,8 @@ pub struct PaletteState {
 pub struct SettingsUi {
     pub cat: usize,
     pub focus: usize,
+    /// Vertical scroll for the category rows.
+    pub scroll: i32,
     /// Keyboard Shortcuts screen state.
     pub kb_sel: usize,
     pub kb_scroll: usize,
@@ -11862,14 +11864,19 @@ impl App {
                         (self.settings_ui.cat + 1) % cats.len()
                     };
                     self.settings_ui.focus = 0;
+                    self.settings_ui.scroll = 0;
                 }
                 _ if self.settings_ui.cat == KEYBOARD_CAT => {
                     self.keyboard_settings_key(sym, shift, ctrl, false);
                 }
-                KEY_UP => self.settings_ui.focus = self.settings_ui.focus.saturating_sub(1),
+                KEY_UP => {
+                    self.settings_ui.focus = self.settings_ui.focus.saturating_sub(1);
+                    self.settings_scroll_into_view();
+                }
                 KEY_DOWN => {
                     let n = settings_rows(self.settings_ui.cat).len();
                     self.settings_ui.focus = (self.settings_ui.focus + 1).min(n.saturating_sub(1));
+                    self.settings_scroll_into_view();
                 }
                 KEY_LEFT | KEY_RIGHT | KEY_RETURN | KEY_SPACE => {
                     let i = self.settings_ui.focus;
@@ -17841,6 +17848,28 @@ mod tests {
     }
 
     #[test]
+    fn settings_rows_stay_above_the_footer() {
+        for (w, h) in [(800, 600), (1708, 961)] {
+            let mut app = test_app(w, h);
+            app.settings_ui.cat = 0;
+            app.settings_ui.scroll = i32::MAX / 2;
+            let r = app.settings_rect();
+            let (_, rows, body) = app.settings_geometry(r);
+            assert!(!rows.is_empty());
+            for row in &rows {
+                assert!(
+                    row.bottom() <= body.bottom(),
+                    "row {:?} overflows body {:?} at {w}x{h}",
+                    row,
+                    body
+                );
+            }
+            assert!(body.bottom() <= r.bottom() - 56, "footer strip reserved");
+            assert!(rows.last().unwrap().bottom() <= body.bottom());
+        }
+    }
+
+    #[test]
     fn gallery_grouping_places_headers_and_hit_tests() {
         let mut app = test_app(900, 600);
         install_named_entries(&mut app, &["a.txt", "b.png", "c.mp3", "d.zip"]);
@@ -20713,6 +20742,7 @@ impl App {
             if rr.contains(x, y) {
                 self.settings_ui.cat = i;
                 self.settings_ui.focus = 0;
+                self.settings_ui.scroll = 0;
                 self.invalidate_all();
                 return;
             }
@@ -20823,23 +20853,59 @@ impl App {
         }
     }
 
+    fn settings_scroll_into_view(&mut self) {
+        let r = self.settings_rect();
+        let (_, _, body) = self.settings_geometry(r);
+        let step = 68;
+        let top = 76 + self.settings_ui.focus as i32 * step;
+        let view_h = body.h - 76 - 8;
+        let mut scroll = self.settings_ui.scroll.max(0);
+        if top < scroll {
+            scroll = top;
+        } else if top + 60 > scroll + view_h {
+            scroll = top + 60 - view_h;
+        }
+        let n = settings_rows(self.settings_ui.cat).len().max(1) as i32;
+        let max = (76 + n * step - body.h + 16).max(0);
+        self.settings_ui.scroll = scroll.clamp(0, max);
+    }
+
     pub fn settings_geometry(&self, r: Rect) -> (Vec<Rect>, Vec<Rect>, Rect) {
         let nav = Rect::new(r.x + 1, r.y + 56, 224, r.h - 57);
         let body = Rect::new(
             nav.right() + 20,
             r.y + 56,
             r.right() - nav.right() - 36,
-            r.h - 57,
+            r.h - 57 - 56,
         );
         let cats = settings_categories()
             .iter()
             .enumerate()
             .map(|(i, _)| Rect::new(nav.x + 10, nav.y + 14 + i as i32 * 42, nav.w - 20, 36))
             .collect();
-        let rows = settings_rows(self.settings_ui.cat)
+        let items = settings_rows(self.settings_ui.cat);
+        // Keep every row above the reserved footer. Eleven General rows do not
+        // fit at the nominal 68 px pitch on an 800x600 window; shrink the pitch
+        // instead of painting past the dialog edge.
+        let step = if items.is_empty() {
+            68
+        } else {
+            ((body.h - 92) / items.len() as i32).clamp(48, 68)
+        };
+        let n = items.len().max(1) as i32;
+        let max_scroll = (76 + n * step - body.h + 16).max(0);
+        let scroll = self.settings_ui.scroll.clamp(0, max_scroll);
+        let rows = items
             .iter()
             .enumerate()
-            .map(|(i, _)| Rect::new(body.x, body.y + 76 + i as i32 * 68, body.w, 60))
+            .map(|(i, _)| {
+                Rect::new(
+                    body.x,
+                    body.y + 76 + i as i32 * step - scroll,
+                    body.w,
+                    step - 8,
+                )
+            })
             .collect();
         (cats, rows, body)
     }

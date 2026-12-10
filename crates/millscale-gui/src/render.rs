@@ -3063,6 +3063,7 @@ fn draw_settings(app: &App, p: &mut Pen) {
         draw_keyboard_settings(app, p, body);
         return;
     }
+    p.clip(Rect::new(body.x, body.y + 70, body.w, (body.h - 70).max(1)));
     let items = settings_rows(app.settings_ui.cat);
     for (i, rr) in rows.iter().enumerate() {
         let item = &items[i];
@@ -3163,84 +3164,93 @@ fn draw_settings(app: &App, p: &mut Pen) {
     }
     // Contextual live previews/read-only information, never dead controls.
     let below = rows.last().map(|r| r.bottom() + 16).unwrap_or(body.y + 76);
-    match app.settings_ui.cat {
-        1 => {
-            let card = Rect::new(body.x, below, body.w, 116);
-            p.round(card, th::RADIUS, th::PANE);
-            p.stroke_round(card, th::RADIUS, th::BORDER, 1);
-            p.text(
-                p.m.type_.tiny,
-                true,
-                card.x + 16,
-                card.y + 22,
-                "LIVE PREVIEW",
-                th::TEXT_FAINT,
-            );
-            p.text(
-                p.m.type_.body,
-                true,
-                card.x + 16,
-                card.y + 48,
-                "The quick brown fox jumps over the lazy dog",
-                th::TEXT,
-            );
-            p.text(
-                p.m.type_.small,
-                false,
-                card.x + 16,
-                card.y + 68,
-                "Secondary metadata · 12 logical pixels",
-                th::TEXT_DIM,
-            );
-            let swatches = [
-                (th::WINDOW, "Window"),
-                (th::PANE, "Surface"),
-                (th::ELEVATED, "Raised"),
-                (th::SEL_ROW, "Selected"),
-                (th::ORANGE, "Accent"),
-            ];
-            let mut x = card.x + 16;
-            for (c, label) in swatches {
-                p.round(Rect::new(x, card.y + 82, 24, 18), th::RADIUS_SMALL, c);
-                p.stroke_round(
-                    Rect::new(x, card.y + 82, 24, 18),
-                    th::RADIUS_SMALL,
-                    th::BORDER,
-                    1,
-                );
+    let card_h = match app.settings_ui.cat {
+        1 => 116,
+        0 | 2 => 122,
+        _ => 0,
+    };
+    if card_h == 0 || below + card_h > body.bottom() {
+        // The footer owns the bottom strip; never paint the contextual card
+        // over it.
+    } else {
+        match app.settings_ui.cat {
+            1 => {
+                let card = Rect::new(body.x, below, body.w, 116);
+                p.round(card, th::RADIUS, th::PANE);
+                p.stroke_round(card, th::RADIUS, th::BORDER, 1);
                 p.text(
                     p.m.type_.tiny,
-                    false,
-                    x + 30,
-                    card.y + 96,
-                    label,
+                    true,
+                    card.x + 16,
+                    card.y + 22,
+                    "LIVE PREVIEW",
                     th::TEXT_FAINT,
                 );
-                x += p.width(p.m.type_.tiny, false, label) + 62;
+                p.text(
+                    p.m.type_.body,
+                    true,
+                    card.x + 16,
+                    card.y + 48,
+                    "The quick brown fox jumps over the lazy dog",
+                    th::TEXT,
+                );
+                p.text(
+                    p.m.type_.small,
+                    false,
+                    card.x + 16,
+                    card.y + 68,
+                    "Secondary metadata · 12 logical pixels",
+                    th::TEXT_DIM,
+                );
+                let swatches = [
+                    (th::WINDOW, "Window"),
+                    (th::PANE, "Surface"),
+                    (th::ELEVATED, "Raised"),
+                    (th::SEL_ROW, "Selected"),
+                    (th::ORANGE, "Accent"),
+                ];
+                let mut x = card.x + 16;
+                for (c, label) in swatches {
+                    p.round(Rect::new(x, card.y + 82, 24, 18), th::RADIUS_SMALL, c);
+                    p.stroke_round(
+                        Rect::new(x, card.y + 82, 24, 18),
+                        th::RADIUS_SMALL,
+                        th::BORDER,
+                        1,
+                    );
+                    p.text(
+                        p.m.type_.tiny,
+                        false,
+                        x + 30,
+                        card.y + 96,
+                        label,
+                        th::TEXT_FAINT,
+                    );
+                    x += p.width(p.m.type_.tiny, false, label) + 62;
+                }
             }
-        }
-        4 => {
-            let card = Rect::new(body.x, below, body.w, 96);
-            p.round(card, th::RADIUS, th::PANE);
-            p.stroke_round(card, th::RADIUS, th::BORDER, 1);
-            p.text(
-                p.m.type_.tiny,
-                true,
-                card.x + 16,
-                card.y + 22,
-                "CURRENTLY IMPLEMENTED",
-                th::TEXT_FAINT,
-            );
-            p.text_fit(
-                p.m.type_.small,
-                false,
-                card.x + 16,
-                card.y + 48,
-                "Images: JPEG, PNG, WebP, GIF, BMP, TIFF. Video: MP4, MKV, AVI, ASF/WMV2.",
-                card.w - 32,
-                th::TEXT,
-            );
-            p.text_fit(
+            4 => {
+                let card = Rect::new(body.x, below, body.w, 96);
+                p.round(card, th::RADIUS, th::PANE);
+                p.stroke_round(card, th::RADIUS, th::BORDER, 1);
+                p.text(
+                    p.m.type_.tiny,
+                    true,
+                    card.x + 16,
+                    card.y + 22,
+                    "CURRENTLY IMPLEMENTED",
+                    th::TEXT_FAINT,
+                );
+                p.text_fit(
+                    p.m.type_.small,
+                    false,
+                    card.x + 16,
+                    card.y + 48,
+                    "Images: JPEG, PNG, WebP, GIF, BMP, TIFF. Video: MP4, MKV, AVI, ASF/WMV2.",
+                    card.w - 32,
+                    th::TEXT,
+                );
+                p.text_fit(
                 p.m.type_.tiny,
                 false,
                 card.x + 16,
@@ -3249,74 +3259,74 @@ fn draw_settings(app: &App, p: &mut Pen) {
                 card.w - 32,
                 th::TEXT_DIM,
             );
-        }
-        5 => {
-            let card = Rect::new(body.x, below, body.w, 140);
-            p.round(card, th::RADIUS, th::PANE);
-            p.stroke_round(card, th::RADIUS, th::BORDER, 1);
-            p.text(
-                p.m.type_.tiny,
-                true,
-                card.x + 16,
-                card.y + 22,
-                "LIVE — MEASURED",
-                th::TEXT_FAINT,
-            );
-            let lines = [
-                format!(
-                    "thumbnail cache   {} entries · {:.0}/{:.0} MiB",
-                    app.cache_snap.entries,
-                    app.cache_snap.bytes as f64 / 1048576.0,
-                    app.cache_snap.budget as f64 / 1048576.0
-                ),
-                format!(
-                    "decoder workers   {} isolated processes (applies after restart)",
-                    app.cfg.workers
-                ),
-                format!(
-                    "content queue     {} pending · {} stale",
-                    app.content.queue_len(),
-                    app.content_snap.dropped_stale
-                ),
-                format!(
-                    "process memory    app {:.1} MiB · workers {:.1} MiB · aggregate {:.1} MiB",
-                    app.tel.rss_kb as f64 / 1024.0,
-                    app.tel.worker_rss_kb.saturating_sub(app.tel.rss_kb) as f64 / 1024.0,
-                    app.tel.worker_rss_kb as f64 / 1024.0
-                ),
-                format!(
-                    "worker faults     crashes {} · timeouts {} · restarts {}",
-                    app.tel.worker_crashes, app.tel.worker_timeouts, app.tel.worker_restarts
-                ),
-            ];
-            let mut y = card.y + 44;
-            for line in lines {
-                p.text_fit(
-                    p.m.type_.small,
-                    false,
-                    card.x + 16,
-                    y,
-                    &line,
-                    card.w - 32,
-                    th::TEXT_DIM,
-                );
-                y += 22;
             }
-        }
-        0 | 2 => {
-            let card = Rect::new(body.x, below, body.w, 122);
-            p.round(card, th::RADIUS, th::PANE);
-            p.stroke_round(card, th::RADIUS, th::BORDER, 1);
-            if app.settings_ui.cat == 0 {
+            5 => {
+                let card = Rect::new(body.x, below, body.w, 140);
+                p.round(card, th::RADIUS, th::PANE);
+                p.stroke_round(card, th::RADIUS, th::BORDER, 1);
                 p.text(
                     p.m.type_.tiny,
                     true,
                     card.x + 16,
                     card.y + 22,
-                    "READ-ONLY BUILD",
-                    th::ORANGE_TEXT,
+                    "LIVE — MEASURED",
+                    th::TEXT_FAINT,
                 );
-                p.text_fit(
+                let lines = [
+                    format!(
+                        "thumbnail cache   {} entries · {:.0}/{:.0} MiB",
+                        app.cache_snap.entries,
+                        app.cache_snap.bytes as f64 / 1048576.0,
+                        app.cache_snap.budget as f64 / 1048576.0
+                    ),
+                    format!(
+                        "decoder workers   {} isolated processes (applies after restart)",
+                        app.cfg.workers
+                    ),
+                    format!(
+                        "content queue     {} pending · {} stale",
+                        app.content.queue_len(),
+                        app.content_snap.dropped_stale
+                    ),
+                    format!(
+                        "process memory    app {:.1} MiB · workers {:.1} MiB · aggregate {:.1} MiB",
+                        app.tel.rss_kb as f64 / 1024.0,
+                        app.tel.worker_rss_kb.saturating_sub(app.tel.rss_kb) as f64 / 1024.0,
+                        app.tel.worker_rss_kb as f64 / 1024.0
+                    ),
+                    format!(
+                        "worker faults     crashes {} · timeouts {} · restarts {}",
+                        app.tel.worker_crashes, app.tel.worker_timeouts, app.tel.worker_restarts
+                    ),
+                ];
+                let mut y = card.y + 44;
+                for line in lines {
+                    p.text_fit(
+                        p.m.type_.small,
+                        false,
+                        card.x + 16,
+                        y,
+                        &line,
+                        card.w - 32,
+                        th::TEXT_DIM,
+                    );
+                    y += 22;
+                }
+            }
+            0 | 2 => {
+                let card = Rect::new(body.x, below, body.w, 122);
+                p.round(card, th::RADIUS, th::PANE);
+                p.stroke_round(card, th::RADIUS, th::BORDER, 1);
+                if app.settings_ui.cat == 0 {
+                    p.text(
+                        p.m.type_.tiny,
+                        true,
+                        card.x + 16,
+                        card.y + 22,
+                        "READ-ONLY BUILD",
+                        th::ORANGE_TEXT,
+                    );
+                    p.text_fit(
                     p.m.type_.small,
                     false,
                     card.x + 16,
@@ -3325,33 +3335,33 @@ fn draw_settings(app: &App, p: &mut Pen) {
                     card.w - 32,
                     th::TEXT,
                 );
-                p.text_fit(
-                    p.m.type_.small,
-                    false,
-                    card.x + 16,
-                    card.y + 68,
-                    "and permission changes stay disabled until the M3 safety milestone.",
-                    card.w - 32,
-                    th::TEXT,
-                );
-                p.text(
-                    p.m.type_.tiny,
-                    false,
-                    card.x + 16,
-                    card.y + 100,
-                    "Millscale 0.0.1 · pure Rust · no FFmpeg runtime · no external thumbnailer",
-                    th::TEXT_FAINT,
-                );
-            } else {
-                p.text(
-                    p.m.type_.tiny,
-                    true,
-                    card.x + 16,
-                    card.y + 22,
-                    "WORKSPACE MODEL",
-                    th::TEXT_FAINT,
-                );
-                p.text_fit(
+                    p.text_fit(
+                        p.m.type_.small,
+                        false,
+                        card.x + 16,
+                        card.y + 68,
+                        "and permission changes stay disabled until the M3 safety milestone.",
+                        card.w - 32,
+                        th::TEXT,
+                    );
+                    p.text(
+                        p.m.type_.tiny,
+                        false,
+                        card.x + 16,
+                        card.y + 100,
+                        "Millscale 0.0.1 · pure Rust · no FFmpeg runtime · no external thumbnailer",
+                        th::TEXT_FAINT,
+                    );
+                } else {
+                    p.text(
+                        p.m.type_.tiny,
+                        true,
+                        card.x + 16,
+                        card.y + 22,
+                        "WORKSPACE MODEL",
+                        th::TEXT_FAINT,
+                    );
+                    p.text_fit(
                     p.m.type_.small,
                     false,
                     card.x + 16,
@@ -3360,7 +3370,7 @@ fn draw_settings(app: &App, p: &mut Pen) {
                     card.w - 32,
                     th::TEXT,
                 );
-                p.text_fit(
+                    p.text_fit(
                     p.m.type_.small,
                     false,
                     card.x + 16,
@@ -3369,7 +3379,7 @@ fn draw_settings(app: &App, p: &mut Pen) {
                     card.w - 32,
                     th::TEXT,
                 );
-                p.text(
+                    p.text(
                     p.m.type_.tiny,
                     false,
                     card.x + 16,
@@ -3377,10 +3387,12 @@ fn draw_settings(app: &App, p: &mut Pen) {
                     "Default layout changes apply to new sessions; the current workspace is saved on exit.",
                     th::TEXT_FAINT,
                 );
+                }
             }
+            _ => {}
         }
-        _ => {}
     }
+    p.unclip();
 
     // Footer with live cache usage and a real close action.
     p.hline(r.x, r.bottom() - 48, r.w, th::BORDER);
