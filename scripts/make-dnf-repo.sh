@@ -8,7 +8,7 @@ cd "$(dirname "$0")/.."
 root=$(pwd)
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 out=${OUT:-"$root/dist/channels/dnf"}
-rpm=${RPM:-$(find "$root/dist/rpm-source" "$root/dist/repro" "$root/dist/release" -name "millscale-${version}-*.x86_64.rpm" 2>/dev/null | head -1)}
+rpm=${RPM:-$(find "$root/dist/rpm-source" "$root/dist/repro" "$root/dist/release" -name "millscale-${version}-*.x86_64.rpm" 2>/dev/null -print -quit)}
 [ -n "$rpm" ] && [ -f "$rpm" ] || { echo "make-dnf-repo: no RPM for $version" >&2; exit 2; }
 : "${GPG_KEY_ID:?set GPG_KEY_ID to the signing key}"
 command -v createrepo_c >/dev/null || { echo "install createrepo_c" >&2; exit 2; }

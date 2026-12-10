@@ -10,7 +10,7 @@ cd "$(dirname "$0")/.."
 root=$(pwd)
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 out=${OUT:-"$root/dist/channels/apt"}
-deb=${DEB:-$(find "$root/dist/deb-source" "$root/dist/deb" -name "millscale_${version}-*.deb" ! -name '*dbgsym*' 2>/dev/null | head -1)}
+deb=${DEB:-$(find "$root/dist/deb-source" "$root/dist/deb" -name "millscale_${version}-*.deb" ! -name '*dbgsym*' 2>/dev/null -print -quit)}
 [ -n "$deb" ] && [ -f "$deb" ] || { echo "make-apt-repo: no DEB for $version" >&2; exit 2; }
 : "${GPG_KEY_ID:?set GPG_KEY_ID to the signing key}"
 command -v apt-ftparchive >/dev/null || { echo "install apt-utils" >&2; exit 2; }
