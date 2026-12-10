@@ -51,8 +51,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
   clusters.
 
 - **RTL layout.** Arabic/Hebrew/Farsi/Urdu language codes mirror the sidebar,
-  pane order and status chips to the right side of the window, and right-align
-  file names in list, gallery and preview panes.
+  pane order, toolbar controls and status chips to the right side of the window,
+  and right-align file names in list, gallery and preview panes.
 
 - **Indic and Thai filename shaping.** Devanagari, Bengali, Tamil and Thai names
   are shaped with `harfrust` and their Noto faces when installed.

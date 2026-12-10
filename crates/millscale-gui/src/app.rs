@@ -13746,6 +13746,22 @@ impl App {
             rx -= bs + 4;
         }
         r.crumb = Rect::new(x, y, (rx - x).max(96), h);
+        if self.rtl_layout() {
+            let mirror = |rect: Rect| Rect::new(w - rect.x - rect.w, rect.y, rect.w, rect.h);
+            r.back = r.back.map(mirror);
+            r.fwd = r.fwd.map(mirror);
+            r.up = r.up.map(mirror);
+            r.home = r.home.map(mirror);
+            r.filter = r.filter.map(mirror);
+            r.search = r.search.map(mirror);
+            r.view_list = r.view_list.map(mirror);
+            r.view_grid = r.view_grid.map(mirror);
+            r.layout = r.layout.map(mirror);
+            r.palette = r.palette.map(mirror);
+            r.settings = r.settings.map(mirror);
+            r.menu = r.menu.map(mirror);
+            r.crumb = mirror(r.crumb);
+        }
         r
     }
 
@@ -18155,6 +18171,11 @@ mod tests {
         assert!(app.rtl_layout());
         app.set_preset(LayoutPreset::DualH);
         let (rects, _) = app.pane_rects();
+        let rtl_toolbar = app.toolbar_rects();
+        assert!(
+            rtl_toolbar.menu.unwrap().x < 100,
+            "RTL toolbar controls should mirror to the left"
+        );
         assert!(rects.len() >= 2);
         assert!(
             rects[0].1.x > rects[1].1.x,
