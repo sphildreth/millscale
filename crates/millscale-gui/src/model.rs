@@ -58,16 +58,22 @@ impl SortKey {
 pub enum Mode {
     Detailed,
     Thumbs,
+    Column,
 }
 
 impl Mode {
     pub fn from_u8(v: u8) -> Self {
-        if v == 1 { Mode::Thumbs } else { Mode::Detailed }
+        match v {
+            1 => Mode::Thumbs,
+            2 => Mode::Column,
+            _ => Mode::Detailed,
+        }
     }
     pub fn as_u8(self) -> u8 {
         match self {
             Mode::Detailed => 0,
             Mode::Thumbs => 1,
+            Mode::Column => 2,
         }
     }
 }
@@ -251,6 +257,9 @@ pub struct Tab {
     pub groups: Vec<(String, usize, usize)>,
     /// Persistent preview side panel for this tab.
     pub preview_pane: bool,
+    /// Parent-folder rows for column view; `None` until the worker replies.
+    pub parent_rows: Option<Vec<(String, u8)>>,
+    pub parent_nonce: u64,
     pub scroll: i64,
     /// Optional detailed-list name-column width in pixels.
     pub name_w: Option<i32>,
@@ -321,6 +330,8 @@ impl Tab {
             group_by: GroupBy::None,
             groups: Vec::new(),
             preview_pane: false,
+            parent_rows: None,
+            parent_nonce: 0,
             scroll: 0,
             name_w: None,
             col_w: [None; 3],

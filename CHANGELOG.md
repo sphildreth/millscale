@@ -12,6 +12,10 @@ in [`design/PACKAGING.md`](design/PACKAGING.md).
 
 ### Added
 
+- **Basic column view.** The command palette can show the parent folder beside
+  the current listing; clicking a parent directory navigates. Deeper ancestor
+  columns and tree view remain open.
+
 - **RTL filename display.** Hebrew/Arabic filenames in list/grid/preview labels
   are reordered with the Unicode Bidi Algorithm; shaping is still absent.
 

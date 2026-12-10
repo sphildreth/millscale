@@ -3137,6 +3137,7 @@ impl App {
             | Cmd::SelectAll
             | Cmd::ViewList
             | Cmd::ViewGrid
+            | Cmd::ViewColumns
             | Cmd::CycleGroupBy
             | Cmd::TogglePreviewPane
             | Cmd::ToggleHidden
@@ -3213,6 +3214,13 @@ impl App {
             Cmd::NewTab => self.new_tab_here(),
             Cmd::CloseTab => self.close_active_tab(),
             Cmd::SelectAll => self.select_all(),
+            Cmd::ViewColumns => {
+                if let Some(tab) = self.active_tab_mut() {
+                    tab.mode = Mode::Column;
+                }
+                self.request_parent_for_active();
+                self.invalidate_all();
+            }
             Cmd::CycleGroupBy => {
                 let mut label = String::new();
                 if let Some(tab) = self.active_tab_mut() {
@@ -5342,6 +5350,7 @@ impl App {
         // position in the new one and open an entry the user never clicked.
         self.last_click = None;
         self.scan_now(key, tab_gen, path);
+        self.request_parent(key);
         self.nav_t0 = Some(Instant::now());
         self.tel.listing_paint_ms = None;
         self.first_thumb_ms = None;
@@ -8894,7 +8903,17 @@ impl App {
         if preview && w > 520 {
             w = (w * 66) / 100;
         }
-        Rect::new(pr.x + 1, pr.y + top, w, pr.h - top - f - 1)
+        let mut x = pr.x + 1;
+        if self
+            .pane(id)
+            .is_some_and(|pane| pane.tab().mode == Mode::Column)
+            && w > 600
+        {
+            let left = (w * 40) / 100;
+            x += left + 1;
+            w -= left + 1;
+        }
+        Rect::new(x, pr.y + top, w, pr.h - top - f - 1)
     }
 
     /// Persistent preview panel to the right of the active pane's list when
@@ -8940,7 +8959,7 @@ impl App {
     /// Columns, cell width and row height for the pane's current mode.
     pub fn cell_metrics(&self, tab: &Tab, lr: Rect) -> (usize, i32, i32) {
         match tab.mode {
-            Mode::Detailed => (1, lr.w.max(1), self.metrics.row_h),
+            Mode::Detailed | Mode::Column => (1, lr.w.max(1), self.metrics.row_h),
             Mode::Thumbs => {
                 let (base_w, base_h) = tab.thumb_cell();
                 let cols = (lr.w / base_w).max(1) as usize;
@@ -9678,7 +9697,7 @@ impl App {
                     let tab = self.pane(id).map(|p| p.tab());
                     if let Some(t) = tab {
                         return match t.mode {
-                            Mode::Detailed => Hover::Row(t.key, item),
+                            Mode::Detailed | Mode::Column => Hover::Row(t.key, item),
                             Mode::Thumbs => Hover::Cell(t.key, item),
                         };
                     }
@@ -10130,6 +10149,9 @@ impl App {
                 return;
             }
             self.focus_pane(id);
+            if self.column_parent_click(id, x, y) {
+                return;
+            }
             let strip = self.tab_strip_rect(pr);
             if strip.contains(x, y) {
                 self.tab_click(id, x, y);
@@ -14458,7 +14480,7 @@ impl App {
                 continue;
             }
             match t.mode {
-                Mode::Detailed => {}
+                Mode::Detailed | Mode::Column => {}
                 Mode::Thumbs => {
                     let mut v = Vec::new();
                     self.window_items(*id, &mut v);
@@ -14930,6 +14952,13 @@ impl App {
                     // The percentage label is centred in the list body, so it
                     // must be repainted with the throttled progress update.
                     self.dirty_list_for(key);
+                }
+            }
+            Msg::Parent { key, nonce, result } => {
+                if let Some(tab) = self.tab_by_key_mut(key)
+                    && tab.parent_nonce == nonce
+                {
+                    tab.parent_rows = result.ok();
                 }
             }
             Msg::Text {
@@ -16107,6 +16136,70 @@ impl App {
             a11y.update(&snapshot);
             a11y.set_bounds(self.x.w, self.x.h);
         }
+    }
+
+    fn request_parent_for_active(&mut self) {
+        let Some(key) = self.active_tab().map(|t| t.key) else {
+            return;
+        };
+        self.request_parent(key);
+    }
+
+    fn request_parent(&mut self, key: TabId) {
+        let Some(tab) = self.tab_by_key(key) else {
+            return;
+        };
+        if tab.mode != Mode::Column {
+            return;
+        }
+        let Some(parent) = tab.cwd.parent().map(|p| p.to_path_buf()) else {
+            return;
+        };
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(1);
+        if let Some(tab) = self.tab_by_key_mut(key) {
+            tab.parent_nonce = nonce;
+            tab.parent_rows = None;
+        }
+        let _ = self.work.parent(key, nonce, parent);
+    }
+
+    fn column_parent_click(&mut self, id: PaneId, x: i32, y: i32) -> bool {
+        let Some(tab) = self.pane(id).map(|p| p.tab()) else {
+            return false;
+        };
+        if tab.mode != Mode::Column {
+            return false;
+        }
+        let full = self.full_list_rect(id);
+        let right = self.list_rect(id);
+        if x < full.x || x >= right.x || y < full.y + 28 || y >= full.bottom() {
+            return false;
+        }
+        let row = ((y - (full.y + 28)) / 23) as usize;
+        let Some((name, dtype)) = tab.parent_rows.as_ref().and_then(|r| r.get(row)).cloned() else {
+            return false;
+        };
+        if dtype != 1 {
+            return false;
+        }
+        let Some(parent) = tab.cwd.parent() else {
+            return false;
+        };
+        let path = parent.join(name);
+        self.navigate_to_pane(id, path);
+        true
+    }
+
+    pub fn full_list_rect(&self, id: PaneId) -> Rect {
+        let Some(pr) = self.pane_rect(id) else {
+            return Rect::ZERO;
+        };
+        let top = theme::TAB_H + theme::CRUMB_H;
+        let f = self.footer_h();
+        Rect::new(pr.x + 1, pr.y + top, pr.w - 2, pr.h - top - f - 1)
     }
 
     fn current_session(&self) -> Session {
@@ -17327,6 +17420,21 @@ mod tests {
         item.device_mount = mount.map(PathBuf::from);
         item.device_eject = eject;
         item
+    }
+
+    #[test]
+    fn column_view_reserves_a_parent_column() {
+        let mut app = test_app(900, 600);
+        install_many_entries(&mut app, 2);
+        app.run_command(Cmd::ViewColumns);
+        assert_eq!(app.active_tab().unwrap().mode, Mode::Column);
+        let full = app.full_list_rect(app.active);
+        let right = app.list_rect(app.active);
+        assert!(right.x > full.x, "current listing starts right of parent");
+        assert!(right.w < full.w);
+        // Back to detailed for the rest of the test environment.
+        app.run_command(Cmd::ViewList);
+        assert_eq!(app.active_tab().unwrap().mode, Mode::Detailed);
     }
 
     #[test]

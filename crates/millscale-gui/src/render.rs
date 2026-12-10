@@ -1571,6 +1571,7 @@ fn draw_pane(app: &App, p: &mut Pen, id: PaneId, pr: Rect) {
         } else {
             match tab.mode {
                 Mode::Detailed => draw_detailed(app, p, id, lr),
+                Mode::Column => draw_columns(app, p, id, lr),
                 Mode::Thumbs => draw_grid(app, p, id, lr),
             }
         }
@@ -1599,6 +1600,70 @@ fn draw_state_message(p: &mut Pen, lr: Rect, icon: Icon, title: &str, sub: &str,
         sub,
         th::TEXT_FAINT,
     );
+}
+
+fn draw_columns(app: &App, p: &mut Pen, id: PaneId, lr: Rect) {
+    let Some(tab) = app.pane(id).map(|pane| pane.tab()) else {
+        return;
+    };
+    let full = app.full_list_rect(id);
+    let left = Rect::new(full.x, full.y, (lr.x - full.x - 1).max(1), full.h);
+    p.rect(left, th::PANE_ALT);
+    p.vline(left.right(), left.y, left.h, th::BORDER);
+    p.text(
+        p.m.type_.tiny,
+        true,
+        left.x + 8,
+        left.y + 18,
+        "PARENT",
+        th::TEXT_FAINT,
+    );
+    let row_h = 23;
+    let mut y = left.y + 28;
+    if let Some(rows) = &tab.parent_rows {
+        for (name, dtype) in rows {
+            if y + row_h > left.bottom() {
+                break;
+            }
+            let base = p.base(Rect::new(left.x, y, left.w, row_h), p.m.type_.small);
+            p.icon(
+                if *dtype == 1 {
+                    Icon::Folder
+                } else {
+                    Icon::File
+                },
+                left.x + 6,
+                y + 3,
+                16,
+                if *dtype == 1 {
+                    th::C_DIR
+                } else {
+                    th::TEXT_FAINT
+                },
+            );
+            p.text_fit(
+                p.m.type_.small,
+                false,
+                left.x + 28,
+                base,
+                &crate::model::visual_text(name),
+                left.w - 34,
+                if *dtype == 1 { th::TEXT } else { th::TEXT_DIM },
+            );
+            y += row_h;
+        }
+    } else {
+        p.text_fit(
+            p.m.type_.small,
+            false,
+            left.x + 8,
+            left.y + 40,
+            "Loading parent…",
+            left.w - 16,
+            th::TEXT_DIM,
+        );
+    }
+    draw_detailed(app, p, id, lr);
 }
 
 fn draw_detailed(app: &App, p: &mut Pen, id: PaneId, lr: Rect) {
@@ -2498,6 +2563,7 @@ fn command_icon(cmd: commands::Cmd) -> Icon {
         CloseTab | Dismiss => Icon::Close,
         SelectAll => Icon::Check,
         ToggleHidden | TogglePreviewPane => Icon::Eye,
+        ViewColumns => Icon::Columns,
         CycleGroupBy => Icon::Columns,
         Refresh => Icon::Refresh,
         Properties | ToggleDiagnostics | About => Icon::Info,

@@ -89,6 +89,8 @@ each row names its own tests and commands.
 
 | TEXT-BIDI | RTL filenames are reordered for display | PARTIAL for MS-33 — bidi only; shaping/IME/localization absent | `model::visual_text` applies `unicode-bidi` `reorder_line` to valid UTF-8 names with RTL levels and is used by detailed, grid and preview-pane labels. Test `rtl_names_are_reordered_for_display` covers Hebrew and mixed Latin/Hebrew. Not implemented: Arabic joining/shaping (letters render isolated), bidi in text fields/cursor movement, RTL layout mirroring, IME. | 7d427e7 |
 
+| VIEW-COLUMN | Column view shows a navigable parent/current hierarchy | PARTIAL for MS-35 — immediate parent column only; tree/gallery absent | `Mode::Column` splits the list area 40/60; `view.columns` sets the mode, `load_tab` requests the immediate parent's entries through `Work::parent`/`Work::read_parent_rows` (10,000-entry cap, name-sorted), and `draw_columns` renders the parent column with `draw_detailed` for the current listing. Clicking a parent directory navigates via `column_parent_click`. Tests: `app::tests::column_view_reserves_a_parent_column`, `work::tests::parent_rows_are_name_sorted_and_bounded`. Not implemented: multiple ancestor columns, tree view, column-specific keyboard focus, gallery grouping, 100k paint/a11y. | this change |
+
 | ID | Requirement | Status | Evidence | Commit(s) |
 |---|---|---|---|---|
 | F-A10 | File-op fidelity: mode, owner where permitted, times, xattrs, ACLs, hardlinks, symlinks, sparse, source preservation | VERIFIED | `ops.rs` tests: metadata round-trip, hardlinks, sparse, symlink, cross-device failure, ENOSPC/read-only; `security/OPERATIONS-AUDIT-2026-11-29.md` | earlier sessions + `e655622` |

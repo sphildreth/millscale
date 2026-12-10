@@ -43,6 +43,11 @@ pub enum Msg {
         path: PathBuf,
         result: Result<(String, bool), String>,
     },
+    Parent {
+        key: u64,
+        nonce: u64,
+        result: Result<Vec<(String, u8)>, String>,
+    },
     Bookmarks {
         generation: u64,
         items: Vec<(usize, bool)>,
@@ -131,6 +136,11 @@ enum AuxReq {
     Admin {
         id: u64,
         request: crate::admin::Request,
+    },
+    Parent {
+        key: u64,
+        nonce: u64,
+        path: PathBuf,
     },
 }
 
@@ -665,6 +675,12 @@ impl Work {
                                         return;
                                     }
                                 }
+                                AuxReq::Parent { key, nonce, path } => {
+                                    let result = read_parent_rows(&path);
+                                    if tx.send(Msg::Parent { key, nonce, result }).is_err() {
+                                        return;
+                                    }
+                                }
                                 AuxReq::Admin { id, request } => {
                                     let label = request.label.clone();
                                     let result = crate::admin::run(&request).map(Box::new);
@@ -794,6 +810,12 @@ impl Work {
     /// is in flight; a slow mount therefore delays only the sidebar contents,
     /// never input or first paint.
     /// Submit one PolicyKit-authorized operation. The caller enforces one-at-a-time.
+    pub fn parent(&self, key: u64, nonce: u64, path: PathBuf) -> bool {
+        self.aux_tx
+            .send(AuxReq::Parent { key, nonce, path })
+            .is_ok()
+    }
+
     pub fn admin(&self, id: u64, request: crate::admin::Request) -> bool {
         self.aux_tx.send(AuxReq::Admin { id, request }).is_ok()
     }
@@ -922,6 +944,23 @@ fn stat_batch(dir: &Arc<PathBuf>, items: &[(u32, Box<[u8]>)]) -> Vec<StatRow> {
 }
 
 // ---------------------------------------------------------------- preview
+
+fn read_parent_rows(path: &Path) -> Result<Vec<(String, u8)>, String> {
+    let rd = std::fs::read_dir(path).map_err(|e| e.to_string())?;
+    let mut rows = Vec::new();
+    for entry in rd.take(10_000) {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let name = entry.file_name();
+        let name = String::from_utf8_lossy(name.as_encoded_bytes()).into_owned();
+        if name.is_empty() || name == "." || name == ".." {
+            continue;
+        }
+        let dtype = entry.file_type().map(|t| t.is_dir()).unwrap_or(false) as u8;
+        rows.push((name, dtype));
+    }
+    rows.sort_by(|a, b| crate::model::cmp_ci(a.0.as_bytes(), b.0.as_bytes()));
+    Ok(rows)
+}
 
 /// Read at most `max_bytes` from the head of a regular file and return it as
 /// lossy UTF-8. Rejects binary content rather than spraying control bytes into
@@ -1347,6 +1386,25 @@ mod tests {
             );
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parent_rows_are_name_sorted_and_bounded() {
+        let dir = std::env::temp_dir().join(format!(
+            "ms-parent-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        std::fs::write(dir.join("file.txt"), b"x").unwrap();
+        let rows = read_parent_rows(&dir).unwrap();
+        assert!(rows.iter().any(|(n, d)| n == "sub" && *d == 1));
+        assert!(rows.iter().any(|(n, d)| n == "file.txt" && *d == 0));
+        assert!(rows.windows(2).all(|w| w[0].0 <= w[1].0));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

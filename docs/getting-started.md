@@ -94,6 +94,10 @@ remembered per tab.
   display-scale multiplier used for physical thumbnail requests.
 - Each pane keeps its own mode and size. Four panes can show four different
   thumbnail sizes and sort orders at once.
+- **Column view** (command palette: `view.columns`) shows the parent folder in
+  a left column and the current folder on the right. Click a directory in the
+  parent column to navigate to it. This is a two-column slice; deeper ancestor
+  columns are not drawn yet.
 - **Group by…** (command palette: `view.group_by`) cycles type, date and size
   grouping. In detailed list a labelled 88px section gutter shows each group;
   the active sort order is preserved inside a group. Grouping is a detailed-list
