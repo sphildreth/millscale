@@ -1672,32 +1672,50 @@ fn draw_columns(app: &App, p: &mut Pen, id: PaneId, lr: Rect) {
         return;
     };
     let full = app.full_list_rect(id);
-    let left = Rect::new(full.x, full.y, (lr.x - full.x - 1).max(1), full.h);
-    p.rect(left, th::PANE_ALT);
-    p.vline(left.right(), left.y, left.h, th::BORDER);
-    p.text(
-        p.m.type_.tiny,
-        true,
-        left.x + 8,
-        left.y + 18,
-        "PARENT",
-        th::TEXT_FAINT,
-    );
-    let row_h = 23;
-    let mut y = left.y + 28;
-    if let Some(rows) = &tab.parent_rows {
+    let n = tab.ancestors.len().max(1);
+    let col_w = (full.w / (n as i32 + 1)).max(1);
+    for i in 0..n {
+        let x = full.x + i as i32 * col_w;
+        let col = Rect::new(x, full.y, col_w - 1, full.h);
+        p.rect(col, th::PANE_ALT);
+        p.vline(col.right(), col.y, col.h, th::BORDER);
+        let (path, rows) = if let Some((path, rows)) = tab.ancestors.get(i) {
+            (path.display().to_string(), rows)
+        } else if let Some(rows) = tab.parent_rows.as_ref() {
+            (
+                tab.cwd
+                    .parent()
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_default(),
+                rows,
+            )
+        } else {
+            (String::new(), &Vec::new())
+        };
+        if !path.is_empty() {
+            p.text_fit(
+                p.m.type_.tiny,
+                true,
+                col.x + 8,
+                col.y + 18,
+                &path,
+                col.w - 16,
+                th::TEXT_FAINT,
+            );
+        }
+        let mut y = col.y + 28;
         for (name, dtype) in rows {
-            if y + row_h > left.bottom() {
+            if y + 23 > col.bottom() {
                 break;
             }
-            let base = p.base(Rect::new(left.x, y, left.w, row_h), p.m.type_.small);
+            let base = p.base(Rect::new(col.x, y, col.w, 23), p.m.type_.small);
             p.icon(
                 if *dtype == 1 {
                     Icon::Folder
                 } else {
                     Icon::File
                 },
-                left.x + 6,
+                col.x + 6,
                 y + 3,
                 16,
                 if *dtype == 1 {
@@ -1709,24 +1727,14 @@ fn draw_columns(app: &App, p: &mut Pen, id: PaneId, lr: Rect) {
             p.text_fit(
                 p.m.type_.small,
                 false,
-                left.x + 28,
+                col.x + 28,
                 base,
                 &crate::model::visual_text(name),
-                left.w - 34,
+                col.w - 34,
                 if *dtype == 1 { th::TEXT } else { th::TEXT_DIM },
             );
-            y += row_h;
+            y += 23;
         }
-    } else {
-        p.text_fit(
-            p.m.type_.small,
-            false,
-            left.x + 8,
-            left.y + 40,
-            "Loading parent…",
-            left.w - 16,
-            th::TEXT_DIM,
-        );
     }
     draw_detailed(app, p, id, lr);
 }

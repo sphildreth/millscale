@@ -271,6 +271,8 @@ pub struct Tab {
     /// Parent-folder rows for column view; `None` until the worker replies.
     pub parent_rows: Option<Vec<(String, u8)>>,
     pub parent_nonce: u64,
+    /// Ancestor columns for column view: `(path, rows)`, root first.
+    pub ancestors: Vec<(PathBuf, Vec<(String, u8)>)>,
     /// Loaded children for expanded tree directories.
     pub tree_children: std::collections::HashMap<PathBuf, Vec<(String, u8)>>,
     pub tree_expanded: std::collections::BTreeSet<PathBuf>,
@@ -349,6 +351,7 @@ impl Tab {
             preview_pane: false,
             parent_rows: None,
             parent_nonce: 0,
+            ancestors: Vec::new(),
             tree_children: std::collections::HashMap::new(),
             tree_expanded: std::collections::BTreeSet::new(),
             tree_rows: Vec::new(),

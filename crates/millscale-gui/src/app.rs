@@ -8922,12 +8922,12 @@ impl App {
             w = (w * 66) / 100;
         }
         let mut x = pr.x + 1;
-        if self
-            .pane(id)
-            .is_some_and(|pane| pane.tab().mode == Mode::Column)
+        if let Some(tab) = self.pane(id).map(|pane| pane.tab())
+            && tab.mode == Mode::Column
             && w > 600
         {
-            let left = (w * 40) / 100;
+            let n = tab.ancestors.len().max(1) as i32;
+            let left = w / (n + 1);
             x += left + 1;
             w -= left + 1;
         }
@@ -15086,6 +15086,24 @@ impl App {
                     self.dirty_list_for(key);
                 }
             }
+            Msg::Ancestors { key, nonce, rows } => {
+                if let Some(tab) = self.tab_by_key_mut(key)
+                    && tab.parent_nonce == nonce
+                {
+                    tab.ancestors = tab
+                        .cwd
+                        .ancestors()
+                        .skip(1)
+                        .take(rows.len())
+                        .map(|p| p.to_path_buf())
+                        .collect::<Vec<_>>()
+                        .into_iter()
+                        .rev()
+                        .zip(rows)
+                        .collect();
+                }
+                self.invalidate_all();
+            }
             Msg::Children {
                 key,
                 nonce,
@@ -15100,13 +15118,6 @@ impl App {
                     tab.rebuild_tree();
                 }
                 self.invalidate_all();
-            }
-            Msg::Parent { key, nonce, result } => {
-                if let Some(tab) = self.tab_by_key_mut(key)
-                    && tab.parent_nonce == nonce
-                {
-                    tab.parent_rows = result.ok();
-                }
             }
             Msg::Text {
                 key,
@@ -16188,17 +16199,35 @@ impl App {
             .filter_map(|id| self.pane(*id))
             .map(|pane| {
                 let tab = pane.tab();
-                let rows = (0..tab.len())
-                    .take(crate::accessibility::MAX_ROWS)
-                    .map(|i| crate::accessibility::RowSnapshot {
-                        name: String::from_utf8_lossy(tab.raw_name(i)).into_owned(),
-                        selected: tab.selected.contains(&tab.entry(i)),
-                    })
-                    .collect();
+                let (rows, selected) = if tab.mode == Mode::Tree {
+                    (
+                        tab.tree_rows
+                            .iter()
+                            .take(crate::accessibility::MAX_ROWS)
+                            .enumerate()
+                            .map(|(i, row)| crate::accessibility::RowSnapshot {
+                                name: row.name.clone(),
+                                selected: i == tab.tree_sel,
+                            })
+                            .collect(),
+                        tab.tree_sel,
+                    )
+                } else {
+                    (
+                        (0..tab.len())
+                            .take(crate::accessibility::MAX_ROWS)
+                            .map(|i| crate::accessibility::RowSnapshot {
+                                name: String::from_utf8_lossy(tab.raw_name(i)).into_owned(),
+                                selected: tab.selected.contains(&tab.entry(i)),
+                            })
+                            .collect(),
+                        tab.sel,
+                    )
+                };
                 crate::accessibility::PaneSnapshot {
                     label: format!("Pane: {}", tab.cwd.display()),
                     rows,
-                    selected: tab.sel,
+                    selected,
                 }
             })
             .collect();
@@ -16251,15 +16280,25 @@ impl App {
                 let Some(&id) = leaves.get(p) else { return };
                 self.active = id;
                 let click = matches!(action, Request::ClickRow(..));
+                let mut tree = false;
                 if let Some(tab) = self.active_tab_mut()
                     && tab.len() > 0
                 {
-                    tab.sel = r.min(tab.len() - 1);
-                    tab.select_cursor();
+                    if tab.mode == Mode::Tree {
+                        tree = true;
+                        tab.tree_sel = r.min(tab.tree_rows.len().saturating_sub(1));
+                    } else {
+                        tab.sel = r.min(tab.len() - 1);
+                        tab.select_cursor();
+                    }
                 }
                 self.invalidate_all();
                 if click {
-                    self.activate_selection();
+                    if tree {
+                        self.tree_activate();
+                    } else {
+                        self.activate_selection();
+                    }
                 }
             }
         }
@@ -16395,9 +16434,16 @@ impl App {
         if tab.mode != Mode::Column {
             return;
         }
-        let Some(parent) = tab.cwd.parent().map(|p| p.to_path_buf()) else {
+        let paths: Vec<PathBuf> = tab
+            .cwd
+            .ancestors()
+            .skip(1)
+            .take(3)
+            .map(|p| p.to_path_buf())
+            .collect();
+        if paths.is_empty() {
             return;
-        };
+        }
         let nonce = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_nanos() as u64)
@@ -16405,8 +16451,9 @@ impl App {
         if let Some(tab) = self.tab_by_key_mut(key) {
             tab.parent_nonce = nonce;
             tab.parent_rows = None;
+            tab.ancestors.clear();
         }
-        let _ = self.work.parent(key, nonce, parent);
+        let _ = self.work.ancestors(key, nonce, paths);
     }
 
     fn column_parent_click(&mut self, id: PaneId, x: i32, y: i32) -> bool {
@@ -16421,18 +16468,27 @@ impl App {
         if x < full.x || x >= right.x || y < full.y + 28 || y >= full.bottom() {
             return false;
         }
+        let n = tab.ancestors.len().max(1) as i32;
+        let col_w = (full.w / (n + 1)).max(1);
+        let col = ((x - full.x) / col_w).clamp(0, n - 1) as usize;
         let row = ((y - (full.y + 28)) / 23) as usize;
-        let Some((name, dtype)) = tab.parent_rows.as_ref().and_then(|r| r.get(row)).cloned() else {
+        let (base, rows) = if let Some((path, rows)) = tab.ancestors.get(col) {
+            (path.clone(), rows)
+        } else if let Some(rows) = tab.parent_rows.as_ref() {
+            let Some(parent) = tab.cwd.parent() else {
+                return false;
+            };
+            (parent.to_path_buf(), rows)
+        } else {
+            return false;
+        };
+        let Some((name, dtype)) = rows.get(row).cloned() else {
             return false;
         };
         if dtype != 1 {
             return false;
         }
-        let Some(parent) = tab.cwd.parent() else {
-            return false;
-        };
-        let path = parent.join(name);
-        self.navigate_to_pane(id, path);
+        self.navigate_to_pane(id, base.join(name));
         true
     }
 
@@ -17673,8 +17729,15 @@ mod tests {
         let tab = app.active_tab().unwrap();
         assert_eq!(tab.mode, Mode::Tree);
         assert_eq!(tab.tree_rows.len(), 3);
-        app.run_command(Cmd::ViewTree);
-        assert_eq!(app.active_tab().unwrap().mode, Mode::Tree);
+        let snap = app.accessibility_snapshot();
+        assert_eq!(snap.panes[0].rows.len(), 3);
+        assert!(snap.panes[0].rows[0].selected);
+        let (tx, rx) = std::sync::mpsc::channel();
+        tx.send(crate::accessibility::Request::FocusRow(0, 2))
+            .unwrap();
+        app.a11y_actions = Some(rx);
+        app.update_accessibility();
+        assert_eq!(app.active_tab().unwrap().tree_sel, 2);
         app.run_command(Cmd::ViewList);
         assert_eq!(app.active_tab().unwrap().mode, Mode::Detailed);
     }

@@ -99,9 +99,8 @@ remembered per tab.
   `Enter`/chevron toggles a folder, and `Enter` on a file opens it with the
   desktop association. Children are loaded on demand (recursive to eight levels).
 - **Column view** (command palette: `view.columns`) shows the parent folder in
-  a left column and the current folder on the right. Click a directory in the
-  parent column to navigate to it. This is a two-column slice; deeper ancestor
-  columns are not drawn yet.
+  up to three ancestor folders on the left and the current folder on the right.
+  Click a directory in any ancestor column to navigate to it.
 - **Group by…** (command palette: `view.group_by`) cycles type, date and size
   grouping. The detailed list shows a labelled 88px section gutter; the
   thumbnail gallery starts a new row per group with a header band. The active

@@ -17,9 +17,9 @@ in [`design/PACKAGING.md`](design/PACKAGING.md).
   and `Enter` opens a selected file with the desktop association. Deeper column
   views remain open.
 
-- **Basic column view.** The command palette can show the parent folder beside
-  the current listing; clicking a parent directory navigates. Deeper ancestor
-  columns and tree view remain open.
+- **Column view.** The command palette can show up to three ancestor folders
+  beside the current listing; clicking a directory in any ancestor column
+  navigates to it.
 
 - **RTL filename display.** Hebrew/Arabic filenames in list/grid/preview labels
   are reordered with the Unicode Bidi Algorithm; shaping is still absent.
