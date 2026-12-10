@@ -99,7 +99,7 @@ each row names its own tests and commands.
 
 | TEXT-FALLBACK | CJK and emoji filenames render with installed fallback fonts | PARTIAL for MS-33 — fallback raster only; shaping/localization absent | `Fonts` loads Noto Sans CJK (TTC) and Noto Emoji when present; `glyph()` falls back when the primary face has no glyph, so widths and drawing use the fallback. Test `cjk_and_emoji_fall_back_to_installed_fonts` checks positive advances for 中文 and 🙂. Not verified: color emoji (NotoColorEmoji CBDT) and CJK shaping/variation selectors. | 9314f50 |
 
-| TEXT-FILTER | Pane filtering is Unicode case-insensitive | PARTIAL for MS-33 — filter only; IME/localization absent | `model::contains_ci` uses Unicode lowercase for valid UTF-8 haystack/needle and keeps the byte-wise ASCII path for invalid UTF-8; `rebuild_view` applies it to the lowercased filter. Test `pane_filter_is_unicode_case_insensitive` covers `яБЛОКО`/`ЁЖ` against Cyrillic names. Docs `docs/search.md`. Not implemented: locale-specific collation/transliteration, IME, localization. | this change |
+| TEXT-FILTER | Pane filtering is Unicode case-insensitive | PARTIAL for MS-33 — filter only; IME/localization absent | `model::contains_ci` uses Unicode lowercase for valid UTF-8 haystack/needle and keeps the byte-wise ASCII path for invalid UTF-8; `rebuild_view` applies it to the lowercased filter. Test `pane_filter_is_unicode_case_insensitive` covers `яБЛОКО`/`ЁЖ` against Cyrillic names. Docs `docs/search.md`. Not implemented: locale-specific collation/transliteration, IME, localization. | 6dad279 |
 
 | ID | Requirement | Status | Evidence | Commit(s) |
 |---|---|---|---|---|
