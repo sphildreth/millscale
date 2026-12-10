@@ -688,7 +688,7 @@ fn draw_tooltip(app: &App, p: &mut Pen) {
     let mut reason: Option<String> = None;
     match app.hover {
         Hover::Tool(tool) => {
-            label = Some(tool_label(tool).to_string());
+            label = Some(crate::i18n::tr(&app.cfg.language, tool_label(tool)));
             hint = tool_command(tool)
                 .map(|c| app.shortcut_text(c))
                 .unwrap_or_default();
@@ -2569,9 +2569,18 @@ fn draw_status(app: &App, p: &mut Pen) {
     };
     let tpack_w = p.width(p.m.type_.small, false, &tchip) + 20;
     let diag = if app.content.queue_len() > 0 {
-        format!("working · {} queued", app.content.queue_len())
+        if crate::i18n::normalize(&app.cfg.language) == "de" {
+            format!(
+                "{} · {} {}",
+                crate::i18n::tr(&app.cfg.language, "working"),
+                app.content.queue_len(),
+                crate::i18n::tr(&app.cfg.language, "queued")
+            )
+        } else {
+            format!("working · {} queued", app.content.queue_len())
+        }
     } else {
-        "idle".to_string()
+        crate::i18n::tr(&app.cfg.language, "idle")
     };
     let dw = p.width(p.m.type_.small, false, &diag) + 26;
     let rtl = app.rtl_layout();

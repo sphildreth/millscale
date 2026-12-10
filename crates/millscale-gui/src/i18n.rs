@@ -54,6 +54,22 @@ fn german(key: &str) -> Option<&'static str> {
         "Keyboard Shortcuts" => "Tastenkürzel",
         "Media" => "Medien",
         "Performance" => "Leistung",
+        "Back" => "Zurück",
+        "Forward" => "Vorwärts",
+        "Parent folder" => "Übergeordneter Ordner",
+        "Home folder" => "Persönlicher Ordner",
+        "Filter this pane" => "Diesen Bereich filtern",
+        "Find files and folders" => "Dateien und Ordner suchen",
+        "Detailed list" => "Detaillierte Liste",
+        "Thumbnail gallery" => "Miniaturansicht",
+        "Layout and panes" => "Layout und Bereiche",
+        "Command palette" => "Befehlspalette",
+        "Settings" => "Einstellungen",
+        "Application menu" => "Anwendungsmenü",
+        "Edit path" => "Pfad bearbeiten",
+        "idle" => "bereit",
+        "working" => "arbeitet",
+        "queued" => "in Warteschlange",
         "Startup, navigation and shell elements. Changes take effect immediately." => {
             "Start, Navigation und Oberflächenelemente. Änderungen wirken sofort."
         }
