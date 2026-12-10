@@ -1817,21 +1817,25 @@ fn draw_name(
     raw: &str,
     max_w: i32,
     color: Px,
+    right_align: bool,
 ) {
     if crate::model::rtl_only(raw) {
-        p.text_shaped(size, x, base, raw, color);
+        if right_align {
+            p.text_shaped_right(size, x + max_w, base, raw, color);
+        } else {
+            p.text_shaped(size, x, base, raw, color);
+        }
     } else if let Some(script) = crate::gfx::complex_script(raw) {
         p.text_shaped_complex(size, x, base, raw, color, script);
     } else {
-        p.text_fit(
-            size,
-            bold,
-            x,
-            base,
-            &crate::model::visual_text(raw),
-            max_w,
-            color,
-        );
+        let visual = crate::model::visual_text(raw);
+        if right_align {
+            let shown = ellipsize_around(p, size, &visual, visual.chars().count(), max_w).0;
+            let w = p.width(size, bold, &shown);
+            p.text(size, bold, x + max_w - w, base, &shown, color);
+        } else {
+            p.text_fit(size, bold, x, base, &visual, max_w, color);
+        }
     }
 }
 
@@ -1937,6 +1941,7 @@ fn draw_detailed(app: &App, p: &mut Pen, id: PaneId, lr: Rect) {
             &tab.display_name(item),
             (cols[0].w - 48 - gutter).max(1),
             fg,
+            app.rtl_layout(),
         );
         let is_dir = tab.is_dir(item);
         let known = m.loaded && !m.err;
@@ -2263,14 +2268,16 @@ fn draw_grid(app: &App, p: &mut Pen, id: PaneId, lr: Rect) {
         } else {
             th::TEXT
         };
-        p.text_fit(
+        draw_name(
+            p,
             p.m.type_.small,
             cursor,
             cell.x + 6,
             name_base,
-            &crate::model::visual_text(&tab.display_name(item)),
+            &tab.display_name(item),
             cell.w - 12,
             fg,
+            app.rtl_layout(),
         );
         let meta_base = name_base + 16;
         let reason = tab.reason(e);
@@ -2370,8 +2377,17 @@ fn draw_preview_pane(app: &App, p: &mut Pen, id: PaneId, r: Rect) {
         );
     }
     let mut y = img.bottom() + 22;
-    let name = tab.display_name(pos);
-    p.text_fit(p.m.type_.body, true, r.x + 10, y, &name, r.w - 20, th::TEXT);
+    draw_name(
+        p,
+        p.m.type_.body,
+        true,
+        r.x + 10,
+        y,
+        &tab.display_name(pos),
+        r.w - 20,
+        th::TEXT,
+        app.rtl_layout(),
+    );
     y += 22;
     let m = tab.meta.get(ei).copied().unwrap_or_default();
     let rows = [
