@@ -109,7 +109,7 @@ each row names its own tests and commands.
 
 | TEXT-MULTIKEY | Compose/Multi_key sequences work in text fields | PARTIAL for MS-33 — curated sequence table; no IME candidate windows | `App.multi_compose` records Multi_key (0xff20), appends keysyms, resolves via `compose_multi` and keeps partial prefixes via `multi_prefix`; Backspace edits the sequence. Tests: `app::tests::multi_key_sequences_compose_ligatures_and_punctuation`. Not implemented: arbitrary Compose files/locale tables, IME preedit/candidates, bidi editing. | e097948 |
 
-| TEXT-LOCALE | Dates use the locale's date order | PARTIAL for MS-33 — date order only; no translated month names/numbers | `gfx::date_order` reads `LC_ALL`/`LC_TIME`/`LANG`; `fmt_time_with` formats Y-M-D, D.M.Y or M/D/Y; `fmt_time` uses the detected order for listings/properties/Quick Look. Test `locale_date_orders_are_applied`. Not implemented: localized month names, 12/24-hour preference, locale number grouping, translated UI. | this change |
+| TEXT-LOCALE | Dates use the locale's date order | PARTIAL for MS-33 — date order only; no translated month names/numbers | `gfx::date_order` reads `LC_ALL`/`LC_TIME`/`LANG`; `fmt_time_with` formats Y-M-D, D.M.Y or M/D/Y; `fmt_time` uses the detected order for listings/properties/Quick Look. Test `locale_date_orders_are_applied`. Not implemented: localized month names, 12/24-hour preference, locale number grouping, translated UI. | b00f2f3 |
 
 | ID | Requirement | Status | Evidence | Commit(s) |
 |---|---|---|---|---|
