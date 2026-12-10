@@ -84,7 +84,8 @@ remembered per tab.
   valid UTF-8 names (with a byte-wise fallback for invalid UTF-8), and RTL
   filenames are reordered for display with the Unicode Bidi Algorithm; pure
   Arabic/Hebrew names are shaped with `harfrust` using Noto Sans Arabic when
-  available; missing CJK/emoji glyphs fall back to Noto Sans CJK/Noto Emoji.
+  available; Devanagari, Bengali, Tamil and Thai names use their Noto faces.
+  Missing CJK/emoji glyphs fall back to Noto Sans CJK/Noto Emoji.
   Mixed-script names use bidi order without joining. Symlinks keep
   their own type; unknown metadata is shown as `…`, never as zero bytes.
 - `Ctrl+1` thumbnail gallery: real image/video thumbnails with duration badges.

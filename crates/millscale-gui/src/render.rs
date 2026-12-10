@@ -123,6 +123,27 @@ impl<'a> Pen<'a> {
     /// into the logical space shared by every other `Pen` coordinate; the
     /// font itself is rasterised at physical size.
     #[inline]
+    pub fn text_shaped_complex(
+        &mut self,
+        size: f32,
+        x: i32,
+        base: i32,
+        s: &str,
+        c: Px,
+        script: crate::gfx::ComplexScript,
+    ) -> i32 {
+        let advance = self.f.draw_shaped_complex(
+            self.cv,
+            self.fs(size),
+            self.px(x) - self.ox,
+            self.px(base) - self.oy,
+            s,
+            c,
+            script,
+        );
+        self.to_logical(advance as f32)
+    }
+
     pub fn text_shaped(&mut self, size: f32, x: i32, base: i32, s: &str, c: Px) -> i32 {
         let advance = self.f.draw_shaped(
             self.cv,
@@ -1764,6 +1785,8 @@ fn draw_name(
 ) {
     if crate::model::rtl_only(raw) {
         p.text_shaped(size, x, base, raw, color);
+    } else if let Some(script) = crate::gfx::complex_script(raw) {
+        p.text_shaped_complex(size, x, base, raw, color, script);
     } else {
         p.text_fit(
             size,

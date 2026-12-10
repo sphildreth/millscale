@@ -44,6 +44,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 - **Unicode pane filtering.** The per-pane filter now matches valid UTF-8 names
   case-insensitively with Unicode lowercase.
 
+- **Indic and Thai filename shaping.** Devanagari, Bengali, Tamil and Thai names
+  are shaped with `harfrust` and their Noto faces when installed.
+
 - **CJK/emoji font fallback.** Glyphs missing from the primary face are drawn
   from Noto Sans CJK/Noto Emoji when installed.
 

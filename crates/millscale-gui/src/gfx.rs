@@ -575,8 +575,60 @@ pub struct Fonts {
     cjk: Option<fontdue::Font>,
     emoji: Option<fontdue::Font>,
     arabic: Option<harfrust::Font>,
-    shape_cache: HashMap<(String, u16), Vec<ShapedGlyph>>,
+    devanagari: Option<harfrust::Font>,
+    bengali: Option<harfrust::Font>,
+    tamil: Option<harfrust::Font>,
+    thai: Option<harfrust::Font>,
+    shape_cache: HashMap<(u8, String, u16), Vec<ShapedGlyph>>,
     cache: HashMap<(u16, u8, u32), Glyph>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ComplexScript {
+    Devanagari,
+    Bengali,
+    Tamil,
+    Thai,
+}
+
+impl ComplexScript {
+    fn index(self) -> u8 {
+        match self {
+            Self::Devanagari => 1,
+            Self::Bengali => 2,
+            Self::Tamil => 3,
+            Self::Thai => 4,
+        }
+    }
+
+    fn script(self) -> harfrust::Script {
+        match self {
+            Self::Devanagari => harfrust::Script::DEVANAGARI,
+            Self::Bengali => harfrust::Script::BENGALI,
+            Self::Tamil => harfrust::Script::TAMIL,
+            Self::Thai => harfrust::Script::THAI,
+        }
+    }
+}
+
+/// First strong complex-script codepoint in `text`.
+pub fn complex_script(text: &str) -> Option<ComplexScript> {
+    for c in text.chars() {
+        let u = c as u32;
+        if (0x0900..=0x097f).contains(&u) {
+            return Some(ComplexScript::Devanagari);
+        }
+        if (0x0980..=0x09ff).contains(&u) {
+            return Some(ComplexScript::Bengali);
+        }
+        if (0x0b80..=0x0bff).contains(&u) {
+            return Some(ComplexScript::Tamil);
+        }
+        if (0x0e00..=0x0e7f).contains(&u) {
+            return Some(ComplexScript::Thai);
+        }
+    }
+    None
 }
 
 #[derive(Clone, Copy)]
@@ -744,6 +796,14 @@ impl Fonts {
             "NotoSansArabic[wght].ttf",
         ])
         .and_then(|(bytes, _)| harfrust::Font::new(bytes, 0));
+        let devanagari = find_font(&["NotoSansDevanagari-Regular.ttf"])
+            .and_then(|(bytes, _)| harfrust::Font::new(bytes, 0));
+        let bengali = find_font(&["NotoSansBengali-Regular.ttf"])
+            .and_then(|(bytes, _)| harfrust::Font::new(bytes, 0));
+        let tamil = find_font(&["NotoSansTamil-Regular.ttf"])
+            .and_then(|(bytes, _)| harfrust::Font::new(bytes, 0));
+        let thai = find_font(&["NotoSansThai-Regular.ttf", "NotoSansThaiUI-Regular.ttf"])
+            .and_then(|(bytes, _)| harfrust::Font::new(bytes, 0));
         Ok(Self {
             regular,
             bold,
@@ -751,6 +811,10 @@ impl Fonts {
             cjk,
             emoji,
             arabic,
+            devanagari,
+            bengali,
+            tamil,
+            thai,
             shape_cache: HashMap::with_capacity(128),
             cache: HashMap::with_capacity(1024),
         })
@@ -871,22 +935,36 @@ impl Fonts {
         pen.round() as i32 - x
     }
 
-    fn shaped(&mut self, s: &str, size_px: f32) -> &[ShapedGlyph] {
+    fn shape_impl(
+        &mut self,
+        idx: u8,
+        s: &str,
+        size_px: f32,
+        direction: harfrust::Direction,
+        script: harfrust::Script,
+    ) -> &[ShapedGlyph] {
         let key = (
-            (size_px.clamp(1.0, 2048.0) * 16.0).round() as u16,
+            idx,
             s.to_string(),
+            (size_px.clamp(1.0, 2048.0) * 16.0).round() as u16,
         );
-        let key = (key.1, key.0);
         if !self.shape_cache.contains_key(&key) {
-            let Some(font) = &self.arabic else {
+            let font = match idx {
+                0 => self.arabic.as_ref(),
+                1 => self.devanagari.as_ref(),
+                2 => self.bengali.as_ref(),
+                3 => self.tamil.as_ref(),
+                4 => self.thai.as_ref(),
+                _ => None,
+            };
+            let Some(font) = font else {
                 return &[];
             };
             let shaper = harfrust::ShaperFont::new(font);
             let mut buf = harfrust::Buffer::new();
             buf.push_str(s);
-            buf.set_direction(harfrust::Direction::RightToLeft);
-            buf.set_script(Some(harfrust::Script::ARABIC));
-            buf.set_language(harfrust::Language::new("ar"));
+            buf.set_direction(direction);
+            buf.set_script(Some(script));
             if harfrust::shape(&shaper, &mut buf, harfrust::ShapeOptions::new()).is_err() {
                 return &[];
             }
@@ -909,18 +987,36 @@ impl Fonts {
             .unwrap_or(&[])
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub fn draw_shaped(
-        &mut self,
+    fn shaped(&mut self, s: &str, size_px: f32) -> &[ShapedGlyph] {
+        self.shape_impl(
+            0,
+            s,
+            size_px,
+            harfrust::Direction::RightToLeft,
+            harfrust::Script::ARABIC,
+        )
+    }
+
+    fn shaped_complex(&mut self, s: &str, size_px: f32, script: ComplexScript) -> &[ShapedGlyph] {
+        self.shape_impl(
+            script.index(),
+            s,
+            size_px,
+            harfrust::Direction::LeftToRight,
+            script.script(),
+        )
+    }
+
+    fn blit_shaped(
+        &self,
         cv: &mut Canvas,
         size_px: f32,
         x: i32,
         baseline: i32,
-        s: &str,
+        glyphs: &[ShapedGlyph],
         color: Px,
     ) -> i32 {
         let color = cv.palette.map(color);
-        let glyphs = self.shaped(s, size_px).to_vec();
         let mut pen = x as f32;
         for g in glyphs {
             let (metrics, bitmap) = self.regular.rasterize_indexed(g.gid, size_px);
@@ -948,6 +1044,35 @@ impl Fonts {
             pen += g.advance;
         }
         pen.round() as i32 - x
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_shaped(
+        &mut self,
+        cv: &mut Canvas,
+        size_px: f32,
+        x: i32,
+        baseline: i32,
+        s: &str,
+        color: Px,
+    ) -> i32 {
+        let glyphs = self.shaped(s, size_px).to_vec();
+        self.blit_shaped(cv, size_px, x, baseline, &glyphs, color)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_shaped_complex(
+        &mut self,
+        cv: &mut Canvas,
+        size_px: f32,
+        x: i32,
+        baseline: i32,
+        s: &str,
+        color: Px,
+        script: ComplexScript,
+    ) -> i32 {
+        let glyphs = self.shaped_complex(s, size_px, script).to_vec();
+        self.blit_shaped(cv, size_px, x, baseline, &glyphs, color)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1262,6 +1387,28 @@ mod tests {
         assert!(ymd.starts_with("2023-"));
         assert_eq!(dmy[2..3].to_string(), ".");
         assert_eq!(mdy[2..3].to_string(), "/");
+    }
+
+    #[test]
+    fn complex_scripts_shape_with_harfrust() {
+        assert_eq!(complex_script("नमस्ते"), Some(ComplexScript::Devanagari));
+        assert_eq!(complex_script("বাংলা"), Some(ComplexScript::Bengali));
+        assert_eq!(complex_script("தமிழ்"), Some(ComplexScript::Tamil));
+        assert_eq!(complex_script("สวัสดี"), Some(ComplexScript::Thai));
+        assert_eq!(complex_script("plain"), None);
+        let mut f = Fonts::load().expect("font");
+        if f.devanagari.is_some() {
+            assert!(
+                !f.shaped_complex("नमस्ते", 16.0, ComplexScript::Devanagari)
+                    .is_empty()
+            );
+        }
+        if f.thai.is_some() {
+            assert!(
+                !f.shaped_complex("สวัสดี", 16.0, ComplexScript::Thai)
+                    .is_empty()
+            );
+        }
     }
 
     #[test]
