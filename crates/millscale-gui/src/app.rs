@@ -18158,6 +18158,25 @@ mod tests {
     }
 
     #[test]
+    fn rtl_scene_paints_without_a_display() {
+        let mut app = test_app(800, 600);
+        app.cfg.language = "ar".into();
+        let mut canvas = crate::gfx::Canvas::new();
+        canvas.resize(app.x.w as u32, app.x.h as u32);
+        let mut fonts = crate::gfx::Fonts::load().expect("test font");
+        let mut pen = crate::render::Pen {
+            cv: &mut canvas,
+            f: &mut fonts,
+            ox: 0,
+            oy: 0,
+            scale: 1.0,
+            m: app.metrics,
+        };
+        crate::render::scene(&app, &mut pen);
+        assert!(canvas.px.iter().any(|px| *px != canvas.px[0]));
+    }
+
+    #[test]
     fn settings_rows_stay_above_the_footer() {
         for (w, h) in [(800, 600), (1708, 961)] {
             let mut app = test_app(w, h);

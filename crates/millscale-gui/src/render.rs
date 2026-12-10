@@ -2544,8 +2544,17 @@ fn draw_status(app: &App, p: &mut Pen) {
         "idle".to_string()
     };
     let dw = p.width(p.m.type_.small, false, &diag) + 26;
-    let dr = Rect::new(r.right() - dw - 8, r.y + 3, dw, r.h - 6);
-    let tchip_r = Rect::new(dr.x - tpack_w - 12, r.y + 3, tpack_w, r.h - 6);
+    let rtl = app.rtl_layout();
+    let dr = if rtl {
+        Rect::new(r.x + 8, r.y + 3, dw, r.h - 6)
+    } else {
+        Rect::new(r.right() - dw - 8, r.y + 3, dw, r.h - 6)
+    };
+    let tchip_r = if rtl {
+        Rect::new(dr.right() + 12, r.y + 3, tpack_w, r.h - 6)
+    } else {
+        Rect::new(dr.x - tpack_w - 12, r.y + 3, tpack_w, r.h - 6)
+    };
     p.round(
         tchip_r,
         th::RADIUS,
@@ -2583,15 +2592,30 @@ fn draw_status(app: &App, p: &mut Pen) {
     p.text(p.m.type_.small, false, dr.x + 20, base, &diag, th::TEXT_DIM);
 
     if let Some((text, err)) = app.status_text() {
-        p.text_fit(
-            p.m.type_.small,
-            false,
-            r.x + 12,
-            base,
-            &text,
-            tchip_r.x - r.x - 30,
-            if err { th::ERR } else { th::TEXT },
-        );
+        if rtl {
+            let right = r.right() - 12;
+            let maxw = (right - tchip_r.right() - 12).max(1);
+            let shown = ellipsize_around(p, p.m.type_.small, &text, text.chars().count(), maxw).0;
+            let w = p.width(p.m.type_.small, false, &shown);
+            p.text(
+                p.m.type_.small,
+                false,
+                right - w,
+                base,
+                &shown,
+                if err { th::ERR } else { th::TEXT },
+            );
+        } else {
+            p.text_fit(
+                p.m.type_.small,
+                false,
+                r.x + 12,
+                base,
+                &text,
+                tchip_r.x - r.x - 30,
+                if err { th::ERR } else { th::TEXT },
+            );
+        }
     } else if let Some(tab) = app.active_tab() {
         let info = if tab.len() > 0 {
             let item = tab.sel.min(tab.len() - 1);
@@ -2607,19 +2631,38 @@ fn draw_status(app: &App, p: &mut Pen) {
         } else {
             tab.cwd.display().to_string()
         };
-        p.text_fit(
-            p.m.type_.small,
-            false,
-            r.x + 12,
-            base,
-            &info,
-            tchip_r.x - r.x - 30,
-            if tab.err.is_some() {
-                th::ERR
-            } else {
-                th::TEXT_DIM
-            },
-        );
+        if rtl {
+            let right = r.right() - 12;
+            let maxw = (right - tchip_r.right() - 12).max(1);
+            let shown = ellipsize_around(p, p.m.type_.small, &info, info.chars().count(), maxw).0;
+            let w = p.width(p.m.type_.small, false, &shown);
+            p.text(
+                p.m.type_.small,
+                false,
+                right - w,
+                base,
+                &shown,
+                if tab.err.is_some() {
+                    th::ERR
+                } else {
+                    th::TEXT_DIM
+                },
+            );
+        } else {
+            p.text_fit(
+                p.m.type_.small,
+                false,
+                r.x + 12,
+                base,
+                &info,
+                tchip_r.x - r.x - 30,
+                if tab.err.is_some() {
+                    th::ERR
+                } else {
+                    th::TEXT_DIM
+                },
+            );
+        }
     }
 }
 
