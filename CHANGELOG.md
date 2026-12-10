@@ -12,6 +12,10 @@ in [`design/PACKAGING.md`](design/PACKAGING.md).
 
 ### Added
 
+- **Unicode name sorting.** Valid UTF-8 filenames compare by Unicode simple
+  lowercase rather than ASCII bytes, so Cyrillic/Greek/accented names order
+  case-insensitively; invalid UTF-8 keeps the byte fallback.
+
 - **Group-by view.** Cycle type/date/size grouping from the command palette; the
   detailed list renders labelled sections while preserving the active sort
   inside each group. Persisted per tab.

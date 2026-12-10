@@ -1228,6 +1228,24 @@ impl LayoutNode {
 /// Case-insensitive byte compare without allocating a folded copy.
 #[inline]
 pub fn cmp_ci(a: &[u8], b: &[u8]) -> std::cmp::Ordering {
+    // Valid UTF-8 names compare by Unicode simple lowercase, so Cyrillic,
+    // Greek, accented Latin and CJK names order sensibly. Invalid UTF-8 falls
+    // back to the byte-wise ASCII fold.
+    if let (Ok(x), Ok(y)) = (std::str::from_utf8(a), std::str::from_utf8(b)) {
+        let mut xi = x.chars().flat_map(char::to_lowercase);
+        let mut yi = y.chars().flat_map(char::to_lowercase);
+        loop {
+            match (xi.next(), yi.next()) {
+                (Some(xc), Some(yc)) => match xc.cmp(&yc) {
+                    std::cmp::Ordering::Equal => {}
+                    ord => return ord,
+                },
+                (None, None) => return std::cmp::Ordering::Equal,
+                (None, Some(_)) => return std::cmp::Ordering::Less,
+                (Some(_), None) => return std::cmp::Ordering::Greater,
+            }
+        }
+    }
     let n = a.len().min(b.len());
     for i in 0..n {
         let x = a[i].to_ascii_lowercase();
@@ -1547,6 +1565,32 @@ mod tests {
                 b"c-file".as_slice()
             ]
         );
+    }
+
+    #[test]
+    fn unicode_names_sort_case_insensitively() {
+        use millscale_io::dirent::Ent;
+        let mut t = Tab::new(1, PathBuf::from("/"), false, ThumbSize::Medium);
+        let mut table = NameTable::with_capacity(4);
+        let mut off = 0u32;
+        for name in ["яблоко", "Ёлка", "ёж", "Apple"] {
+            table.names.extend_from_slice(name.as_bytes());
+            table.names.push(0);
+            table.ents.push(Ent {
+                off,
+                len: name.len() as u32,
+                dtype: millscale_io::DT_REG,
+            });
+            off += name.len() as u32 + 1;
+        }
+        t.install(table, (0..4).collect());
+        t.meta = vec![Meta::default(); 4];
+        t.sort = SortKey::Name;
+        t.desc = false;
+        t.folders_first = false;
+        t.resort();
+        let names: Vec<String> = (0..t.len()).map(|i| t.display_name(i)).collect();
+        assert_eq!(names, vec!["Apple", "яблоко", "ёж", "Ёлка"], "{names:?}");
     }
 
     #[test]
