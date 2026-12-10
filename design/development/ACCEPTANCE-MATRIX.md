@@ -119,7 +119,7 @@ each row names its own tests and commands.
 
 | TEXT-NUMBERS | Byte sizes use the locale decimal separator | PARTIAL for MS-33 — sizes only | `gfx::fmt_size` reads `LC_ALL`/`LC_NUMERIC`/`LANG`; `fmt_size_with` formats the decimal with `.` or `,` and keeps the KiB/MiB unit letters. Test `locale_byte_sizes_use_the_decimal_separator`. Not implemented: full number grouping, localized unit names, translated UI. | 577950d |
 
-| TEXT-BIDIEDIT | Editable text displays bidi/shaped content | PARTIAL for MS-33 — rename prompt only; cursor mapping logical | The rename prompt detects pure RTL text, renders it with `Pen::text_shaped_right`/`Fonts::shaped_width`, and anchors the caret at the right edge. Other editors and logical-to-visual caret movement are not implemented. | a33f0b4 |
+| TEXT-BIDIEDIT | Editable text displays bidi/shaped content | PARTIAL for MS-33 — rename prompt only; cursor mapping logical | The rename prompt detects pure RTL text, renders it with `Pen::text_shaped_right`/`Fonts::shaped_width`, and maps the logical cursor to a shaped-cluster caret via `rtl_caret_from_left`/`Pen::rtl_caret_x`. Other editors are not implemented. | a33f0b4 + this change |
 
 | ID | Requirement | Status | Evidence | Commit(s) |
 |---|---|---|---|---|

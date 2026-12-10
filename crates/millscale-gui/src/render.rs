@@ -123,6 +123,17 @@ impl<'a> Pen<'a> {
     /// into the logical space shared by every other `Pen` coordinate; the
     /// font itself is rasterised at physical size.
     #[inline]
+    pub fn rtl_caret_x(&mut self, size: f32, right: i32, s: &str, cursor: usize) -> i32 {
+        let byte = s
+            .char_indices()
+            .nth(cursor)
+            .map(|(i, _)| i)
+            .unwrap_or(s.len());
+        let total = self.f.shaped_width(s, self.fs(size));
+        let left = self.f.rtl_caret_from_left(s, self.fs(size), byte);
+        self.px((right as f32 - total + left).round() as i32)
+    }
+
     pub fn text_shaped_right(&mut self, size: f32, right: i32, base: i32, s: &str, c: Px) -> i32 {
         let width = self.f.shaped_width(s, self.fs(size)) as i32;
         self.text_shaped(size, right - width, base, s, c)
@@ -617,7 +628,7 @@ fn draw_edit_prompt(app: &App, p: &mut Pen, edit: &Edit) {
         );
     }
     let caret_x = if rtl {
-        field.right() - 10
+        p.rtl_caret_x(p.m.type_.body, field.right() - 10, &edit.text, edit.cursor)
     } else {
         field.x + 10 + p.width(p.m.type_.body, false, &before) + 1
     };

@@ -637,6 +637,8 @@ struct ShapedGlyph {
     advance: f32,
     x_offset: f32,
     y_offset: f32,
+    /// Byte offset in the logical string (HarfBuzz cluster).
+    cluster: u32,
 }
 
 /// Well-known font locations, checked before any directory walking.
@@ -977,6 +979,7 @@ impl Fonts {
                     advance: pos.x_advance as f32 * scale,
                     x_offset: pos.x_offset as f32 * scale,
                     y_offset: pos.y_offset as f32 * scale,
+                    cluster: info.cluster,
                 });
             }
             self.shape_cache.insert(key.clone(), glyphs);
@@ -999,6 +1002,16 @@ impl Fonts {
 
     pub fn shaped_width(&mut self, s: &str, size_px: f32) -> f32 {
         self.shaped(s, size_px).iter().map(|g| g.advance).sum()
+    }
+
+    /// Caret offset from the left edge for a logical byte offset in a
+    /// right-to-left run. Earlier logical characters are further right.
+    pub fn rtl_caret_from_left(&mut self, s: &str, size_px: f32, byte: usize) -> f32 {
+        self.shaped(s, size_px)
+            .iter()
+            .filter(|g| g.cluster as usize >= byte)
+            .map(|g| g.advance)
+            .sum()
     }
 
     fn shaped_complex(&mut self, s: &str, size_px: f32, script: ComplexScript) -> &[ShapedGlyph] {
@@ -1453,6 +1466,13 @@ mod tests {
             return;
         }
         assert!(f.shaped_width("مرحبا", 16.0) >= 0.0);
+        let start = f.rtl_caret_from_left("مرحبا", 16.0, 0);
+        let end = f.rtl_caret_from_left("مرحبا", 16.0, "مرحبا".len());
+        assert!(
+            start > end,
+            "caret should move left as the logical cursor advances"
+        );
+        assert!(f.rtl_caret_from_left("مرحبا", 16.0, "مرح".len()) <= start);
         let glyphs = f.shaped("مرحبا", 16.0);
         assert!(!glyphs.is_empty(), "Arabic shaping returned no glyphs");
         assert!(glyphs.iter().any(|g| g.advance > 0.0));
