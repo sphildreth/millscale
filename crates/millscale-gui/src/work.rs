@@ -1619,6 +1619,32 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Optional real-world corpus check; set MILLSCALE_GIF_CORPUS to a
+    /// directory of GIFs to run it. Not part of the default gate.
+    #[test]
+    #[ignore]
+    fn gif_corpus_decodes() {
+        let Ok(dir) = std::env::var("MILLSCALE_GIF_CORPUS") else {
+            return;
+        };
+        let mut checked = 0usize;
+        for entry in std::fs::read_dir(dir).unwrap().flatten().take(200) {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("gif") {
+                continue;
+            }
+            match decode_gif(&path) {
+                Ok(g) => {
+                    assert!(!g.frames.is_empty());
+                    checked += 1;
+                }
+                Err(e) => eprintln!("skipped {}: {e}", path.display()),
+            }
+        }
+        assert!(checked > 0, "no GIFs found");
+        eprintln!("decoded {checked} GIFs");
+    }
+
     #[test]
     fn animated_gif_decodes_frames_and_advances() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"))
