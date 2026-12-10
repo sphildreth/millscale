@@ -83,7 +83,7 @@ remembered per tab.
   sort; click again to reverse. Name sorting is case-insensitive Unicode for
   valid UTF-8 names (with a byte-wise fallback for invalid UTF-8), and RTL
   filenames are reordered for display with the Unicode Bidi Algorithm; pure
-  Arabic/Hebrew names are shaped with `rustybuzz` using Noto Sans Arabic when
+  Arabic/Hebrew names are shaped with `harfrust` using Noto Sans Arabic when
   available; missing CJK/emoji glyphs fall back to Noto Sans CJK/Noto Emoji.
   Mixed-script names use bidi order without joining. Symlinks keep
   their own type; unknown metadata is shown as `…`, never as zero bytes.

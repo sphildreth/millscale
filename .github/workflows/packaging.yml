@@ -14,6 +14,8 @@ jobs:
     runs-on: ubuntu-24.04
     container: debian:trixie-slim
     timeout-minutes: 60
+    env:
+      CARGO_BUILD_JOBS: "2"
     steps:
       - name: Install git and packaging dependencies
         run: |
@@ -21,7 +23,7 @@ jobs:
           DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
             build-essential debhelper cargo rustc dpkg-dev lintian ca-certificates curl git \
             libwayland-dev libxkbcommon-dev pkg-config desktop-file-utils appstream \
-            apt-utils gnupg fonts-dejavu-core
+            apt-utils gnupg fonts-dejavu-core python3
       - uses: actions/checkout@v4
       - name: Mark checkout safe for git
         run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
@@ -48,6 +50,8 @@ jobs:
     runs-on: ubuntu-24.04
     container: fedora:latest
     timeout-minutes: 60
+    env:
+      CARGO_BUILD_JOBS: "2"
     steps:
       - name: Install git and packaging dependencies
         run: |

@@ -531,9 +531,17 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("f");
         std::fs::write(&file, b"x").unwrap();
-        match capture_acl(&file) {
-            Some(Captured::Acl(text)) => assert!(!text.is_empty()),
-            _ => panic!("ACL capture should succeed on a readable file"),
+        if std::process::Command::new("getfacl")
+            .arg("--version")
+            .output()
+            .is_err()
+        {
+            eprintln!("skipped: getfacl is not installed");
+        } else {
+            match capture_acl(&file) {
+                Some(Captured::Acl(text)) => assert!(!text.is_empty()),
+                _ => panic!("ACL capture should succeed on a readable file"),
+            }
         }
         let _ = std::fs::remove_dir_all(&dir);
     }

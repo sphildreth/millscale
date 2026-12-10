@@ -574,7 +574,7 @@ pub struct Fonts {
     pub mono: fontdue::Font,
     cjk: Option<fontdue::Font>,
     emoji: Option<fontdue::Font>,
-    arabic_bytes: Option<Vec<u8>>,
+    arabic: Option<harfrust::Font>,
     shape_cache: HashMap<(String, u16), Vec<ShapedGlyph>>,
     cache: HashMap<(u16, u8, u32), Glyph>,
 }
@@ -738,19 +738,19 @@ impl Fonts {
             "NotoColorEmoji.ttf",
         ])
         .and_then(|(b, _)| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok());
-        let arabic_bytes = find_font(&[
+        let arabic = find_font(&[
             "NotoSansArabic-Regular.ttf",
             "NotoSansArabicUI-Regular.ttf",
             "NotoSansArabic[wght].ttf",
         ])
-        .map(|(b, _)| b);
+        .and_then(|(bytes, _)| harfrust::Font::new(bytes, 0));
         Ok(Self {
             regular,
             bold,
             mono,
             cjk,
             emoji,
-            arabic_bytes,
+            arabic,
             shape_cache: HashMap::with_capacity(128),
             cache: HashMap::with_capacity(1024),
         })
@@ -878,24 +878,22 @@ impl Fonts {
         );
         let key = (key.1, key.0);
         if !self.shape_cache.contains_key(&key) {
-            let Some(bytes) = &self.arabic_bytes else {
+            let Some(font) = &self.arabic else {
                 return &[];
             };
-            let Some(face) = rustybuzz::Face::from_slice(bytes, 0) else {
-                return &[];
-            };
-            let mut buf = rustybuzz::UnicodeBuffer::new();
+            let shaper = harfrust::ShaperFont::new(font);
+            let mut buf = harfrust::Buffer::new();
             buf.push_str(s);
-            buf.set_direction(rustybuzz::Direction::RightToLeft);
-            buf.set_script(rustybuzz::script::ARABIC);
-            if let Ok(lang) = "ar".parse() {
-                buf.set_language(lang);
+            buf.set_direction(harfrust::Direction::RightToLeft);
+            buf.set_script(Some(harfrust::Script::ARABIC));
+            buf.set_language(harfrust::Language::new("ar"));
+            if harfrust::shape(&shaper, &mut buf, harfrust::ShapeOptions::new()).is_err() {
+                return &[];
             }
-            let out = rustybuzz::shape(&face, &[], buf);
-            let upem = face.units_per_em() as f32;
+            let upem = shaper.units_per_em() as f32;
             let scale = size_px / upem.max(1.0);
             let mut glyphs = Vec::new();
-            for (info, pos) in out.glyph_infos().iter().zip(out.glyph_positions().iter()) {
+            for (info, pos) in buf.glyph_infos().iter().zip(buf.glyph_positions().iter()) {
                 glyphs.push(ShapedGlyph {
                     gid: info.glyph_id as u16,
                     advance: pos.x_advance as f32 * scale,
@@ -1269,6 +1267,10 @@ mod tests {
     #[test]
     fn arabic_shaping_produces_glyphs() {
         let mut f = Fonts::load().expect("font");
+        if f.arabic.is_none() {
+            eprintln!("skipped: Noto Sans Arabic is not installed");
+            return;
+        }
         let glyphs = f.shaped("مرحبا", 16.0);
         assert!(!glyphs.is_empty(), "Arabic shaping returned no glyphs");
         assert!(glyphs.iter().any(|g| g.advance > 0.0));
