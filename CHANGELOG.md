@@ -12,6 +12,10 @@ in [`design/PACKAGING.md`](design/PACKAGING.md).
 
 ### Added
 
+- **Persistent preview pane.** A per-tab preview side panel shows the selected
+  item's thumbnail, name, type, size, modified time and path; toggle it from the
+  command palette and it restores with the session.
+
 - **AT-SPI accessibility tree.** Millscale publishes a bounded AccessKit tree
   over AT-SPI: window, sidebar, visible pane rows/selection, status and dialogs.
   AT-SPI Focus/Click actions move the pane/row selection and activate a row; a

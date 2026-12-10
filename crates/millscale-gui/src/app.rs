@@ -2634,6 +2634,7 @@ impl App {
                 tab.desc = st.desc;
                 tab.mode = Mode::from_u8(st.mode);
                 tab.filter = st.filter.clone();
+                tab.preview_pane = st.preview_pane;
                 tab.scroll = st.scroll.max(0);
                 tab.folders_first = st.folders_first;
                 let preset = crate::theme::ThumbSize::from_u8(st.thumb);
@@ -3135,6 +3136,7 @@ impl App {
             | Cmd::SelectAll
             | Cmd::ViewList
             | Cmd::ViewGrid
+            | Cmd::TogglePreviewPane
             | Cmd::ToggleHidden
             | Cmd::ToggleSidebar
             | Cmd::SortName
@@ -3209,6 +3211,12 @@ impl App {
             Cmd::NewTab => self.new_tab_here(),
             Cmd::CloseTab => self.close_active_tab(),
             Cmd::SelectAll => self.select_all(),
+            Cmd::TogglePreviewPane => {
+                if let Some(tab) = self.active_tab_mut() {
+                    tab.preview_pane = !tab.preview_pane;
+                }
+                self.invalidate_all();
+            }
             Cmd::ToggleHidden => self.toggle_hidden(),
             Cmd::Refresh => self.refresh(),
             Cmd::Properties => self.open_props(),
@@ -8868,7 +8876,34 @@ impl App {
         };
         let top = theme::TAB_H + theme::CRUMB_H;
         let f = self.footer_h();
-        Rect::new(pr.x + 1, pr.y + top, pr.w - 2, pr.h - top - f - 1)
+        let mut w = pr.w - 2;
+        let preview =
+            self.active == id && self.pane(id).is_some_and(|pane| pane.tab().preview_pane);
+        if preview && w > 520 {
+            w = (w * 66) / 100;
+        }
+        Rect::new(pr.x + 1, pr.y + top, w, pr.h - top - f - 1)
+    }
+
+    /// Persistent preview panel to the right of the active pane's list when
+    /// the tab has it enabled. Zero-sized when disabled or too narrow.
+    pub fn preview_pane_rect(&self, id: PaneId) -> Rect {
+        let Some(tab) = self.pane(id).map(|p| p.tab()) else {
+            return Rect::ZERO;
+        };
+        if !tab.preview_pane || self.active != id {
+            return Rect::ZERO;
+        }
+        let Some(pr) = self.pane_rect(id) else {
+            return Rect::ZERO;
+        };
+        let lr = self.list_rect(id);
+        let x = lr.right() + 1;
+        let w = pr.right() - 1 - x;
+        if w < 160 {
+            return Rect::ZERO;
+        }
+        Rect::new(x, lr.y, w, lr.h)
     }
 
     pub fn pane_footer_rect(&self, id: PaneId) -> Rect {
@@ -16086,6 +16121,7 @@ impl App {
                     desc: t.desc,
                     mode: t.mode.as_u8(),
                     filter: t.filter.clone(),
+                    preview_pane: t.preview_pane,
                     scroll: t.scroll,
                     thumb: t.thumb.as_u8(),
                     thumb_box: Some((t.thumb_w, t.thumb_h)),
@@ -16113,6 +16149,7 @@ impl App {
                     desc: false,
                     mode: Mode::Detailed.as_u8(),
                     filter: String::new(),
+                    preview_pane: false,
                     scroll: 0,
                     thumb: self.cfg.thumb_size.as_u8(),
                     thumb_box: None,
@@ -17257,6 +17294,21 @@ mod tests {
         item.device_mount = mount.map(PathBuf::from);
         item.device_eject = eject;
         item
+    }
+
+    #[test]
+    fn preview_pane_toggles_and_reserves_layout() {
+        let mut app = test_app(800, 600);
+        install_many_entries(&mut app, 2);
+        assert_eq!(app.preview_pane_rect(app.active), Rect::ZERO);
+        app.run_command(Cmd::TogglePreviewPane);
+        assert!(app.active_tab().unwrap().preview_pane);
+        let r = app.preview_pane_rect(app.active);
+        assert!(r.w >= 160 && r.h > 0, "{r:?}");
+        assert!(app.list_rect(app.active).right() < r.x);
+        app.run_command(Cmd::TogglePreviewPane);
+        assert!(!app.active_tab().unwrap().preview_pane);
+        assert_eq!(app.preview_pane_rect(app.active), Rect::ZERO);
     }
 
     #[test]

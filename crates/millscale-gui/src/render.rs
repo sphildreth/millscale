@@ -2025,6 +2025,122 @@ fn draw_grid(app: &App, p: &mut Pen, id: PaneId, lr: Rect) {
             );
         }
     }
+    let preview = app.preview_pane_rect(id);
+    if preview.w > 0 {
+        draw_preview_pane(app, p, id, preview);
+    }
+}
+
+fn draw_preview_pane(app: &App, p: &mut Pen, id: PaneId, r: Rect) {
+    let Some(tab) = app.pane(id).map(|pane| pane.tab()) else {
+        return;
+    };
+    p.rect(r, th::PANE);
+    p.stroke(r, th::BORDER, 1);
+    p.text(
+        p.m.type_.tiny,
+        true,
+        r.x + 10,
+        r.y + 18,
+        "PREVIEW",
+        th::TEXT_FAINT,
+    );
+    if tab.len() == 0 {
+        p.text_center(
+            p.m.type_.small,
+            false,
+            r.x + r.w / 2,
+            r.y + r.h / 2,
+            "Nothing selected",
+            th::TEXT_DIM,
+        );
+        return;
+    }
+    let pos = tab.sel.min(tab.len() - 1);
+    let e = tab.entry(pos);
+    let ei = e as usize;
+    let img = Rect::new(r.x + 10, r.y + 30, r.w - 20, (r.h * 44 / 100).max(72));
+    p.round(img, th::RADIUS, th::WINDOW);
+    p.stroke_round(img, th::RADIUS, th::BORDER, 1);
+    if let Some((px, tw, th)) = tab.thumb_px(ei) {
+        let (twl, thl) = p.image_size(*tw, *th);
+        let scale = (img.w as f64 / twl as f64)
+            .min(img.h as f64 / thl as f64)
+            .min(1.0);
+        let dw = (twl as f64 * scale).round().max(1.0) as i32;
+        let dh = (thl as f64 * scale).round().max(1.0) as i32;
+        p.blit_scaled(
+            img.x + (img.w - dw) / 2,
+            img.y + (img.h - dh) / 2,
+            dw,
+            dh,
+            px.as_slice(),
+            *tw,
+            *th,
+        );
+    } else {
+        let (icon, _) = ic::kind_icon(
+            tab.is_dir(pos),
+            tab.dtype(pos) == millscale_io::DT_LNK,
+            tab.ext(pos),
+        );
+        p.icon(
+            icon,
+            img.x + img.w / 2 - 28,
+            img.y + img.h / 2 - 28,
+            56,
+            th::C_DOC,
+        );
+    }
+    let mut y = img.bottom() + 22;
+    let name = tab.display_name(pos);
+    p.text_fit(p.m.type_.body, true, r.x + 10, y, &name, r.w - 20, th::TEXT);
+    y += 22;
+    let m = tab.meta.get(ei).copied().unwrap_or_default();
+    let rows = [
+        ("Type", type_label(tab.dtype(pos), tab.ext(pos))),
+        (
+            "Size",
+            if m.loaded {
+                fmt_size(m.size)
+            } else {
+                "…".into()
+            },
+        ),
+        (
+            "Modified",
+            if m.loaded {
+                fmt_time(m.mtime)
+            } else {
+                "…".into()
+            },
+        ),
+    ];
+    for (k, v) in rows {
+        if y > r.bottom() - 70 {
+            break;
+        }
+        p.text(p.m.type_.tiny, false, r.x + 10, y, k, th::TEXT_FAINT);
+        p.text_fit(
+            p.m.type_.small,
+            false,
+            r.x + 10,
+            y + 15,
+            &v,
+            r.w - 20,
+            th::TEXT,
+        );
+        y += 38;
+    }
+    p.text_fit(
+        p.m.type_.tiny,
+        false,
+        r.x + 10,
+        r.bottom() - 22,
+        &tab.path(pos).display().to_string(),
+        r.w - 20,
+        th::TEXT_FAINT,
+    );
 }
 
 fn draw_scrollbar(app: &App, p: &mut Pen, id: PaneId, lr: Rect) {
@@ -2364,7 +2480,7 @@ fn command_icon(cmd: commands::Cmd) -> Icon {
         NewTab => Icon::Plus,
         CloseTab | Dismiss => Icon::Close,
         SelectAll => Icon::Check,
-        ToggleHidden => Icon::Eye,
+        ToggleHidden | TogglePreviewPane => Icon::Eye,
         Refresh => Icon::Refresh,
         Properties | ToggleDiagnostics | About => Icon::Info,
         ToggleSidebar => Icon::Columns,

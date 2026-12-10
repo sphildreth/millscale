@@ -202,6 +202,8 @@ pub struct Tab {
     pub mode: Mode,
     pub show_hidden: bool,
     pub filter: String,
+    /// Persistent preview side panel for this tab.
+    pub preview_pane: bool,
     pub scroll: i64,
     /// Optional detailed-list name-column width in pixels.
     pub name_w: Option<i32>,
@@ -269,6 +271,7 @@ impl Tab {
             mode: Mode::Detailed,
             show_hidden,
             filter: String::new(),
+            preview_pane: false,
             scroll: 0,
             name_w: None,
             col_w: [None; 3],

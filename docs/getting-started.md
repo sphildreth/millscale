@@ -91,6 +91,10 @@ remembered per tab.
   display-scale multiplier used for physical thumbnail requests.
 - Each pane keeps its own mode and size. Four panes can show four different
   thumbnail sizes and sort orders at once.
+- **Preview pane** (command palette: `view.preview_pane`) toggles a persistent
+  side panel for the active tab. It shows the selected item's thumbnail, name,
+  type, size, modified time and path. The state is per tab and restored with the
+  session; it is independent of the Quick Look overlay.
 
 ## Preview
 

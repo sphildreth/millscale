@@ -180,6 +180,7 @@ mod tests {
                     desc: true,
                     mode: 1,
                     filter: String::new(),
+                    preview_pane: false,
                     scroll: 7,
                     thumb: 4,
                     thumb_box: Some((240, 180)),
