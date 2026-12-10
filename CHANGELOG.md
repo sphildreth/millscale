@@ -46,6 +46,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 - **Locale byte sizes.** Size decimals follow `LC_NUMERIC`/`LANG` (`.` or `,`).
 
+- **RTL edit prompts.** Pure Arabic/Hebrew rename prompts render shaped and
+  right-aligned; cursor movement remains logical.
+
 - **RTL layout.** Arabic/Hebrew/Farsi/Urdu language codes mirror the sidebar and
   pane order to the right side of the window.
 

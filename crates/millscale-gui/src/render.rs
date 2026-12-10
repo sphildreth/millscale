@@ -123,6 +123,11 @@ impl<'a> Pen<'a> {
     /// into the logical space shared by every other `Pen` coordinate; the
     /// font itself is rasterised at physical size.
     #[inline]
+    pub fn text_shaped_right(&mut self, size: f32, right: i32, base: i32, s: &str, c: Px) -> i32 {
+        let width = self.f.shaped_width(s, self.fs(size)) as i32;
+        self.text_shaped(size, right - width, base, s, c)
+    }
+
     pub fn text_shaped_complex(
         &mut self,
         size: f32,
@@ -587,16 +592,35 @@ fn draw_edit_prompt(app: &App, p: &mut Pen, edit: &Edit) {
     p.round(field, th::RADIUS_SMALL, th::WINDOW);
     p.stroke_round(field, th::RADIUS_SMALL, th::FOCUS, 1);
     let maxw = field.w - 20;
-    let (shown, before) = ellipsize_around(p, p.m.type_.body, &edit.text, edit.cursor, maxw);
-    p.text(
-        p.m.type_.body,
-        false,
-        field.x + 10,
-        p.base(field, p.m.type_.body),
-        &shown,
-        th::TEXT,
-    );
-    let caret_x = field.x + 10 + p.width(p.m.type_.body, false, &before) + 1;
+    let rtl = crate::model::rtl_only(&edit.text);
+    let (shown, before) = if rtl {
+        (edit.text.clone(), String::new())
+    } else {
+        ellipsize_around(p, p.m.type_.body, &edit.text, edit.cursor, maxw)
+    };
+    if rtl {
+        p.text_shaped_right(
+            p.m.type_.body,
+            field.right() - 10,
+            p.base(field, p.m.type_.body),
+            &shown,
+            th::TEXT,
+        );
+    } else {
+        p.text(
+            p.m.type_.body,
+            false,
+            field.x + 10,
+            p.base(field, p.m.type_.body),
+            &shown,
+            th::TEXT,
+        );
+    }
+    let caret_x = if rtl {
+        field.right() - 10
+    } else {
+        field.x + 10 + p.width(p.m.type_.body, false, &before) + 1
+    };
     p.fill(caret_x, field.y + 9, 1, field.h - 18, th::FOCUS);
     p.text_right(
         p.m.type_.tiny,

@@ -997,6 +997,10 @@ impl Fonts {
         )
     }
 
+    pub fn shaped_width(&mut self, s: &str, size_px: f32) -> f32 {
+        self.shaped(s, size_px).iter().map(|g| g.advance).sum()
+    }
+
     fn shaped_complex(&mut self, s: &str, size_px: f32, script: ComplexScript) -> &[ShapedGlyph] {
         self.shape_impl(
             script.index(),
@@ -1448,6 +1452,7 @@ mod tests {
             eprintln!("skipped: Noto Sans Arabic is not installed");
             return;
         }
+        assert!(f.shaped_width("مرحبا", 16.0) >= 0.0);
         let glyphs = f.shaped("مرحبا", 16.0);
         assert!(!glyphs.is_empty(), "Arabic shaping returned no glyphs");
         assert!(glyphs.iter().any(|g| g.advance > 0.0));
