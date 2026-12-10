@@ -466,9 +466,11 @@ Drive(0): Phone
         for p in [&ok, &bad] {
             std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
+        // Running a just-written script directly can hit ETXTBSY on overlay
+        // filesystems; an explicit interpreter avoids the race.
         let out = run_with(
-            ok.to_str().unwrap(),
-            &[],
+            "/bin/sh",
+            &[ok.to_string_lossy().into_owned()],
             Op::Mount,
             "/dev/sdb1",
             Duration::from_secs(2),
@@ -479,8 +481,8 @@ Drive(0): Phone
             Some(std::path::Path::new("/run/media/u/USB"))
         );
         let err = run_with(
-            bad.to_str().unwrap(),
-            &[],
+            "/bin/sh",
+            &[bad.to_string_lossy().into_owned()],
             Op::Mount,
             "/dev/sdb1",
             Duration::from_secs(2),
