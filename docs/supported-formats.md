@@ -73,6 +73,23 @@ fresh decode.
 converted incorrectly. A frame with a short or malformed plane is never resized or
 published.
 
+## Explicitly unsupported
+
+These formats have no license-compatible, pure-Rust decoder in this build. They
+produce a **terminal** "no preview" result, are not retried automatically, and
+never fall back to a native library, FFmpeg or an external thumbnailer:
+
+- **Camera RAW** (`.raw`, `.dng`, `.cr2`, `.nef`, `.arw`, `.raf`, …): the available
+  Rust RAW libraries are LGPL/AGPL and are excluded by the dependency licence
+  policy.
+- **WebM AV1** (`.webm` with an AV1 track): no AV1 decoder is included in this
+  build; VP8 and VP9 tracks are supported.
+- **Office rasterisation**: DOCX/XLSX/PPTX get a bounded text preview only; there
+  is no page/sheet/slide rasteriser or thumbnail.
+
+Unsupported formats are listed in the acceptance matrix and are not silently
+treated as decoded content.
+
 ## Decoder containment
 
 Every image and video decode runs in a Millscale-owned child process. The child
