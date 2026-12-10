@@ -11720,9 +11720,17 @@ impl App {
                 }
             }
             _ => {
-                if !ctrl && let Some(base) = char::from_u32(sym) {
-                    if let Some(combining) = self.dead_compose.take() {
-                        let ch = compose_dead(base, combining).unwrap_or(base);
+                if !ctrl {
+                    if let Some(combining) = dead_combining(sym) {
+                        self.dead_compose = Some(combining);
+                        self.set_msg(&format!("Compose: {}", accent_label(combining)), false);
+                        changed = true;
+                    } else if let Some(base) = keysym_text_char(sym) {
+                        let ch = if let Some(combining) = self.dead_compose.take() {
+                            compose_dead(base, combining).unwrap_or(base)
+                        } else {
+                            base
+                        };
                         if edit.select_all {
                             edit.text.clear();
                             edit.cursor = 0;
@@ -11731,22 +11739,6 @@ impl App {
                         if edit.text.chars().count() < MAX_EDIT_CHARS {
                             let byte = char_to_byte(&edit.text, edit.cursor);
                             edit.text.insert(byte, ch);
-                            edit.cursor += 1;
-                            changed = true;
-                        }
-                    } else if let Some(combining) = dead_combining(sym) {
-                        self.dead_compose = Some(combining);
-                        self.set_msg(&format!("Compose: {}", accent_label(combining)), false);
-                        changed = true;
-                    } else if (0x20..0x7f).contains(&sym) || (0xa0..0x100).contains(&sym) {
-                        if edit.select_all {
-                            edit.text.clear();
-                            edit.cursor = 0;
-                            edit.select_all = false;
-                        }
-                        if edit.text.chars().count() < MAX_EDIT_CHARS {
-                            let byte = char_to_byte(&edit.text, edit.cursor);
-                            edit.text.insert(byte, base);
                             edit.cursor += 1;
                             changed = true;
                         }
@@ -16772,6 +16764,18 @@ impl App {
     }
 }
 
+/// Printable character for a keysym. Wayland text keys are Unicode codepoints;
+/// X11 uses the legacy 0x01000000 | codepoint form for Unicode keysyms. Control
+/// characters are rejected so they cannot enter a single-line field.
+fn keysym_text_char(sym: u32) -> Option<char> {
+    let cp = if sym & 0xff00_0000 == 0x0100_0000 {
+        sym & 0x00ff_ffff
+    } else {
+        sym
+    };
+    char::from_u32(cp).filter(|c| !c.is_control())
+}
+
 /// Combining mark for an X11/Wayland dead-key keysym.
 fn dead_combining(sym: u32) -> Option<char> {
     Some(match sym {
@@ -17971,6 +17975,14 @@ mod tests {
             elapsed.as_secs_f64() < 15.0,
             "grouped 100k paint took {elapsed:?}"
         );
+    }
+
+    #[test]
+    fn unicode_keysyms_are_accepted_as_text() {
+        assert_eq!(keysym_text_char('e' as u32), Some('e'));
+        assert_eq!(keysym_text_char(0x0100_0000 | '中' as u32), Some('中'));
+        assert_eq!(keysym_text_char(0x0100_0000 | 'م' as u32), Some('م'));
+        assert_eq!(keysym_text_char(0x0a), None);
     }
 
     #[test]

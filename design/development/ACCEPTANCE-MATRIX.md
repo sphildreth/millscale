@@ -105,6 +105,8 @@ each row names its own tests and commands.
 
 | TEXT-DEADKEYS | Dead-key composition works in text fields | PARTIAL for MS-33 — common Latin marks; no IME/candidate windows | `App.dead_compose` records X11/Wayland dead-key keysyms; the next text keystroke is combined with Unicode NFC (`compose_dead`) and inserted, with a status hint. State clears on edit start/cancel/commit. Tests: `app::tests::dead_keys_compose_latin_accents`. Not implemented: Compose/Multi_key sequences, IME candidate windows, bidi editing. | fd5e746 |
 
+| TEXT-UNICODEINPUT | Text fields accept Unicode keysyms | PARTIAL for MS-33 — keysym acceptance only; no IME/candidate windows | `keysym_text_char` accepts printable Unicode for Wayland keysyms and X11 `0x01000000|cp`, rejecting control characters; used by the single-line editor. Test `app::tests::unicode_keysyms_are_accepted_as_text` covers ASCII, 中, م and a control code. Not implemented: IME preedit/candidates, XIM/Wayland text-input protocols. | this change |
+
 | ID | Requirement | Status | Evidence | Commit(s) |
 |---|---|---|---|---|
 | F-A10 | File-op fidelity: mode, owner where permitted, times, xattrs, ACLs, hardlinks, symlinks, sparse, source preservation | VERIFIED | `ops.rs` tests: metadata round-trip, hardlinks, sparse, symlink, cross-device failure, ENOSPC/read-only; `security/OPERATIONS-AUDIT-2026-11-29.md` | earlier sessions + `e655622` |
