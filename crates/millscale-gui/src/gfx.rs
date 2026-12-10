@@ -1144,7 +1144,21 @@ impl Fonts {
 
 // ---------------------------------------------------------------- formatting
 
-pub fn fmt_size(b: u64) -> String {
+fn locale_decimal_sep() -> char {
+    let loc = std::env::var("LC_ALL")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .or_else(|| std::env::var("LC_NUMERIC").ok().filter(|s| !s.is_empty()))
+        .or_else(|| std::env::var("LANG").ok())
+        .unwrap_or_default();
+    match loc.split(['_', '.', '@']).next().unwrap_or("") {
+        "de" | "fr" | "es" | "it" | "pt" | "nl" | "pl" | "ru" | "uk" | "cs" | "fi" | "sv"
+        | "da" | "no" => ',',
+        _ => '.',
+    }
+}
+
+pub fn fmt_size_with(b: u64, decimal_sep: char) -> String {
     const U: [&str; 6] = ["B", "K", "M", "G", "T", "P"];
     if b < 1024 {
         return format!("{b} B");
@@ -1155,13 +1169,22 @@ pub fn fmt_size(b: u64) -> String {
         v /= 1024.0;
         i += 1;
     }
-    if v >= 100.0 {
-        format!("{v:.0} {}", U[i])
+    let s = if v >= 100.0 {
+        format!("{v:.0}")
     } else if v >= 10.0 {
-        format!("{v:.1} {}", U[i])
+        format!("{v:.1}")
     } else {
-        format!("{v:.2} {}", U[i])
+        format!("{v:.2}")
+    };
+    if decimal_sep == '.' {
+        format!("{s} {}", U[i])
+    } else {
+        format!("{} {}", s.replace('.', &decimal_sep.to_string()), U[i])
     }
+}
+
+pub fn fmt_size(b: u64) -> String {
+    fmt_size_with(b, locale_decimal_sep())
 }
 
 /// `YYYY-MM-DD HH:MM` from a Unix timestamp, UTC (deliberately TZ-free here).
@@ -1373,6 +1396,13 @@ mod tests {
         let mut f = Fonts::load().expect("font");
         assert!(f.width_face(16.0, Face::Regular, "中文") > 0.0);
         assert!(f.width_face(16.0, Face::Regular, "🙂") > 0.0);
+    }
+
+    #[test]
+    fn locale_byte_sizes_use_the_decimal_separator() {
+        assert_eq!(fmt_size_with(1536, '.'), "1.50 K");
+        assert_eq!(fmt_size_with(1536, ','), "1,50 K");
+        assert_eq!(fmt_size_with(512, ','), "512 B");
     }
 
     #[test]

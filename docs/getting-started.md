@@ -120,8 +120,8 @@ remembered per tab.
 - Command palette `app.language` cycles English, German and a pseudo-locale;
   `language = ar|he|fa|ur` in the config mirrors the sidebar to the right.
   Settings category labels are translated, the rest of the UI is still English.
-- Dates use the order implied by `LC_TIME`/`LANG` (Y-M-D, D.M.Y or M/D/Y); other
-  numbers and byte sizes remain ISO-style.
+- Dates use the order implied by `LC_TIME`/`LANG` (Y-M-D, D.M.Y or M/D/Y);
+  byte-size decimals follow `LC_NUMERIC`/`LANG` (for example `1,50 K`).
 - Quick Look shows a large still, name, path, size, type, dimensions, modified time,
   and for video the duration and codec when reported.
 - Text files show at most 512 KiB from the head; binary files are refused as

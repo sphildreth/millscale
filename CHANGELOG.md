@@ -44,6 +44,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 - **Unicode pane filtering.** The per-pane filter now matches valid UTF-8 names
   case-insensitively with Unicode lowercase.
 
+- **Locale byte sizes.** Size decimals follow `LC_NUMERIC`/`LANG` (`.` or `,`).
+
 - **RTL sidebar layout.** Arabic/Hebrew/Farsi/Urdu language codes mirror the
   sidebar to the right side of the window.
 
