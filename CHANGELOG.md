@@ -25,6 +25,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
   beside the current listing; clicking a directory in any ancestor column
   navigates to it, and Left/Right move to the parent/activate.
 
+- **Dead-key composition.** Text fields compose common Latin accents from
+  X11/Wayland dead keys (acute, grave, circumflex, tilde, diaeresis, cedilla and
+  related marks).
+
 - **Unicode pane filtering.** The per-pane filter now matches valid UTF-8 names
   case-insensitively with Unicode lowercase.
 

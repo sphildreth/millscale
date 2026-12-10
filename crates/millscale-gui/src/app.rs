@@ -1861,6 +1861,8 @@ pub struct App {
 
     pub overlay: Overlay,
     pub edit: Option<Edit>,
+    /// Pending dead-key combining mark for the next text input.
+    dead_compose: Option<char>,
     pub palette: PaletteState,
     pub settings_ui: SettingsUi,
     pub quick: Option<QuickState>,
@@ -2196,6 +2198,7 @@ impl App {
             last_failure: None,
             overlay: Overlay::None,
             edit: None,
+            dead_compose: None,
             palette: PaletteState::default(),
             settings_ui: SettingsUi::default(),
             quick: None,
@@ -4354,6 +4357,7 @@ impl App {
     }
 
     fn start_edit_with_text(&mut self, target: EditTarget, text: String) {
+        self.dead_compose = None;
         self.edit = Some(Edit {
             target,
             cursor: text.chars().count(),
@@ -4527,6 +4531,7 @@ impl App {
     /// search/filter state is restored to the value captured when the edit was
     /// opened; every other target has no side effects before commit.
     fn cancel_edit(&mut self) {
+        self.dead_compose = None;
         self.text_paste_pending = false;
         let Some(edit) = self.edit.take() else { return };
         match edit.target {
@@ -4562,6 +4567,7 @@ impl App {
     }
 
     fn commit_edit(&mut self) {
+        self.dead_compose = None;
         // A reply that arrives after the field is gone must not land in the
         // next field the user happens to open.
         self.text_paste_pending = false;
@@ -11714,20 +11720,36 @@ impl App {
                 }
             }
             _ => {
-                if !ctrl
-                    && ((0x20..0x7f).contains(&sym) || (0xa0..0x100).contains(&sym))
-                    && let Some(ch) = char::from_u32(sym)
-                {
-                    if edit.select_all {
-                        edit.text.clear();
-                        edit.cursor = 0;
-                        edit.select_all = false;
-                    }
-                    if edit.text.chars().count() < MAX_EDIT_CHARS {
-                        let byte = char_to_byte(&edit.text, edit.cursor);
-                        edit.text.insert(byte, ch);
-                        edit.cursor += 1;
+                if !ctrl && let Some(base) = char::from_u32(sym) {
+                    if let Some(combining) = self.dead_compose.take() {
+                        let ch = compose_dead(base, combining).unwrap_or(base);
+                        if edit.select_all {
+                            edit.text.clear();
+                            edit.cursor = 0;
+                            edit.select_all = false;
+                        }
+                        if edit.text.chars().count() < MAX_EDIT_CHARS {
+                            let byte = char_to_byte(&edit.text, edit.cursor);
+                            edit.text.insert(byte, ch);
+                            edit.cursor += 1;
+                            changed = true;
+                        }
+                    } else if let Some(combining) = dead_combining(sym) {
+                        self.dead_compose = Some(combining);
+                        self.set_msg(&format!("Compose: {}", accent_label(combining)), false);
                         changed = true;
+                    } else if (0x20..0x7f).contains(&sym) || (0xa0..0x100).contains(&sym) {
+                        if edit.select_all {
+                            edit.text.clear();
+                            edit.cursor = 0;
+                            edit.select_all = false;
+                        }
+                        if edit.text.chars().count() < MAX_EDIT_CHARS {
+                            let byte = char_to_byte(&edit.text, edit.cursor);
+                            edit.text.insert(byte, base);
+                            edit.cursor += 1;
+                            changed = true;
+                        }
                     }
                 }
             }
@@ -16750,6 +16772,68 @@ impl App {
     }
 }
 
+/// Combining mark for an X11/Wayland dead-key keysym.
+fn dead_combining(sym: u32) -> Option<char> {
+    Some(match sym {
+        0xfe50 => '\u{0300}', // grave
+        0xfe51 => '\u{0301}', // acute
+        0xfe52 => '\u{0302}', // circumflex
+        0xfe53 => '\u{0303}', // tilde
+        0xfe54 => '\u{0304}', // macron
+        0xfe55 => '\u{0306}', // breve
+        0xfe56 => '\u{0307}', // abovedot
+        0xfe57 => '\u{0308}', // diaeresis
+        0xfe58 => '\u{030a}', // abovering
+        0xfe59 => '\u{030b}', // doubleacute
+        0xfe5a => '\u{030c}', // caron
+        0xfe5b => '\u{0327}', // cedilla
+        0xfe5c => '\u{0328}', // ogonek
+        _ => return None,
+    })
+}
+
+fn accent_label(mark: char) -> &'static str {
+    match mark {
+        '\u{0300}' => "`",
+        '\u{0301}' => "´",
+        '\u{0302}' => "^",
+        '\u{0303}' => "~",
+        '\u{0304}' => "¯",
+        '\u{0306}' => "˘",
+        '\u{0307}' => "˙",
+        '\u{0308}' => "¨",
+        '\u{030a}' => "˚",
+        '\u{030b}' => "˝",
+        '\u{030c}' => "ˇ",
+        '\u{0327}' => "¸",
+        '\u{0328}' => "˛",
+        _ => "?",
+    }
+}
+
+fn compose_dead(base: char, combining: char) -> Option<char> {
+    use unicode_normalization::UnicodeNormalization;
+    if base == ' ' {
+        return Some(match combining {
+            '\u{0300}' => '`',
+            '\u{0301}' => '´',
+            '\u{0302}' => '^',
+            '\u{0303}' => '~',
+            '\u{0308}' => '¨',
+            '\u{0327}' => '¸',
+            _ => return None,
+        });
+    }
+    let composed: String = format!("{base}{combining}").nfc().collect();
+    let mut chars = composed.chars();
+    let c = chars.next()?;
+    if chars.next().is_none() {
+        Some(c)
+    } else {
+        None
+    }
+}
+
 /// Text representation for the clipboard. Valid UTF-8 is literal; invalid
 /// bytes become `\xNN` rather than a replacement character. Embedded newlines
 /// stay literal (and remain ambiguous in a multi-path list, as documented).
@@ -17890,6 +17974,15 @@ mod tests {
     }
 
     #[test]
+    fn dead_keys_compose_latin_accents() {
+        assert_eq!(dead_combining(0xfe51), Some('\u{0301}'));
+        assert_eq!(compose_dead('e', '\u{0301}'), Some('é'));
+        assert_eq!(compose_dead('a', '\u{0308}'), Some('ä'));
+        assert_eq!(compose_dead(' ', '\u{0301}'), Some('´'));
+        assert_eq!(dead_combining(b'x' as u32), None);
+    }
+
+    #[test]
     fn settings_rows_stay_above_the_footer() {
         for (w, h) in [(800, 600), (1708, 961)] {
             let mut app = test_app(w, h);
@@ -18483,6 +18576,7 @@ mod tests {
             last_failure: None,
             overlay: Overlay::None,
             edit: None,
+            dead_compose: None,
             palette: PaletteState::default(),
             settings_ui: SettingsUi::default(),
             quick: None,

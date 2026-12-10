@@ -63,6 +63,7 @@ vp9dec = "0.2.0"
 unicode-bidi = "0.3"
 rustybuzz = "0.20.1"
 gif = "0.13"
+unicode-normalization = "0.1"
 
 [workspace]
 resolver = "3"
