@@ -30,6 +30,7 @@ a visible reason. EXIF orientation is applied before display.
 | Format | Extensions | Notes |
 |---|---|---|
 | PDF | `.pdf` | First page rasterised with pure-Rust `hayro`; source capped at 64 MiB, render scale capped, output clipped to the requested box. No Poppler/MuPDF/Ghostscript at runtime. |
+| DOCX, XLSX, PPTX | `.docx`, `.xlsx`, `.pptx` | **Text preview only** in Quick Look: bounded ZIP/XML extraction of document runs / shared strings / slide 1. Layout, images, formulas, comments and thumbnails are not rendered. |
 
 ## Audio (embedded cover art)
 

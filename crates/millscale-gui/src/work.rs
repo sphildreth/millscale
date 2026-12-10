@@ -931,6 +931,9 @@ fn read_text_preview(path: &Path, max_bytes: usize) -> Result<(String, bool), St
     if !md.file_type().is_file() {
         return Err("not a regular file".into());
     }
+    if let Some(text) = read_office_text(path, max_bytes)? {
+        return Ok(text);
+    }
     let mut f = std::fs::File::open(path).map_err(|e| e.to_string())?;
     let mut buf = vec![0u8; max_bytes + 1];
     let mut n = 0usize;
@@ -953,6 +956,69 @@ fn read_text_preview(path: &Path, max_bytes: usize) -> Result<(String, bool), St
         return Err("binary file".into());
     }
     Ok((String::from_utf8_lossy(&buf).into_owned(), truncated))
+}
+
+/// Extract a bounded plain-text preview from a DOCX/XLSX/PPTX ZIP package.
+/// Office files are ZIP containers, not text; without this the preview path
+/// would report "binary file". Only the text runs are extracted; layout,
+/// images, formulas and comments are deliberately not rendered.
+fn read_office_text(path: &Path, max_bytes: usize) -> Result<Option<(String, bool)>, String> {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let (entry, tag) = match ext.as_str() {
+        "docx" => ("word/document.xml", "w:t"),
+        "xlsx" => ("xl/sharedStrings.xml", "t"),
+        "pptx" => ("ppt/slides/slide1.xml", "a:t"),
+        _ => return Ok(None),
+    };
+    let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    let mut zip = zip::ZipArchive::new(file).map_err(|e| format!("office: {e}"))?;
+    let mut part = zip
+        .by_name(entry)
+        .map_err(|_| format!("office: missing {entry}"))?;
+    let mut data = Vec::new();
+    part.by_ref()
+        .take(4 << 20)
+        .read_to_end(&mut data)
+        .map_err(|e| e.to_string())?;
+    let xml = String::from_utf8_lossy(&data);
+    let text = collect_xml_text(&xml, tag);
+    let truncated = text.len() > max_bytes;
+    let mut text = text;
+    if truncated {
+        let cut = text.floor_char_boundary(max_bytes);
+        text.truncate(cut);
+    }
+    Ok(Some((text, truncated)))
+}
+
+fn collect_xml_text(xml: &str, tag: &str) -> String {
+    let open = format!("<{tag}");
+    let close = format!("</{tag}>");
+    let mut out = String::new();
+    let mut rest = xml;
+    while let Some(start) = rest.find(&open) {
+        let after = &rest[start + open.len()..];
+        let Some(gt) = after.find('>') else { break };
+        let after = &after[gt + 1..];
+        let Some(end) = after.find(&close) else { break };
+        let raw = &after[..end];
+        out.push_str(&decode_xml_entities(raw));
+        out.push(' ');
+        rest = &after[end + close.len()..];
+    }
+    out.trim().to_string()
+}
+
+fn decode_xml_entities(s: &str) -> String {
+    s.replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
 }
 
 /// A bounded hex dump for the viewer. Sixteen bytes per line with an ASCII
@@ -1195,5 +1261,77 @@ mod tests {
         assert_eq!(got[0].display_label(), "Work");
         assert_eq!(got[1].path, PathBuf::from("/tmp/plain"));
         assert_eq!(got[1].display_label(), "plain");
+    }
+
+    #[test]
+    fn office_text_preview_extracts_xlsx_and_pptx_runs() {
+        use std::io::Write as _;
+        let dir = std::env::temp_dir().join(format!(
+            "ms-office-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cases = [
+            (
+                "sample.xlsx",
+                "xl/sharedStrings.xml",
+                "<sst><si><t>SheetCell</t></si></sst>",
+            ),
+            (
+                "sample.pptx",
+                "ppt/slides/slide1.xml",
+                "<p:sld><a:t>SlideText</a:t></p:sld>",
+            ),
+        ];
+        for (name, entry, xml) in cases {
+            let path = dir.join(name);
+            let file = std::fs::File::create(&path).unwrap();
+            let mut zip = zip::ZipWriter::new(file);
+            zip.start_file(entry, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(xml.as_bytes()).unwrap();
+            zip.finish().unwrap();
+            let (text, _) = read_text_preview(&path, 1024).unwrap();
+            assert!(
+                text.contains("SheetCell") || text.contains("SlideText"),
+                "{text}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn office_text_preview_extracts_docx_runs() {
+        use std::io::Write as _;
+        let dir = std::env::temp_dir().join(format!(
+            "ms-docx-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("sample.docx");
+        let file = std::fs::File::create(&path).unwrap();
+        let mut zip = zip::ZipWriter::new(file);
+        zip.start_file(
+            "word/document.xml",
+            zip::write::SimpleFileOptions::default(),
+        )
+        .unwrap();
+        zip.write_all(
+            b"<w:document><w:body><w:p><w:r><w:t>Hello</w:t></w:r>              <w:r><w:t>World</w:t></w:r></w:p></w:body></w:document>",
+        )
+        .unwrap();
+        zip.finish().unwrap();
+        let (text, truncated) = read_text_preview(&path, 1024).unwrap();
+        assert!(!truncated);
+        assert!(text.contains("Hello") && text.contains("World"), "{text}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
