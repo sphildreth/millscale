@@ -45,7 +45,7 @@ jobs:
           export GNUPGHOME=/tmp/millscale-gnupg
           rm -rf "$GNUPGHOME"
           bash scripts/test-signing-key.sh > /tmp/millscale-test-key
-          GPG_KEY_ID="$(cat /tmp/millscale-test-key)" bash scripts/make-apt-repo.sh
+          GPG_KEY_ID="$(cat /tmp/millscale-test-key)" bash -x scripts/make-apt-repo.sh
           REPO="$PWD/dist/channels/apt" bash scripts/check-apt-repo.sh
 
   rpm:
@@ -77,5 +77,5 @@ jobs:
           export GNUPGHOME=/tmp/millscale-gnupg
           rm -rf "$GNUPGHOME"
           bash scripts/test-signing-key.sh > /tmp/millscale-test-key
-          GPG_KEY_ID="$(cat /tmp/millscale-test-key)" bash scripts/make-dnf-repo.sh
+          GPG_KEY_ID="$(cat /tmp/millscale-test-key)" bash -x scripts/make-dnf-repo.sh
           REPO="$PWD/dist/channels/dnf" bash scripts/check-dnf-repo.sh
