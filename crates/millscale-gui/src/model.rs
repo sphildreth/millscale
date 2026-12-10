@@ -1390,6 +1390,11 @@ fn contains_ci(hay: &[u8], needle: &[u8]) -> bool {
     if needle.len() > hay.len() {
         return false;
     }
+    if (!hay.is_ascii() || !needle.is_ascii())
+        && let (Ok(h), Ok(n)) = (std::str::from_utf8(hay), std::str::from_utf8(needle))
+    {
+        return h.to_lowercase().contains(&n.to_lowercase());
+    }
     for i in 0..=hay.len() - needle.len() {
         if hay[i..i + needle.len()]
             .iter()
@@ -1718,6 +1723,33 @@ mod tests {
         assert_eq!(t.tree_rows[0].depth, 0);
         assert_eq!(t.tree_rows[1].name, "child.txt");
         assert_eq!(t.tree_rows[1].depth, 1);
+    }
+
+    #[test]
+    fn pane_filter_is_unicode_case_insensitive() {
+        use millscale_io::dirent::Ent;
+        let mut t = Tab::new(1, PathBuf::from("/"), false, ThumbSize::Medium);
+        let mut table = NameTable::with_capacity(3);
+        let mut off = 0u32;
+        for name in ["Яблоко.txt", "ёж", "plain"] {
+            table.names.extend_from_slice(name.as_bytes());
+            table.names.push(0);
+            table.ents.push(Ent {
+                off,
+                len: name.len() as u32,
+                dtype: millscale_io::DT_REG,
+            });
+            off += name.len() as u32 + 1;
+        }
+        t.install(table, (0..3).collect());
+        t.filter = "яБЛОКО".into();
+        t.rebuild_view();
+        assert_eq!(t.view.len(), 1);
+        assert_eq!(t.display_name(0), "Яблоко.txt");
+        t.filter = "ЁЖ".into();
+        t.rebuild_view();
+        assert_eq!(t.view.len(), 1);
+        assert_eq!(t.display_name(0), "ёж");
     }
 
     #[test]

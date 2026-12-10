@@ -8,7 +8,8 @@ Open it with **`Ctrl+Shift+F`**, the toolbar search button (wide windows),
 **Application menu → Find files…**, or the command palette (`Ctrl+K`, “Find
 files”). The search starts
 in the active pane's directory; a pane filter that is already set is copied into
-the query.
+the query. Pane filters themselves use Unicode lowercase for valid UTF-8 names
+(with the byte-wise ASCII fallback for invalid UTF-8).
 
 ## Simple search
 

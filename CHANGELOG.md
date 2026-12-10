@@ -25,6 +25,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
   beside the current listing; clicking a directory in any ancestor column
   navigates to it, and Left/Right move to the parent/activate.
 
+- **Unicode pane filtering.** The per-pane filter now matches valid UTF-8 names
+  case-insensitively with Unicode lowercase.
+
 - **CJK/emoji font fallback.** Glyphs missing from the primary face are drawn
   from Noto Sans CJK/Noto Emoji when installed.
 
