@@ -30,6 +30,8 @@ pub fn next(code: &str) -> &'static str {
     match normalize(code) {
         "en" => "de",
         "de" => "qps",
+        "qps" => "ar",
+        "ar" => "he",
         _ => "en",
     }
 }
@@ -319,6 +321,8 @@ mod tests {
         assert_eq!(normalize("ar_EG.UTF-8"), "ar");
         assert_eq!(next("en"), "de");
         assert_eq!(next("de"), "qps");
-        assert_eq!(next("qps"), "en");
+        assert_eq!(next("qps"), "ar");
+        assert_eq!(next("ar"), "he");
+        assert_eq!(next("he"), "en");
     }
 }

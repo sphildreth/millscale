@@ -117,7 +117,8 @@ remembered per tab.
 ## Preview
 
 - `Space` opens Quick Look for the selection; `F3` opens the larger viewer. Both render bounded text and support Markdown (including offline Mermaid), JSON tree/pretty/raw, JSONL and highlighted source; use the wheel/PageUp/PageDown to scroll, click-drag or Up/Down (+Shift) to select lines, Ctrl+A to select all and Ctrl+C to copy exact source.
-- Command palette `app.language` cycles English, German and a pseudo-locale;
+- Command palette `app.language` cycles English, German, a pseudo-locale and
+  Arabic/Hebrew RTL;
   `language = ar|he|fa|ur` in the config mirrors the sidebar, pane order and
   status chips to the right, mirrors the toolbar and brand block, and
   right-aligns file names.

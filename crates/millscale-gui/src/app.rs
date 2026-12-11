@@ -18135,6 +18135,11 @@ mod tests {
         app.run_command(Cmd::CycleLanguage);
         assert_eq!(app.cfg.language, "qps");
         app.run_command(Cmd::CycleLanguage);
+        assert_eq!(app.cfg.language, "ar");
+        assert!(app.rtl_layout());
+        app.run_command(Cmd::CycleLanguage);
+        assert_eq!(app.cfg.language, "he");
+        app.run_command(Cmd::CycleLanguage);
         assert_eq!(app.cfg.language, "en");
     }
 

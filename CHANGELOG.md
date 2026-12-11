@@ -50,6 +50,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 - **Pluralised pane footer.** Item/selection counts use singular/plural forms
   and German labels for filter/scanning.
 
+- **RTL language cycle.** `app.language` now continues from the pseudo-locale
+  through Arabic and Hebrew before returning to English.
+
 - **German palette categories.** Command palette/help category headers and the
   keyboard-category selector follow the selected language.
 
