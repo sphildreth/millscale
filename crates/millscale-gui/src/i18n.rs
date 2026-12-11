@@ -88,6 +88,115 @@ fn german(key: &str) -> Option<&'static str> {
             "Einstellungen für Bilder, Video und Animation."
         }
         "Workers, cache budget and benchmarks." => "Worker, Cache-Budget und Messungen.",
+
+        "Start location" => "Startort",
+        "Where new windows open" => "Wo neue Fenster öffnen",
+        "Restore session" => "Sitzung wiederherstellen",
+        "Reopen tabs, panes and layout on launch" => {
+            "Tabs, Bereiche und Layout beim Start wiederherstellen"
+        }
+        "Show hidden files" => "Versteckte Dateien anzeigen",
+        "Include dotfiles in listings" => "Punktdateien in Listen anzeigen",
+        "Sidebar" => "Seitenleiste",
+        "Expanded, icon rail or hidden" => "Erweitert, Symbolleiste oder ausgeblendet",
+        "F-key strip" => "Funktionstastenleiste",
+        "Show the clickable function-key strip" => "Anklickbare Funktionstastenleiste anzeigen",
+        "Trash in sidebar" => "Papierkorb in der Seitenleiste",
+        "Show the Trash location" => "Papierkorbort anzeigen",
+        "Network in sidebar" => "Netzwerk in der Seitenleiste",
+        "Show mounted network locations" => "Eingebundene Netzwerkorte anzeigen",
+        "Delete key" => "Entf-Taste",
+        "Move to Trash or delete permanently; Shift+Delete is always permanent" => {
+            "In den Papierkorb verschieben oder endgültig löschen; Umschalt+Entf löscht immer endgültig"
+        }
+        "Confirm operations" => "Vorgänge bestätigen",
+        "Show the extra confirmation dialog before a file change starts" => {
+            "Zusätzlichen Bestätigungsdialog vor Dateiänderungen anzeigen"
+        }
+        "Desktop notifications" => "Desktop-Benachrichtigungen",
+        "Notify when a long or failed file operation finishes" => {
+            "Bei langen oder fehlgeschlagenen Dateivorgängen benachrichtigen"
+        }
+        "Density" => "Dichte",
+        "Row height in detailed listings" => "Zeilenhöhe in detaillierten Listen",
+        "Text size" => "Textgröße",
+        "UI text scale" => "Skalierung der Oberflächentexte",
+        "Theme" => "Farbschema",
+        "Semantic palette; applies immediately and persists" => {
+            "Semantische Palette; wirkt sofort und bleibt gespeichert"
+        }
+        "Default thumbnail preset" => "Standard-Miniaturvorgabe",
+        "Preset used for new tabs; the active tab updates immediately" => {
+            "Vorgabe für neue Tabs; der aktive Tab aktualisiert sich sofort"
+        }
+        "Display scale" => "Anzeigeskalierung",
+        "Physical pixels per logical pixel for thumbnail requests" => {
+            "Physische Pixel pro logischem Pixel für Miniaturanforderungen"
+        }
+        "Small preset" => "Kleine Vorgabe",
+        "Logical image box, for example 112×84" => "Logisches Bildfeld, zum Beispiel 112×84",
+        "Medium preset" => "Mittlere Vorgabe",
+        "Logical image box, for example 150×112" => "Logisches Bildfeld, zum Beispiel 150×112",
+        "Large preset" => "Große Vorgabe",
+        "Logical image box" => "Logisches Bildfeld",
+        "Extra-large preset" => "Sehr große Vorgabe",
+        "XXL preset" => "XXL-Vorgabe",
+        "Logical image box for 4K and ultrawide displays" => {
+            "Logisches Bildfeld für 4K- und Ultrawide-Displays"
+        }
+        "Window placement" => "Fensterplatzierung",
+        "Restore, primary display or window-manager placement" => {
+            "Wiederherstellen, Hauptdisplay oder Fenstermanager"
+        }
+        "Drag-out move" => "Ziehen zum Verschieben",
+        "What happens to your originals when another app accepts a drag as a move" => {
+            "Was mit den Originalen geschieht, wenn eine andere App das Ziehen als Verschieben annimmt"
+        }
+        "Terminal" => "Terminal",
+        "Detected automatically; click to set an absolute executable" => {
+            "Automatisch erkannt; klicken, um eine absolute ausführbare Datei zu setzen"
+        }
+        "Mouse back button" => "Maustaste zurück",
+        "Click, then press a side button; Esc cancels" => {
+            "Klicken, dann Seitentaste drücken; Esc bricht ab"
+        }
+        "Mouse forward button" => "Maustaste vorwärts",
+        "Default layout" => "Standardlayout",
+        "Layout used for new sessions" => "Layout für neue Sitzungen",
+        "Folders first" => "Ordner zuerst",
+        "Default for new tabs; toggle per tab from the sort control" => {
+            "Standard für neue Tabs; pro Tab über die Sortiersteuerung umschaltbar"
+        }
+        "Reset divider positions" => "Trenner zurücksetzen",
+        "Restore equal splits" => "Gleiche Aufteilungen wiederherstellen",
+        "Keyboard shortcuts" => "Tastenkürzel",
+        "Profiles, search and shortcut editing" => "Profile, Suche und Kürzelbearbeitung",
+        "Image thumbnails" => "Bildminiaturen",
+        "Decode still images in galleries and Quick Look" => {
+            "Standbilder in Galerien und Quick Look dekodieren"
+        }
+        "Video thumbnails" => "Videominiaturen",
+        "Decode one representative frame per video" => {
+            "Ein repräsentatives Bild pro Video dekodieren"
+        }
+        "Representative frame" => "Repräsentatives Bild",
+        "Position sampled from the video timeline" => "Position aus der Video-Zeitleiste",
+        "Prefetch rows" => "Vorausladende Zeilen",
+        "Rows decoded outside the viewport" => {
+            "Zeilen außerhalb des sichtbaren Bereichs dekodieren"
+        }
+        "Decoder workers" => "Dekodier-Worker",
+        "Isolated processes; applies after restart" => "Isolierte Prozesse; wirkt nach Neustart",
+        "Metadata workers" => "Metadaten-Worker",
+        "Applies after restart" => "Wirkt nach Neustart",
+        "Worker memory ceiling" => "Speichergrenze der Worker",
+        "Hard aggregate RLIMIT_AS across decoders; restart required" => {
+            "Harte RLIMIT_AS-Grenze über alle Decoder; Neustart erforderlich"
+        }
+        "Thumbnail cache" => "Miniatur-Cache",
+        "Disk budget in MiB; applies after restart" => "Speicherplatz in MiB; wirkt nach Neustart",
+        "Diagnostics panel" => "Diagnosepanel",
+        "Show measured engine activity" => "Gemessene Engine-Aktivität anzeigen",
         _ => return None,
     })
 }

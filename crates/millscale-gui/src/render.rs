@@ -3232,20 +3232,15 @@ fn draw_settings(app: &App, p: &mut Pen) {
         if focused {
             p.stroke_round(*rr, th::RADIUS, th::FOCUS, 1);
         }
-        p.text(
-            p.m.type_.body,
-            true,
-            rr.x + 14,
-            rr.y + 24,
-            item.label,
-            th::TEXT,
-        );
+        let label = crate::i18n::tr(&app.cfg.language, item.label);
+        let desc = crate::i18n::tr(&app.cfg.language, item.desc);
+        p.text(p.m.type_.body, true, rr.x + 14, rr.y + 24, &label, th::TEXT);
         p.text_fit(
             p.m.type_.tiny,
             false,
             rr.x + 14,
             rr.y + 44,
-            item.desc,
+            &desc,
             rr.w - 260,
             th::TEXT_DIM,
         );
