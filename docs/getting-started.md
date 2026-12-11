@@ -242,8 +242,8 @@ so; Settings → Desktop can pin an absolute terminal executable.
 logo and tagline, the application version, the MIT license and copyright, links to
 the GitHub repository and license, and the **Built with Rust** attribution list.
 The list is generated from the resolved Cargo dependency graph, not maintained by
-hand: 21 direct third-party runtime crates by default, or the full resolved graph
-(112 crates for this build) with **Show transitive dependencies**. It reports each
+hand: 38 direct third-party runtime crates by default, or the full resolved graph
+(251 crates for this build) with **Show transitive dependencies**. It reports each
 crate's resolved version and SPDX license expression; click a row's open icon or
 press Enter to visit its repository, homepage or crates.io page, and use
 `Ctrl+C` to copy the selected row.

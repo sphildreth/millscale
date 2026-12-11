@@ -14,6 +14,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ## [Unreleased]
 
+No unreleased product changes are pending. Add new user-visible, packaging or
+security changes here; when the project version moves, put them under a new
+`## [<version>] - <date>` heading in the same change.
+
+## [2026.12.11] - 2026-12-11
+
+Released 2026-12-11 from tag `v2026.12.11`. This release adds the post-alpha
+daily-driver work: column, tree and group-by views, a persistent preview pane,
+broader media/PDF/Office previews, AT-SPI accessibility, removable devices and
+network connections, and a broad localization, RTL and complex-script pass. It
+also fixes Shift-key input in rename fields and a viewer UTF-8 crash.
+
 ### Added
 
 - **Basic tree view.** The command palette can switch the listing to an
@@ -188,6 +200,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
   `StartupWMClass`, `%U`, New Window/New Tab actions and an AppStream metainfo
   file, so Millscale can be chosen in Preferred Applications → File Manager.
 
+- **Animated GIF viewing.** Quick Look/F3 plays animated GIF frames with their
+  delays and loop count; thumbnails still use the first frame. Frames are bounded
+  (256 frames, 64 MP total, 1600 px long side).
+
 ### Changed
 
 - The Wayland `app_id` is now `millscale`, matching the installed
@@ -204,12 +220,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 - Updated `serde`/`serde_json` from 1.0.229/1.0.154 to 1.0.230/1.0.157 to
   address RUSTSEC-2026-0649, RUSTSEC-2026-0650 and RUSTSEC-2026-0659 and to
   leave the yanked `serde_core` 1.0.229.
-
-### Added
-
-- **Animated GIF viewing.** Quick Look/F3 plays animated GIF frames with their
-  delays and loop count; thumbnails still use the first frame. Frames are bounded
-  (256 frames, 64 MP total, 1600 px long side).
 
 ### Fixed
 

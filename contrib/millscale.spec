@@ -1,7 +1,7 @@
 # Fedora source-RPM definition. Build from the vendored source tarball produced
 # by scripts/make-vendored-source.sh; the build itself is offline.
 Name:           millscale
-%{!?millscale_version:%global millscale_version 2026.12.9}
+%{!?millscale_version:%global millscale_version 2026.12.11}
 Version:        %{millscale_version}
 Release:        1%{?dist}
 Summary:        Native Rust multi-pane file manager
@@ -57,6 +57,10 @@ done
 %doc THIRD_PARTY.md vendor/wmv-decoder/LICENSE
 
 %changelog
+* Fri Dec 11 2026 Steven Hildreth <sphildreth@gmail.com> - 2026.12.11-1
+- CalVer 2026.12.11: column/tree/group-by views, AT-SPI accessibility,
+  localization and RTL/complex-script text, broader media/PDF/Office previews,
+  removable devices and network integration, and the Shift-key rename fix.
 * Wed Dec 09 2026 Steven Hildreth <sphildreth@gmail.com> - 2026.12.9-1
 - CalVer 2026.12.9: operation queue, Properties 2.0, search actions, archive
   metadata, desktop file-manager integration, AppStream and man page.

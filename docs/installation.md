@@ -98,15 +98,16 @@ Local packaging is verified and reproducible:
 
 ```bash
 bash scripts/repro-rpm.sh       # two byte-identical builds, artifacts in dist/repro
-sudo dnf install ./dist/repro/millscale-0.0.1-1.fc45.x86_64.rpm
+sudo dnf install ./dist/repro/millscale-2026.12.11-1.fc45.x86_64.rpm
 millscale                       # desktop entry and icon are installed too
 sudo dnf remove millscale
 ```
 
 `scripts/cleanroom-rpm.sh` repeats the build and an install/uninstall test inside
 a disposable rootless Fedora root (no sudo, no host filesystem writes). Local
-artifacts are unsigned; distribution signing and publication are maintainer
-release steps and are not performed by these scripts. See
+artifacts are unsigned; the 2026.12.11 GitHub release publishes unsigned x86_64
+artifacts. Distribution signing and package-repository publication remain
+maintainer release steps and are not performed by these scripts. See
 `design/PACKAGING.md` for the exact isolation and reproducibility guarantees.
 
 ```ini
@@ -122,8 +123,8 @@ Categories=System;FileManager;
 MimeType=inode/directory;x-scheme-handler/file;
 ```
 
-Do not copy the repository into a system directory or install a package until the
-maintainer accepts a release. The binary also sets the X11 `_NET_WM_ICON`
+Prefer a tagged release or an installed package over copying the repository into
+a system directory. The binary also sets the X11 `_NET_WM_ICON`
 property from the embedded orange app mark, so window managers and taskbars show
 the correct icon even when launched from a terminal. The application performs no
 network access and does not check for updates.
@@ -166,8 +167,8 @@ The DEB installs `/usr/bin/millscale`, the desktop entry, the AppStream
 metainfo, the man page, all hicolor icon sizes, the MIT copyright,
 `THIRD_PARTY.md` and the vendored `wmv-decoder` MPL-2.0 license text. The RPM
 installs the same files under its license/doc directories. The packages are
-byte-reproducible. No package is published or signed by the build scripts;
-publication is a maintainer action.
+byte-reproducible. The build scripts do not sign or publish; the GitHub release
+is unsigned and package-repository publication is a maintainer action.
 
 ### Signed third-party channels
 

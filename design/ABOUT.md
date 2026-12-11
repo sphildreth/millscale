@@ -140,7 +140,7 @@ runtime.
 The generator enforces that both target graphs are identical; if they diverge it
 fails and asks for a schema extension instead of silently claiming
 target-specific data. For the verified build both targets produce the same
-21 direct and 112 resolved crates.
+38 direct and 251 resolved crates.
 
 ### Staleness contract
 
@@ -166,7 +166,7 @@ source). The diagnostic summary contains:
 
 ```text
 Millscale
-Version: 2026.12.9
+Version: 2026.12.11
 Build revision: <commit>[-dirty]
 Build channel: release|development|prerelease
 Target: x86_64-unknown-linux-gnu
@@ -176,7 +176,7 @@ Display backend: X11|Wayland
 UI scale: 1.25
 Theme: Graphite
 License: MIT
-Rust crates: 21 direct, 112 resolved
+Rust crates: 38 direct, 251 resolved
 ```
 
 It deliberately contains no username, home path, hostname, address, environment

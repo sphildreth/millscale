@@ -113,8 +113,8 @@ qualification evidence and remaining gaps are tracked in
   the shared scheduler estimates.
 - **About and attribution.** **Help → About Millscale** shows the approved logo
   and tagline, package-derived version, MIT license and copyright, GitHub and
-  license links, and a generated **Built with Rust** list of direct (22) or
-  resolved (114) third-party runtime crates with exact versions and SPDX
+  license links, and a generated **Built with Rust** list of direct (38) or
+  resolved (251) third-party runtime crates with exact versions and SPDX
   expressions. **Copy Info** copies a privacy-safe diagnostic summary; the crate
   list scrolls independently and respects every theme and UI scale.
 - **Built for containment and measurement.** Decoder workers run with kernel
@@ -138,8 +138,9 @@ cargo run --release
 
 Local RPM and DEB packages can be produced with `scripts/repro-rpm.sh` and
 `scripts/build-deb.sh`; installation is documented in
-[docs/installation.md](docs/installation.md). There are no public releases or
-published packages yet.
+[docs/installation.md](docs/installation.md). The latest unsigned x86_64 release
+is [2026.12.11](https://github.com/sphildreth/millscale/releases/tag/v2026.12.11);
+no signed repository or registry package is published yet.
 
 The first launch opens the current directory on the left and `$HOME` on the right.
 Later launches restore the previous session when Start location is **Last session**
@@ -153,8 +154,9 @@ cargo run --release -- --left /path/to/media --no-session
 ```
 
 `--help` lists every user-facing option. `--no-cache` disables the persistent thumbnail cache;
-the cache is a Millscale-owned XDG directory and is safe to leave enabled. There
-are no published packages or releases yet; build from source.
+the cache is a Millscale-owned XDG directory and is safe to leave enabled. The
+latest tagged release is `v2026.12.11`; no signed package repository is published
+yet, so build from source or use the unsigned release assets.
 
 ## Status and limits
 
@@ -170,8 +172,8 @@ are no published packages or releases yet; build from source.
   disabled (copy-only target), viewer selection is line-granular, Markdown covers
   the core subset rather than every GFM construct, JSON trees are fully expanded,
   and forced-colours/high-contrast integration is untested. ARM64 binaries and
-  COPR/AUR/crates.io publication remain external. Independent security signoff
-  and maintainer publication authorization are pending.
+  COPR/AUR/crates.io publication remain external. The GitHub release is unsigned
+  and independent security signoff remains pending.
 - HiDPI: X11 honours `Xft.dpi` or `--ui-scale`; Wayland honours the compositor
   integer scale, `--ui-scale`, `wp_viewporter` destinations and
   `wp_fractional_scale_v1` when advertised. Fonts, thumbnails, hitboxes and
@@ -288,8 +290,9 @@ are not part of the default gate. CI runs the same gate on Ubuntu 24.04.
 | `millscale-gui-lib` | Testable library mirror of the GUI for headless event/paint tests |
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for the contribution workflow and
-[SECURITY.md](SECURITY.md) for private vulnerability reporting. No supported
-stable release exists yet.
+[SECURITY.md](SECURITY.md) for private vulnerability reporting. The latest tagged
+release is an alpha release candidate; no stable release or signed package
+channel exists yet.
 
 ## License
 

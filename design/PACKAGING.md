@@ -1,8 +1,8 @@
 # Packaging, reproducibility and clean-room verification (MS-301)
 
-Status: local packaging pipeline implemented and verified 2026-12-09 for RPM and
-Debian binary packages. Nothing has been published or signed; local artifacts
-only.
+Status: local packaging pipeline implemented and verified 2026-12-11 for RPM and
+Debian binary packages. The 2026.12.11 GitHub release publishes unsigned x86_64
+artifacts; no package repository, registry or signing key is published.
 
 ## Layout
 
@@ -123,12 +123,15 @@ commit as the change; when the version moves, rename that section to
 version edit fails the gate. A version bump prepares a candidate; it does not
 tag, publish or authorize uploads.
 
-## Maintainer release steps (not performed)
+## Maintainer release steps
 
-Publishing, signing, tagging, uploads and repository metadata are explicitly out
-of scope without maintainer authorization. The local artifacts and hashes exist
-for that decision; they are not a release. Before a candidate: update
-`CHANGELOG.md`, run `scripts/set-version.py`, rebuild, and run the full gate.
+Publishing, signing, tagging, uploads and repository metadata require maintainer
+authorization. The maintainer authorized the 2026.12.11 GitHub release on
+2026-12-11. That release publishes unsigned x86_64 artifacts (binary tarball,
+DEB, RPM/debug companions, `SHA256SUMS`, `rpm-repro.txt` and `rpm-epoch.txt`).
+No package repository, registry, COPR/AUR/Flathub upload or signature was
+created. Before a candidate: update `CHANGELOG.md`, run
+`scripts/set-version.py`, rebuild, and run the full gate.
 
 ## Final local artifacts (2026-11-29)
 
