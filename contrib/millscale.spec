@@ -2,6 +2,10 @@
 # by scripts/make-vendored-source.sh; the build itself is offline.
 Name:           millscale
 %{!?millscale_version:%global millscale_version 2026.12.11}
+# Fedora's shebang mangle pass mistakes Rust inner attributes (`#![...]`) in
+# vendored sources copied into debugsource for shebangs. The package installs no
+# scripts, so disabling the pass is safe and keeps the debug companions buildable.
+%global __brp_mangle_shebangs %{nil}
 Version:        %{millscale_version}
 Release:        1%{?dist}
 Summary:        Native Rust multi-pane file manager

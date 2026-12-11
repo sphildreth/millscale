@@ -249,6 +249,10 @@ also fixes Shift-key input in rename fields and a viewer UTF-8 crash.
   scrolled rows, and the General rows scroll with Up/Down instead of painting
   past the dialog edge.
 
+- **Fedora debugsource build.** The RPM spec disables Fedora's shebang mangle
+  pass, which mistook Rust inner attributes in vendored sources for invalid
+  shebangs and blocked the debugsource package.
+
 - CI: the Fedora container installs `git`/`diffutils` before the gate, the fuzz
   smoke job installs the Wayland/xkbcommon headers, and a failed reproducible
   RPM build now prints its build log instead of only an exit code.
