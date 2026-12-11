@@ -44,6 +44,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 - **Unicode pane filtering.** The per-pane filter now matches valid UTF-8 names
   case-insensitively with Unicode lowercase.
 
+- **More German command labels.** Workspace, tab/window, view/sort and
+  diagnostics command labels are translated.
+
 - **Pluralised pane footer.** Item/selection counts use singular/plural forms
   and German labels for filter/scanning.
 
