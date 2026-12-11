@@ -5692,12 +5692,13 @@ fn draw_menu(app: &App, p: &mut Pen) {
                 th::ORANGE_TEXT,
             );
         }
+        let label = crate::i18n::tr(&app.cfg.language, label);
         p.text_fit(
             p.m.type_.body,
             false,
             rr.x + 46,
             p.base(*rr, p.m.type_.body),
-            label,
+            &label,
             rr.w - 126,
             if disabled { th::TEXT_FAINT } else { th::TEXT },
         );
