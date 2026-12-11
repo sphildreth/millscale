@@ -253,6 +253,10 @@ also fixes Shift-key input in rename fields and a viewer UTF-8 crash.
   pass, which mistook Rust inner attributes in vendored sources for invalid
   shebangs and blocked the debugsource package.
 
+- **Reproducible RPM builds.** The local RPM harness pins the embedded build
+  revision to the archived commit, so two builds cannot disagree when the
+  enclosing checkout moves between runs.
+
 - CI: the Fedora container installs `git`/`diffutils` before the gate, the fuzz
   smoke job installs the Wayland/xkbcommon headers, and a failed reproducible
   RPM build now prints its build log instead of only an exit code.

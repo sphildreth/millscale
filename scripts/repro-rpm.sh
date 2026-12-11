@@ -14,6 +14,10 @@ commit=$(git rev-parse HEAD)
 epoch=${SOURCE_DATE_EPOCH:-$(git log -1 --format=%ct "$commit")}
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 tarball="millscale-$version.tar.gz"
+# The archived tree has no .git, so build.rs would otherwise ask the enclosing
+# checkout for HEAD. That makes the two runs disagree when HEAD moves between
+# them (and lets a dirty checkout leak into a release build).
+export MILLSCALE_BUILD_REVISION=${commit:0:12}
 
 rm -rf "$work" "$dist"
 mkdir -p "$work/SOURCES" "$work/top"/{BUILD,BUILDROOT,RPMS,SRPMS,SPECS} "$work/tmp" "$dist"
