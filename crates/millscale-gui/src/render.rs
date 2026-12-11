@@ -781,7 +781,7 @@ fn draw_tooltip(app: &App, p: &mut Pen) {
         }
         Hover::Scrollbar(id) => {
             if let Some(t) = app.pane(id).map(|p| p.tab()) {
-                label = Some(format!("{} items", t.len()));
+                label = Some(crate::i18n::items(&app.cfg.language, t.len()));
                 hint = "drag or scroll".into();
             }
         }
@@ -2471,20 +2471,30 @@ fn draw_pane_footer(app: &App, p: &mut Pen, id: PaneId, pr: Rect) {
     p.rect(f, th::PANE_ALT);
     p.hline(f.x, f.y, f.w, th::BORDER);
     let base = p.base(f, p.m.type_.small);
-    let mut left = format!("{} items", tab.len());
+    let mut left = crate::i18n::items(&app.cfg.language, tab.len());
     if !tab.filter.is_empty() {
-        left.push_str(&format!(" · filter \"{}\"", tab.filter));
+        left.push_str(&format!(
+            " · {} \"{}\"",
+            crate::i18n::tr(&app.cfg.language, "filter"),
+            tab.filter
+        ));
     }
     if !tab.selected.is_empty() {
         let n = tab.selected.len();
-        left.push_str(&format!(" · {} selected", n));
+        left.push_str(&format!(
+            " · {}",
+            crate::i18n::selected(&app.cfg.language, n)
+        ));
         let bytes = tab.selected_bytes();
         if bytes > 0 {
             left.push_str(&format!(" ({})", fmt_size(bytes)));
         }
     }
     if tab.scanning {
-        left.push_str(" · scanning…");
+        left.push_str(&format!(
+            " · {}",
+            crate::i18n::tr(&app.cfg.language, "scanning…")
+        ));
     }
     let show_slider = tab.mode == Mode::Thumbs && f.w >= 120;
     let right_w = if tab.mode == Mode::Thumbs {

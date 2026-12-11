@@ -34,6 +34,20 @@ pub fn next(code: &str) -> &'static str {
     }
 }
 
+pub fn items(code: &str, n: usize) -> String {
+    match normalize(code) {
+        "de" => format!("{n} {}", if n == 1 { "Element" } else { "Elemente" }),
+        _ => format!("{n} {}", if n == 1 { "item" } else { "items" }),
+    }
+}
+
+pub fn selected(code: &str, n: usize) -> String {
+    match normalize(code) {
+        "de" => format!("{n} ausgewählt"),
+        _ => format!("{n} selected"),
+    }
+}
+
 pub fn tr(code: &str, key: &str) -> String {
     match normalize(code) {
         "de" => german(key)
@@ -248,6 +262,9 @@ fn german(key: &str) -> Option<&'static str> {
         "Application" => "Anwendung",
         "All categories" => "Alle Kategorien",
         "Mouse interactions" => "Mausinteraktionen",
+        "selected" => "ausgewählt",
+        "filter" => "Filter",
+        "scanning…" => "scanne…",
         _ => return None,
     })
 }
