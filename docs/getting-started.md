@@ -122,7 +122,8 @@ remembered per tab.
   status chips to the right, mirrors the toolbar and brand block, and
   right-aligns file names.
   Settings category labels are translated, the rest of the UI is still English.
-- Dates use the order implied by `LC_TIME`/`LANG` (Y-M-D, D.M.Y or M/D/Y);
+- Dates use the order implied by `LC_TIME`/`LANG` (Y-M-D, D.M.Y or M/D/Y), and
+  en_US/en_PH locales use a 12-hour clock;
   byte-size decimals follow `LC_NUMERIC`/`LANG` (for example `1,50 K`).
 - Quick Look shows a large still, name, path, size, type, dimensions, modified time,
   and for video the duration and codec when reported.

@@ -48,6 +48,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
   rows and common application-menu/palette command labels follow the selected
   language.
 
+- **Locale clock.** `en_US`/`en_PH` timestamps use a 12-hour AM/PM clock.
+
 - **Locale byte sizes.** Size decimals follow `LC_NUMERIC`/`LANG` (`.` or `,`).
 
 - **RTL edit fields.** Pure Arabic/Hebrew rename prompts, search fields and the

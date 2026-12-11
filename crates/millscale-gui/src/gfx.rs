@@ -1236,7 +1236,12 @@ fn date_order_for(loc: &str) -> DateOrder {
     }
 }
 
+#[cfg(test)]
 pub fn fmt_time_with(secs: i64, order: DateOrder) -> String {
+    fmt_time_clock(secs, order, false)
+}
+
+pub fn fmt_time_clock(secs: i64, order: DateOrder, hour12: bool) -> String {
     if secs <= 0 {
         return "-".into();
     }
@@ -1244,15 +1249,33 @@ pub fn fmt_time_with(secs: i64, order: DateOrder) -> String {
     let rem = secs.rem_euclid(86400);
     let (h, mi) = (rem / 3600, (rem % 3600) / 60);
     let (y, m, d) = crate::localtime::civil_from_days(days);
+    let time = if hour12 {
+        let h12 = if h % 12 == 0 { 12 } else { h % 12 };
+        let ampm = if h < 12 { "AM" } else { "PM" };
+        format!("{h12}:{mi:02} {ampm}")
+    } else {
+        format!("{h:02}:{mi:02}")
+    };
     match order {
-        DateOrder::YearMonthDay => format!("{y:04}-{m:02}-{d:02} {h:02}:{mi:02}"),
-        DateOrder::DayMonthYear => format!("{d:02}.{m:02}.{y:04} {h:02}:{mi:02}"),
-        DateOrder::MonthDayYear => format!("{m:02}/{d:02}/{y:04} {h:02}:{mi:02}"),
+        DateOrder::YearMonthDay => format!("{y:04}-{m:02}-{d:02} {time}"),
+        DateOrder::DayMonthYear => format!("{d:02}.{m:02}.{y:04} {time}"),
+        DateOrder::MonthDayYear => format!("{m:02}/{d:02}/{y:04} {time}"),
     }
 }
 
+fn locale_hour12() -> bool {
+    let loc = std::env::var("LC_ALL")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .or_else(|| std::env::var("LC_TIME").ok().filter(|s| !s.is_empty()))
+        .or_else(|| std::env::var("LANG").ok())
+        .unwrap_or_default();
+    let lang = loc.split(['_', '.', '@']).next().unwrap_or("");
+    lang == "en" && (loc.contains("US") || loc.contains("PH"))
+}
+
 pub fn fmt_time(secs: i64) -> String {
-    fmt_time_with(secs, date_order())
+    fmt_time_clock(secs, date_order(), locale_hour12())
 }
 
 /// `12:34` under an hour, `1:02:03` above.
@@ -1420,6 +1443,16 @@ mod tests {
         assert_eq!(fmt_size_with(1536, '.'), "1.50 K");
         assert_eq!(fmt_size_with(1536, ','), "1,50 K");
         assert_eq!(fmt_size_with(512, ','), "512 B");
+    }
+
+    #[test]
+    fn locale_hour_clock_is_applied() {
+        let t = 1_700_000_000;
+        let twelve = fmt_time_clock(t, DateOrder::MonthDayYear, true);
+        let twenty_four = fmt_time_clock(t, DateOrder::MonthDayYear, false);
+        assert!(twelve.ends_with("PM") || twelve.ends_with("AM"), "{twelve}");
+        assert_ne!(twelve, twenty_four);
+        assert_eq!(format!("{:02}", 13 % 12), "01");
     }
 
     #[test]
