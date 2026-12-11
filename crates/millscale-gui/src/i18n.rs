@@ -235,6 +235,19 @@ fn german(key: &str) -> Option<&'static str> {
         "Three panes" => "Drei Bereiche",
         "Four-pane grid" => "Vier-Bereiche-Raster",
         "Two panes stacked" => "Zwei Bereiche gestapelt",
+
+        "Navigation" => "Navigation",
+        "File operations" => "Dateivorgänge",
+        "Clipboard" => "Zwischenablage",
+        "Selection" => "Auswahl",
+        "Preview and viewing" => "Vorschau und Anzeige",
+        "Panes and layouts" => "Bereiche und Layouts",
+        "Tabs and windows" => "Tabs und Fenster",
+        "View and sorting" => "Ansicht und Sortierung",
+        "Tools" => "Werkzeuge",
+        "Application" => "Anwendung",
+        "All categories" => "Alle Kategorien",
+        "Mouse interactions" => "Mausinteraktionen",
         _ => return None,
     })
 }

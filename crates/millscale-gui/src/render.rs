@@ -4905,17 +4905,19 @@ fn draw_keyboard_settings(app: &App, p: &mut Pen, body: Rect) {
         if active { th::ORANGE } else { th::BORDER },
         1,
     );
-    let cat_label = app
-        .settings_ui
-        .kb_category
-        .map(|c| c.label())
-        .unwrap_or("All categories");
+    let cat_label = crate::i18n::tr(
+        &app.cfg.language,
+        app.settings_ui
+            .kb_category
+            .map(|c| c.label())
+            .unwrap_or("All categories"),
+    );
     p.text_center(
         p.m.type_.tiny,
         active,
         cr.x + cr.w / 2,
         p.base(cr, p.m.type_.tiny),
-        cat_label,
+        &cat_label,
         if active {
             th::ORANGE_TEXT
         } else {
@@ -4963,7 +4965,7 @@ fn draw_keyboard_settings(app: &App, p: &mut Pen, body: Rect) {
             false,
             rr.x + 12,
             rr.y + 30,
-            meta.category.label(),
+            &crate::i18n::tr(&app.cfg.language, meta.category.label()),
             rr.w / 2,
             th::TEXT_FAINT,
         );
@@ -5732,7 +5734,7 @@ enum HelpItem {
 }
 
 struct HelpSection {
-    header: &'static str,
+    header: String,
     rows: Vec<HelpItem>,
 }
 
@@ -5767,14 +5769,21 @@ fn help_sections(app: &App) -> Vec<HelpSection> {
                 .map(|ch| ch.display())
                 .collect::<Vec<_>>()
                 .join(" ");
-            let hay = format!("{} {} {} {}", c.label, c.desc, cat.label(), shortcut);
+            let hay = format!(
+                "{} {} {} {} {}",
+                c.label,
+                c.desc,
+                cat.label(),
+                crate::i18n::tr(&app.cfg.language, cat.label()),
+                shortcut
+            );
             if matches(&hay) {
                 rows.push(HelpItem::Command(c));
             }
         }
         if !rows.is_empty() {
             sections.push(HelpSection {
-                header: cat.label(),
+                header: crate::i18n::tr(&app.cfg.language, cat.label()),
                 rows,
             });
         }
@@ -5787,7 +5796,7 @@ fn help_sections(app: &App) -> Vec<HelpSection> {
         .collect();
     if !mouse.is_empty() {
         sections.push(HelpSection {
-            header: "Mouse interactions",
+            header: crate::i18n::tr(&app.cfg.language, "Mouse interactions"),
             rows: mouse,
         });
     }
