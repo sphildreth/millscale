@@ -49,9 +49,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 - **Locale byte sizes.** Size decimals follow `LC_NUMERIC`/`LANG` (`.` or `,`).
 
-- **RTL edit fields.** Pure Arabic/Hebrew rename prompts and search fields render
-  shaped and right-aligned; the caret follows the logical cursor through shaped
-  clusters.
+- **RTL edit fields.** Pure Arabic/Hebrew rename prompts, search fields and the
+  command-palette query render shaped and right-aligned; the caret follows the
+  logical cursor through shaped clusters.
 
 - **RTL layout.** Arabic/Hebrew/Farsi/Urdu language codes mirror the sidebar,
   pane order, toolbar controls, brand block and status chips to the right side

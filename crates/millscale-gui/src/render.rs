@@ -2948,7 +2948,12 @@ fn draw_palette(app: &App, p: &mut Pen) {
     let tx = q.x + 40;
     let maxw = (q.w - 56).max(1);
     if let Some(e) = &app.edit {
-        let (shown, before) = ellipsize_around(p, p.m.type_.body, &e.text, e.cursor, maxw);
+        let rtl = crate::model::rtl_only(&e.text);
+        let (shown, before) = if rtl {
+            (e.text.clone(), String::new())
+        } else {
+            ellipsize_around(p, p.m.type_.body, &e.text, e.cursor, maxw)
+        };
         if shown.is_empty() {
             p.text(
                 p.m.type_.body,
@@ -2958,10 +2963,16 @@ fn draw_palette(app: &App, p: &mut Pen) {
                 "Type a command, action or setting…",
                 th::TEXT_FAINT,
             );
+        } else if rtl {
+            p.text_shaped_right(p.m.type_.body, q.right() - 16, base, &shown, th::TEXT);
         } else {
             p.text(p.m.type_.body, false, tx, base, &shown, th::TEXT);
         }
-        let caret = tx + p.width(p.m.type_.body, false, &before) + 1;
+        let caret = if rtl {
+            p.rtl_caret_x(p.m.type_.body, q.right() - 16, &e.text, e.cursor)
+        } else {
+            tx + p.width(p.m.type_.body, false, &before) + 1
+        };
         p.fill(caret, q.y + 8, 1, q.h - 16, th::FOCUS);
     } else {
         p.text(
