@@ -213,6 +213,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ### Fixed
 
+- **Shift no longer types into name fields.** Pressing Shift (or another
+  modifier) while renaming inserted a fullwidth non-text character that looked
+  like a space, so typing `Upper Name` produced ` Upper  Name`; function,
+  modifier and dead-key keysyms are no longer treated as printable text.
+
 - **Viewer crash on non-ASCII source.** Quick Look and the F3 viewer no longer
   panic when a highlighted source file (for example Python) contains a non-ASCII
   character outside a string or comment — a Unicode identifier, a UTF-8 BOM, or

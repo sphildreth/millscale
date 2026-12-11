@@ -16904,14 +16904,19 @@ fn multi_prefix(seq: &str) -> bool {
     KEYS.iter().any(|k| k.starts_with(seq))
 }
 
-/// Printable character for a keysym. Wayland text keys are Unicode codepoints;
-/// X11 uses the legacy 0x01000000 | codepoint form for Unicode keysyms. Control
-/// characters are rejected so they cannot enter a single-line field.
+/// Printable character for a keysym. X11/Wayland encode non-Latin-1 Unicode as
+/// `0x01000000 | codepoint`; smaller keysyms use the legacy encoding, where
+/// character blocks end before the function/modifier range at 0xfd00. Rejecting
+/// that raw range matters because the values are valid Unicode scalars: Shift_L
+/// is 0xffe1 (U+FFE1) and previously typed a character that looked like a space.
+/// Control characters are rejected so they cannot enter a single-line field.
 fn keysym_text_char(sym: u32) -> Option<char> {
     let cp = if sym & 0xff00_0000 == 0x0100_0000 {
         sym & 0x00ff_ffff
-    } else {
+    } else if sym < 0xfd00 {
         sym
+    } else {
+        return None;
     };
     char::from_u32(cp).filter(|c| !c.is_control())
 }
@@ -18122,7 +18127,68 @@ mod tests {
         assert_eq!(keysym_text_char('e' as u32), Some('e'));
         assert_eq!(keysym_text_char(0x0100_0000 | '中' as u32), Some('中'));
         assert_eq!(keysym_text_char(0x0100_0000 | 'م' as u32), Some('م'));
+        // A legacy currency keysym is still a character.
+        assert_eq!(keysym_text_char(0x20ac), Some('€'));
+        // The X11 Unicode form is a character even where the raw keysym value
+        // is reserved for a function key.
+        assert_eq!(keysym_text_char(0x0100_0000 | 0xffe1), Some('\u{ffe1}'));
         assert_eq!(keysym_text_char(0x0a), None);
+    }
+
+    #[test]
+    fn modifier_and_function_keysyms_are_not_text() {
+        // Pressing Shift/Control/Alt must not insert their keysym value. Before
+        // the filter, 0xffe1 became the printable U+FFE1 and rendered like a
+        // space, so an F2 rename of "Upper Name" became "\u{ffe1}Upper \u{ffe1}Name".
+        for sym in [
+            0xffe1,   // Shift_L
+            0xffe2,   // Shift_R
+            0xffe3,   // Control_L
+            0xffe9,   // Alt_L
+            0xffe7,   // Meta_L
+            0xffe8,   // Meta_R
+            0xffee,   // Super_R
+            0xfe50,   // dead_grave
+            0xffbe,   // F1
+            0xff51,   // Left
+            0xffb1,   // KP_1
+            0xffffff, // VoidSymbol
+        ] {
+            assert_eq!(keysym_text_char(sym), None, "keysym {sym:#x}");
+        }
+    }
+
+    #[test]
+    fn shift_does_not_corrupt_typed_uppercase_text() {
+        let mut app = test_app(800, 600);
+        install_many_entries(&mut app, 1);
+        app.run_command(Cmd::Rename);
+        let edit = app.edit.as_ref().expect("rename prompt");
+        assert!(edit.select_all);
+        // What the backends deliver for "Upper Name" on a US layout: Shift
+        // press/release keysyms surround the capital letters.
+        let typed = [
+            (0xffe1, true),      // Shift down
+            ('U' as u32, true),  // U
+            ('p' as u32, false), // p
+            ('p' as u32, false),
+            ('e' as u32, false),
+            ('r' as u32, false),
+            (0xffe1, false),     // Shift up (a release, but defensively routed)
+            (0x20, false),       // Space
+            (0xffe1, true),      // Shift down
+            ('N' as u32, true),  // N
+            ('a' as u32, false), // a
+            ('m' as u32, false), // m
+            ('e' as u32, false), // e
+            (0xffe1, false),     // Shift up
+        ];
+        for (sym, shift) in typed {
+            app.key(sym, shift, false, false, false, false);
+        }
+        let edit = app.edit.as_ref().expect("rename prompt still open");
+        assert_eq!(edit.text, "Upper Name");
+        assert_eq!(edit.cursor, "Upper Name".chars().count());
     }
 
     #[test]
