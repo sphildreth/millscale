@@ -339,6 +339,62 @@ fn german(key: &str) -> Option<&'static str> {
         "Copy current directory path" => "Aktuellen Verzeichnispfad kopieren",
         "Toggle selection" => "Auswahl umschalten",
         "Invert selection" => "Auswahl umkehren",
+
+        "Rename item" => "Element umbenennen",
+        "Enter a new name. The item stays in its current folder." => {
+            "Neuen Namen eingeben. Das Element bleibt im aktuellen Ordner."
+        }
+        "Create a directory in the active pane." => "Ein Verzeichnis im aktiven Bereich erstellen.",
+        "New file" => "Neue Datei",
+        "Create an empty file in the active pane." => {
+            "Eine leere Datei im aktiven Bereich erstellen."
+        }
+        "Create link" => "Link erstellen",
+        "Create a symbolic link. The target may be absolute or relative to this folder." => {
+            "Einen symbolischen Link erstellen. Das Ziel darf absolut oder relativ zu diesem Ordner sein."
+        }
+        "Permissions" => "Berechtigungen",
+        "Octal mode bits, 000–777. Ownership and setuid/setgid are not changed." => {
+            "Oktale Modusbits, 000–777. Eigentümer und setuid/setgid werden nicht geändert."
+        }
+        "Save workspace" => "Arbeitsbereich speichern",
+        "A name for the current panes, tabs, histories and view state." => {
+            "Ein Name für die aktuellen Bereiche, Tabs, Verläufe und Ansicht."
+        }
+        "Restore workspace" => "Arbeitsbereich wiederherstellen",
+        "Type a saved workspace name. The current workspace is replaced." => {
+            "Gespeicherten Arbeitsbereichsnamen eingeben. Der aktuelle wird ersetzt."
+        }
+        "Delete workspace" => "Arbeitsbereich löschen",
+        "Type the saved workspace name to delete. No files are touched." => {
+            "Gespeicherten Arbeitsbereichsnamen zum Löschen eingeben. Keine Dateien werden berührt."
+        }
+        "Rename bookmark label" => "Lesezeichenbeschriftung umbenennen",
+        "This changes the label only; the folder is never modified." => {
+            "Nur die Beschriftung ändert sich; der Ordner wird nie verändert."
+        }
+        "Terminal executable" => "Terminalprogramm",
+        "Absolute path. Leave empty for automatic detection." => {
+            "Absoluter Pfad. Leer lassen für automatische Erkennung."
+        }
+        "Save search" => "Suche speichern",
+        "Name this query; only the criteria are saved, not the results." => {
+            "Diese Abfrage benennen; nur die Kriterien werden gespeichert, nicht die Ergebnisse."
+        }
+        "Create ZIP archive" => "ZIP-Archiv erstellen",
+        "Name the archive. The selected items are the sources." => {
+            "Archiv benennen. Die ausgewählten Elemente sind die Quellen."
+        }
+        "Create tar.gz archive" => "tar.gz-Archiv erstellen",
+        "Create tar.zst archive" => "tar.zst-Archiv erstellen",
+        "Create symlink" => "Symbolischen Link erstellen",
+        "Create a symbolic link" => "Einen symbolischen Link erstellen",
+        "Type an absolute path or a file:// URI." => {
+            "Absoluten Pfad oder eine file://-URI eingeben."
+        }
+        "Case-insensitive substring over filenames. Leave empty to clear." => {
+            "Groß-/Kleinschreibung-unabhängige Teilzeichenfolge über Dateinamen. Leer lassen zum Löschen."
+        }
         _ => return None,
     })
 }

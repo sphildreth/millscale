@@ -44,6 +44,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 - **Unicode pane filtering.** The per-pane filter now matches valid UTF-8 names
   case-insensitively with Unicode lowercase.
 
+- **German dialogs.** Common rename/new-folder/new-file/permissions/workspace/
+  search/archive prompts and their hints are translated.
+
 - **More German command labels.** Bookmark, network/device, admin, archive,
   undo/redo and selection commands are translated.
 

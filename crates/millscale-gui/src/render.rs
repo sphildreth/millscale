@@ -589,13 +589,20 @@ fn draw_edit_prompt(app: &App, p: &mut Pen, edit: &Edit) {
         ),
         _ => ("Edit", ""),
     };
-    p.text(p.m.type_.dialog, true, r.x + 20, r.y + 34, title, th::TEXT);
+    p.text(
+        p.m.type_.dialog,
+        true,
+        r.x + 20,
+        r.y + 34,
+        &crate::i18n::tr(&app.cfg.language, title),
+        th::TEXT,
+    );
     p.text_fit(
         p.m.type_.small,
         false,
         r.x + 20,
         r.y + 58,
-        hint,
+        &crate::i18n::tr(&app.cfg.language, hint),
         r.w - 40,
         th::TEXT_DIM,
     );
