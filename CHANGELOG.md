@@ -257,6 +257,10 @@ also fixes Shift-key input in rename fields and a viewer UTF-8 crash.
   revision to the archived commit, so two builds cannot disagree when the
   enclosing checkout moves between runs.
 
+- **Release artifact workflow.** The tag workflow installs
+  `desktop-file-utils` and `appstream` before the RPM `%check`, and a manual
+  dispatch can rebuild an existing tag with the current workflow file.
+
 - CI: the Fedora container installs `git`/`diffutils` before the gate, the fuzz
   smoke job installs the Wayland/xkbcommon headers, and a failed reproducible
   RPM build now prints its build log instead of only an exit code.
