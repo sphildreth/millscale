@@ -207,6 +207,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ### Fixed
 
+- **Viewer crash on non-ASCII source.** Quick Look and the F3 viewer no longer
+  panic when a highlighted source file (for example Python) contains a non-ASCII
+  character outside a string or comment — a Unicode identifier, a UTF-8 BOM, or
+  a 512 KiB preview cut mid-character. Highlight spans now always start and end
+  on UTF-8 character boundaries.
+
 - **Stale read-only notice.** Settings → General no longer shows the retired
   "READ-ONLY BUILD" card that claimed rename, copy, move, delete, trash and
   permission changes were disabled until the M3 safety milestone and that named

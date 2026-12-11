@@ -387,13 +387,21 @@ fn highlight_line(text: &str, ext: &str) -> Line {
     let bytes = text.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
-        if !line_comment.is_empty() && text[i..].starts_with(line_comment) {
+        // Every `i` is a char boundary: ASCII markers advance one byte and all
+        // other bytes advance by their UTF-8 length. `str::get` keeps the scan
+        // panic-free even if a future branch breaks that invariant.
+        if !line_comment.is_empty()
+            && text
+                .get(i..)
+                .is_some_and(|rest| rest.starts_with(line_comment))
+        {
             spans.push((i..text.len(), Token::Comment));
             break;
         }
-        if block && text[i..].starts_with("/*") {
-            let end = text[i + 2..]
-                .find("*/")
+        if block && text.get(i..).is_some_and(|rest| rest.starts_with("/*")) {
+            let end = text
+                .get(i + 2..)
+                .and_then(|rest| rest.find("*/"))
                 .map(|e| i + 4 + e)
                 .unwrap_or(text.len());
             spans.push((i..end, Token::Comment));
@@ -408,7 +416,7 @@ fn highlight_line(text: &str, ext: &str) -> Line {
                 if bytes[i] == b'\\' {
                     i += 1;
                     if i < text.len() {
-                        i += text[i..].chars().next().map(char::len_utf8).unwrap_or(1);
+                        i += next_char_len(text, i);
                     }
                     continue;
                 }
@@ -416,7 +424,7 @@ fn highlight_line(text: &str, ext: &str) -> Line {
                     i += 1;
                     break;
                 }
-                i += 1;
+                i += next_char_len(text, i);
             }
             spans.push((start..i.min(bytes.len()), Token::String));
             continue;
@@ -441,13 +449,22 @@ fn highlight_line(text: &str, ext: &str) -> Line {
             }
             continue;
         }
-        i += 1;
+        i += next_char_len(text, i);
     }
     Line {
         text: text.to_string(),
         style: Style::Code,
         spans,
     }
+}
+
+/// UTF-8 length of the character starting at `i`, or one byte when `i` is not a
+/// char boundary. Callers only advance to boundaries; the fallback prevents a
+/// malformed index from looping forever instead of panicking.
+fn next_char_len(text: &str, i: usize) -> usize {
+    text.get(i..)
+        .and_then(|rest| rest.chars().next())
+        .map_or(1, char::len_utf8)
 }
 
 #[cfg(test)]
@@ -517,6 +534,64 @@ mod tests {
             line.spans
                 .iter()
                 .any(|(r, t)| *t == Token::Keyword && &line.text[r.clone()] == "let")
+        );
+    }
+
+    fn assert_spans_are_valid(line: &Line) {
+        let mut previous_end = 0;
+        for (range, _) in &line.spans {
+            assert!(range.start <= range.end);
+            assert!(range.end <= line.text.len());
+            assert!(
+                line.text.is_char_boundary(range.start),
+                "span start {} is inside a UTF-8 character in {:?}",
+                range.start,
+                line.text
+            );
+            assert!(
+                line.text.is_char_boundary(range.end),
+                "span end {} is inside a UTF-8 character in {:?}",
+                range.end,
+                line.text
+            );
+            assert!(range.start >= previous_end, "spans must not overlap");
+            let _ = &line.text[range.clone()];
+            previous_end = range.end;
+        }
+    }
+
+    #[test]
+    fn source_highlighting_handles_non_ascii_outside_strings() {
+        for (name, text) in [
+            ("x.py", "café = 1"),
+            ("x.py", "\u{feff}import os"),
+            ("x.py", "def naïve():\n    return 'é'"),
+            ("x.py", "价值 = 1  # 注释"),
+            ("x.py", "🙂 = 1"),
+            ("x.py", "x = 1\u{fffd}"),
+            ("x.rs", "let café = \"é\"; /* é */"),
+            ("x.md", "```py\ncafé = 1\n```"),
+        ] {
+            let doc = build(name, text);
+            for line in &doc.lines {
+                assert_spans_are_valid(line);
+            }
+        }
+    }
+
+    #[test]
+    fn non_ascii_code_does_not_hide_following_tokens() {
+        let line = highlight_line("café = 1 # geschlossen", "py");
+        assert_spans_are_valid(&line);
+        assert!(
+            line.spans
+                .iter()
+                .any(|(r, t)| *t == Token::Number && &line.text[r.clone()] == "1")
+        );
+        assert!(
+            line.spans
+                .iter()
+                .any(|(r, t)| *t == Token::Comment && line.text[r.clone()].contains("geschlossen"))
         );
     }
 }
