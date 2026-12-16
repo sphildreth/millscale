@@ -1,7 +1,7 @@
 # Fedora source-RPM definition. Build from the vendored source tarball produced
 # by scripts/make-vendored-source.sh; the build itself is offline.
 Name:           millscale
-%{!?millscale_version:%global millscale_version 2026.12.11}
+%{!?millscale_version:%global millscale_version 2026.12.16}
 # Fedora's shebang mangle pass mistakes Rust inner attributes (`#![...]`) in
 # vendored sources copied into debugsource for shebangs. The package installs no
 # scripts, so disabling the pass is safe and keeps the debug companions buildable.
@@ -61,6 +61,10 @@ done
 %doc THIRD_PARTY.md vendor/wmv-decoder/LICENSE
 
 %changelog
+* Wed Dec 16 2026 Steven Hildreth <sphildreth@gmail.com> - 2026.12.16-1
+- CalVer 2026.12.16: custom Open With items, their application picker and
+  manager, and automatic closure of clean successful copy and move reports
+  with an opt-in setting to retain them.
 * Fri Dec 11 2026 Steven Hildreth <sphildreth@gmail.com> - 2026.12.11-1
 - CalVer 2026.12.11: column/tree/group-by views, AT-SPI accessibility,
   localization and RTL/complex-script text, broader media/PDF/Office previews,

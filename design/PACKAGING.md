@@ -1,7 +1,7 @@
 # Packaging, reproducibility and clean-room verification (MS-301)
 
-Status: local packaging pipeline implemented and verified 2026-12-11 for RPM and
-Debian binary packages. The 2026.12.11 GitHub release publishes unsigned x86_64
+Status: local packaging pipeline implemented and verified 2026-12-16 for RPM and
+Debian binary packages. The 2026.12.16 GitHub release publishes unsigned x86_64
 artifacts; no package repository, registry or signing key is published.
 
 ## Layout
@@ -126,8 +126,8 @@ tag, publish or authorize uploads.
 ## Maintainer release steps
 
 Publishing, signing, tagging, uploads and repository metadata require maintainer
-authorization. The maintainer authorized the 2026.12.11 GitHub release on
-2026-12-11. That release publishes unsigned x86_64 artifacts (binary tarball,
+authorization. The maintainer authorized the 2026.12.16 GitHub release on
+2026-12-16. That release publishes unsigned x86_64 artifacts (binary tarball,
 DEB, RPM/debug companions, `SHA256SUMS`, `rpm-repro.txt` and `rpm-epoch.txt`).
 No package repository, registry, COPR/AUR/Flathub upload or signature was
 created. Before a candidate: update `CHANGELOG.md`, run

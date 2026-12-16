@@ -14,6 +14,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ## [Unreleased]
 
+No unreleased product changes are pending. Add new user-visible, packaging or
+security changes here; when the project version moves, put them under a new
+`## [<version>] - <date>` heading in the same change.
+
+## [2026.12.16] - 2026-12-16
+
+Released 2026-12-16 from tag `v2026.12.16`. This release adds user-defined
+custom Open With items and closes clean successful copy and move reports by
+default, while keeping failures, skipped items and opt-in report confirmation
+visible.
+
 ### Added
 
 - **Custom Open With items.** The Open With chooser can remember an installed
