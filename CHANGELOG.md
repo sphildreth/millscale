@@ -14,9 +14,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ## [Unreleased]
 
-No unreleased product changes are pending. Add new user-visible, packaging or
-security changes here; when the project version moves, put them under a new
-`## [<version>] - <date>` heading in the same change.
+### Added
+
+- **Custom Open With items.** The Open With chooser can remember an installed
+  application for a file type or add a named, shell-free command that receives
+  the selected files. A manager, also available from the command palette, edits
+  and removes these Millscale-local choices without changing desktop menus,
+  system defaults or the applications themselves.
 
 ## [2026.12.11] - 2026-12-11
 

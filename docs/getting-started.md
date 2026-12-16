@@ -181,6 +181,23 @@ accepted.
   literal argument or percent-encoded `file://` URI.
 - Launching, loading desktop entries and changing the default all happen on
   background threads; the interface stays responsive on slow home directories.
+- **Add custom…** (`Ctrl+N`) adds a Millscale-local choice. Choose **Application**
+  to pin an installed application to the current file type (or any file), or
+  choose **Command** and enter a name and command such as
+  `viewer --file=%f`. The command is tokenised without a shell: quote arguments
+  that contain spaces, and use `%f`/`%u` for the first selected path/URI and
+  `%F`/`%U` for every selected path/URI as separate arguments. `%%` is a literal
+  percent sign. A command must receive at least one file placeholder.
+- **Manage…** (`Ctrl+M`) lists all custom items, including ones that apply to a
+  different file type, and lets you add, edit or remove them. The same manager
+  is in the command palette as **Manage custom Open With items…**. Adding from
+  the manager creates an any-file item. An item's scope is fixed once created;
+  remove and re-add it to apply it to a different file type. Removing an item
+  does not uninstall the application or change a system default. Custom
+  commands cannot be made the default.
+- Adding an application item, editing a custom item or launching one never writes
+  desktop entries or `mimeapps.list`. Custom items live only in Millscale and
+  are stored separately from the general configuration.
 
 ## Drag and drop
 

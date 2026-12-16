@@ -309,6 +309,29 @@ current-state evidence and sequencing are in
   management on user actions. Invalid actions are rejected at load time with a
   warning. See R13/MS-401/MS-210.
 
+### Open With custom items
+
+- The Open With chooser can add Millscale-local items from an installed
+  application or a named command template. An item applies to all files or the
+  detected MIME type of the file from which it was created. A matching installed
+  application pin replaces the ordinary row and retains its default/recommended
+  meaning; commands are additional rows.
+- The manager is available from the chooser and the command palette. It can add,
+  edit and remove items without a current file selection. Changing applicability
+  requires removing and re-adding the item. Removal never removes an installed
+  application or changes a system default.
+- The catalogue lives at `$XDG_CONFIG_HOME/millscale/openwith`, separate from
+  `mimeapps.list` and the general Millscale config. Writes are atomic, bounded
+  and preserve comments and unrelated records; unparseable, oversized or
+  future-version files are read-only. Installed-application references follow
+  the current desktop entry and are unavailable when it disappears.
+- Command templates use argv quoting, not a shell. `%f`/`%u` are the first path
+  or URI and may appear within an argument; `%F`/`%U` occupy a whole argument
+  and fan out; `%%` is a percent sign. At least one file code is required.
+  Unknown field codes, empty programs and missing file arguments are rejected.
+  Commands run with the active pane directory as working directory and report
+  spawn failures in Millscale. See ADR 0029.
+
 ### Network locations
 
 - Initial scope is operating-system-mounted storage. The Network sidebar lists

@@ -97,6 +97,10 @@ qualification evidence and remaining gaps are tracked in
   palette (`Ctrl+K`) share one registry, with Millscale, Classic Commander, Linux
   Desktop and Custom profiles, editable bindings, conflict resolution and
   import/export.
+- **Custom Open With choices.** Pin an installed application to a file type or
+  add a named, shell-free command that receives the selected files. A manager
+  keeps these Millscale-local choices editable without changing desktop menus,
+  system defaults or installed applications.
 - **Clipboard, terminal and destinations.** Native X11 file clipboard copy/cut
   (`text/uri-list`, GNOME and KDE markers), full path/filename/parent/current
   directory text commands, argv-safe Open in Terminal, explicit

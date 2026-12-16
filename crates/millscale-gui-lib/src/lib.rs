@@ -61,6 +61,8 @@ pub mod mounts;
 pub mod notify;
 #[path = "../../millscale-gui/src/openwith.rs"]
 pub mod openwith;
+#[path = "../../millscale-gui/src/openwith_custom.rs"]
+pub mod openwith_custom;
 #[path = "../../millscale-gui/src/opjournal.rs"]
 pub mod opjournal;
 #[path = "../../millscale-gui/src/ops.rs"]

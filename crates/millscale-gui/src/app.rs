@@ -1161,6 +1161,8 @@ pub enum EditTarget {
     AddNetwork,
     WorkspaceDelete,
     OpenWithSearch,
+    OpenWithName,
+    OpenWithCommand,
     Search(SearchField),
     SearchSave,
 }
@@ -1190,6 +1192,8 @@ pub fn edit_target_is_inline(target: EditTarget) -> bool {
             | EditTarget::HelpSearch
             | EditTarget::KeyboardSearch
             | EditTarget::OpenWithSearch
+            | EditTarget::OpenWithName
+            | EditTarget::OpenWithCommand
             | EditTarget::Search(_)
     )
 }
@@ -1435,6 +1439,9 @@ pub enum OpenWithMsg {
         apps: Vec<crate::openwith::DesktopApp>,
         mime: String,
         default_id: Option<String>,
+        custom: Vec<crate::openwith_custom::CustomItem>,
+        custom_diagnostics: Vec<String>,
+        custom_writable: bool,
         error: Option<String>,
     },
     Launched {
@@ -1447,13 +1454,100 @@ pub enum OpenWithMsg {
     },
 }
 
-/// Searchable XDG application chooser (MS-202). `matches` indexes `apps`; the
-/// list is recomputed only when the filter or the loaded set changes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OpenWithRow {
+    /// A desktop application, optionally pinned by a custom item. A matching
+    /// pin replaces the ordinary row rather than duplicating it.
+    App { app: usize, pin: Option<u64> },
+    /// A custom command supplied by the user.
+    Command { item: u64 },
+}
+
+#[derive(Clone, Debug)]
+pub struct OpenWithManager {
+    pub sel: usize,
+    pub scroll: usize,
+    pub confirm_remove: bool,
+    pub pending: bool,
+    pub from_chooser: bool,
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OpenWithEditorSource {
+    Application,
+    Command,
+}
+
+#[derive(Clone, Debug)]
+pub struct OpenWithEditor {
+    /// `None` creates an item; `Some` edits an existing one.
+    pub id: Option<u64>,
+    pub source_kind: OpenWithEditorSource,
+    pub app_id: Option<String>,
+    pub name: String,
+    pub command: String,
+    pub scope: crate::openwith_custom::Scope,
+    /// The detected file type offered as a scope choice for a new item. Editing
+    /// leaves scope fixed, as does opening the editor from the manager.
+    pub allow_mime: Option<String>,
+    pub from_manager: bool,
+    pub manager_from_chooser: bool,
+    pub dirty: bool,
+    pub confirm_leave: bool,
+    /// The text field to resume after choosing to keep editing a dirty draft.
+    pub focus_field: Option<EditTarget>,
+    pub error: Option<String>,
+    pub pending: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct OpenWithAppPicker {
+    pub editor: Box<OpenWithEditor>,
+    pub matches: Vec<usize>,
+    pub sel: usize,
+    pub scroll: usize,
+}
+
+#[derive(Clone, Debug)]
+pub enum OpenWithPage {
+    Chooser,
+    Manager(OpenWithManager),
+    Editor(Box<OpenWithEditor>),
+    AppPicker(Box<OpenWithAppPicker>),
+}
+
+/// Completion of a catalogue mutation. It is delivered through an application
+/// channel so closing the chooser before the atomic write completes cannot drop
+/// an error or leave the next view on stale state.
+pub enum OpenWithCustomMsg {
+    Done {
+        action: OpenWithCustomAction,
+        result: Result<(u64, crate::openwith_custom::Catalogue), String>,
+    },
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum OpenWithCustomAction {
+    Add,
+    Update,
+    Remove,
+}
+
+/// Searchable XDG application chooser (MS-202) and the custom-item editor.
+/// Rows are recomputed only when the filter, catalogue or loaded applications
+/// change.
 pub struct OpenWithState {
     pub paths: Vec<PathBuf>,
     pub mime: String,
     pub apps: Vec<crate::openwith::DesktopApp>,
-    pub matches: Vec<usize>,
+    pub rows: Vec<OpenWithRow>,
+    pub custom: Vec<crate::openwith_custom::CustomItem>,
+    pub custom_diagnostics: Vec<String>,
+    pub custom_writable: bool,
+    /// Search text remembered while the manager or editor covers the chooser.
+    pub query: String,
+    pub page: OpenWithPage,
     pub default_id: Option<String>,
     pub sel: usize,
     pub scroll: usize,
@@ -1911,6 +2005,8 @@ pub struct App {
     pub batch_rename: Option<BatchRenameState>,
     pub action_pick: Option<ActionPickState>,
     pub open_with: Option<OpenWithState>,
+    custom_open_with_tx: Sender<OpenWithCustomMsg>,
+    custom_open_with_rx: Receiver<OpenWithCustomMsg>,
     pub discovery: Option<DiscoveryState>,
     pub search: Option<SearchState>,
     /// A search result asked the active tab to select this raw file name after
@@ -2173,6 +2269,7 @@ impl App {
             cfg.set_keymap(&keymap);
         }
         let (op_tx, op_rx) = std::sync::mpsc::channel();
+        let (custom_open_with_tx, custom_open_with_rx) = mpsc::channel();
         let mut app = App {
             x,
             fonts: Some(fonts),
@@ -2241,6 +2338,8 @@ impl App {
             batch_rename: None,
             action_pick: None,
             open_with: None,
+            custom_open_with_tx,
+            custom_open_with_rx,
             discovery: None,
             search: None,
             pending_reveal: None,
@@ -3073,6 +3172,7 @@ impl App {
                 }
             }
             Cmd::DiscoverShares => None,
+            Cmd::ManageOpenWith => None,
             Cmd::OpenWith => {
                 if self.active_tab().map(|t| t.len()).unwrap_or(0) == 0 {
                     return Some("Nothing is selected");
@@ -3414,6 +3514,7 @@ impl App {
             }
             Cmd::OpenExternal => self.open_external(),
             Cmd::OpenWith => self.open_open_with(),
+            Cmd::ManageOpenWith => self.open_open_with_manager(),
             Cmd::DiscoverShares => self.open_discovery(),
             Cmd::FindFiles => self.open_search(),
             Cmd::Dismiss => self.dismiss(),
@@ -4395,7 +4496,10 @@ impl App {
                 .active_tab()
                 .map(|t| t.filter.clone())
                 .unwrap_or_default(),
-            EditTarget::Palette | EditTarget::OpenWithSearch => String::new(),
+            EditTarget::Palette
+            | EditTarget::OpenWithSearch
+            | EditTarget::OpenWithName
+            | EditTarget::OpenWithCommand => String::new(),
             EditTarget::Search(field) => self
                 .search
                 .as_ref()
@@ -4645,7 +4749,25 @@ impl App {
                 // starts a run (the edit key path) or only commits the field.
             }
             EditTarget::OpenWithSearch => {
-                self.open_with_launch();
+                self.open_with_search_enter();
+            }
+            EditTarget::OpenWithName => {
+                if let Some(editor) = self.open_with_editor_mut()
+                    && editor.name != edit.text
+                {
+                    editor.name = edit.text;
+                    editor.dirty = true;
+                    editor.error = None;
+                }
+            }
+            EditTarget::OpenWithCommand => {
+                if let Some(editor) = self.open_with_editor_mut()
+                    && editor.command != edit.text
+                {
+                    editor.command = edit.text;
+                    editor.dirty = true;
+                    editor.error = None;
+                }
             }
             EditTarget::HelpSearch => {
                 self.help_query = edit.text;
@@ -8232,20 +8354,45 @@ impl App {
     }
 
     /// Open the searchable XDG application chooser (MS-202). Desktop entries,
-    /// the MIME glob database and the current default are all read on a
-    /// background thread; the overlay shows a loading state until they arrive.
+    /// the MIME glob database, the current default and the custom catalogue are
+    /// read on a background thread; the overlay shows loading until they arrive.
     fn open_open_with(&mut self) {
         let paths = self.open_with_selection();
         if paths.is_empty() {
             self.set_msg("Open with is available for files only", true);
             return;
         }
+        self.begin_open_with_load(paths, false);
+    }
+
+    /// The custom-item manager does not need a file selection.
+    fn open_open_with_manager(&mut self) {
+        self.begin_open_with_load(Vec::new(), true);
+    }
+
+    fn begin_open_with_load(&mut self, paths: Vec<PathBuf>, manager: bool) {
         let (tx, rx) = mpsc::channel();
         self.open_with = Some(OpenWithState {
             paths: paths.clone(),
             mime: String::new(),
             apps: Vec::new(),
-            matches: Vec::new(),
+            rows: Vec::new(),
+            custom: Vec::new(),
+            custom_diagnostics: Vec::new(),
+            custom_writable: true,
+            query: String::new(),
+            page: if manager {
+                OpenWithPage::Manager(OpenWithManager {
+                    sel: 0,
+                    scroll: 0,
+                    confirm_remove: false,
+                    pending: false,
+                    from_chooser: false,
+                    error: None,
+                })
+            } else {
+                OpenWithPage::Chooser
+            },
             default_id: None,
             sel: 0,
             scroll: 0,
@@ -8255,28 +8402,41 @@ impl App {
             rx,
         });
         self.overlay = Overlay::OpenWith;
-        self.edit = Some(Edit {
-            target: EditTarget::OpenWithSearch,
-            text: String::new(),
-            cursor: 0,
-            saved: String::new(),
-            select_all: false,
-        });
+        if manager {
+            self.edit = None;
+        } else {
+            self.edit = Some(Edit {
+                target: EditTarget::OpenWithSearch,
+                text: String::new(),
+                cursor: 0,
+                saved: String::new(),
+                select_all: false,
+            });
+        }
         self.invalidate_all();
-        let first = paths[0].clone();
+        let first = paths.first().cloned();
         let waker = self.x.waker();
         let spawned = std::thread::Builder::new()
             .name("ms-openwith-load".into())
             .spawn(move || {
                 let dirs = crate::openwith::XdgDirs::from_env();
-                let globs = crate::openwith::load_globs(&dirs);
-                let mime = crate::openwith::mime_for_path(&first, &globs);
-                let apps = crate::openwith::load_applications(&dirs);
-                let default_id = crate::openwith::default_for_mime(&dirs, &mime);
+                let apps = crate::openwith::load_all_applications(&dirs);
+                let custom = crate::openwith_custom::load_from(&dirs.config_home);
+                let (mime, default_id) = if let Some(first) = first {
+                    let globs = crate::openwith::load_globs(&dirs);
+                    let mime = crate::openwith::mime_for_path(&first, &globs);
+                    let default_id = crate::openwith::default_for_mime(&dirs, &mime);
+                    (mime, default_id)
+                } else {
+                    (String::new(), None)
+                };
                 let _ = tx.send(OpenWithMsg::Loaded {
                     apps,
                     mime,
                     default_id,
+                    custom: custom.items,
+                    custom_diagnostics: custom.diagnostics,
+                    custom_writable: custom.writable,
                     error: None,
                 });
                 waker.wake();
@@ -8289,22 +8449,173 @@ impl App {
         }
     }
 
+    /// Show the manager over the currently loaded chooser.
+    fn open_with_manage(&mut self) {
+        let Some(st) = &mut self.open_with else {
+            return;
+        };
+        let from_chooser = matches!(st.page, OpenWithPage::Chooser);
+        st.page = OpenWithPage::Manager(OpenWithManager {
+            sel: 0,
+            scroll: 0,
+            confirm_remove: false,
+            pending: false,
+            from_chooser,
+            error: None,
+        });
+        self.edit = None;
+        self.invalidate_all();
+    }
+
+    fn open_with_rebuild_rows(st: &mut OpenWithState, filter: &str) {
+        let query = filter.to_lowercase();
+        let app_matches = |a: &crate::openwith::DesktopApp| {
+            query.is_empty()
+                || format!(
+                    "{} {} {} {}",
+                    a.name,
+                    a.generic_name.as_deref().unwrap_or(""),
+                    a.id,
+                    a.exec
+                )
+                .to_lowercase()
+                .contains(&query)
+        };
+        let mime = st.mime.clone();
+        let mut pins: Vec<Option<u64>> = vec![None; st.apps.len()];
+        for item in &st.custom {
+            if !item.scope.applies_to(&mime) {
+                continue;
+            }
+            if let crate::openwith_custom::Source::Application { desktop_id } = &item.source
+                && let Some(idx) = st.apps.iter().position(|a| a.id == *desktop_id)
+                && pins[idx].is_none()
+                && app_matches(&st.apps[idx])
+            {
+                pins[idx] = Some(item.id);
+            }
+        }
+        let default_idx = st
+            .default_id
+            .as_ref()
+            .and_then(|id| st.apps.iter().position(|a| a.id == *id));
+        let mut included = vec![false; st.apps.len()];
+        let mut rows = Vec::new();
+        if let Some(idx) = default_idx
+            && (!st.apps[idx].no_display || pins[idx].is_some())
+            && app_matches(&st.apps[idx])
+        {
+            rows.push(OpenWithRow::App {
+                app: idx,
+                pin: pins[idx],
+            });
+            included[idx] = true;
+        }
+        for item in &st.custom {
+            if !item.scope.applies_to(&mime) {
+                continue;
+            }
+            match &item.source {
+                crate::openwith_custom::Source::Command { name, command } => {
+                    if query.is_empty()
+                        || name.to_lowercase().contains(&query)
+                        || command.to_lowercase().contains(&query)
+                    {
+                        rows.push(OpenWithRow::Command { item: item.id });
+                    }
+                }
+                crate::openwith_custom::Source::Application { desktop_id } => {
+                    let Some(idx) = st.apps.iter().position(|a| a.id == *desktop_id) else {
+                        continue;
+                    };
+                    if included[idx] || pins[idx] != Some(item.id) || !app_matches(&st.apps[idx]) {
+                        continue;
+                    }
+                    rows.push(OpenWithRow::App {
+                        app: idx,
+                        pin: Some(item.id),
+                    });
+                    included[idx] = true;
+                }
+            }
+        }
+        let mut rest: Vec<usize> = (0..st.apps.len())
+            .filter(|&i| !included[i] && !st.apps[i].no_display && app_matches(&st.apps[i]))
+            .collect();
+        rest.sort_by_key(|&i| {
+            let a = &st.apps[i];
+            (
+                if a.supports(&mime) { 0u8 } else { 1u8 },
+                a.name.to_lowercase(),
+                a.id.clone(),
+            )
+        });
+        for idx in rest {
+            rows.push(OpenWithRow::App {
+                app: idx,
+                pin: None,
+            });
+        }
+        st.rows = rows;
+        if st.sel >= st.rows.len() {
+            st.sel = st.rows.len().saturating_sub(1);
+        }
+        st.scroll = st.scroll.min(st.sel);
+    }
+
     fn refresh_open_with(&mut self) {
+        let edited = self
+            .edit
+            .as_ref()
+            .filter(|e| e.target == EditTarget::OpenWithSearch)
+            .map(|e| e.text.clone());
+        let Some(st) = &mut self.open_with else {
+            return;
+        };
+        let filter = edited.unwrap_or_else(|| st.query.clone());
+        Self::open_with_rebuild_rows(st, &filter);
+    }
+
+    fn refresh_open_with_app_picker(&mut self) {
         let filter = self
             .edit
             .as_ref()
             .filter(|e| e.target == EditTarget::OpenWithSearch)
             .map(|e| e.text.clone())
-            .unwrap_or_default();
+            .unwrap_or_default()
+            .to_lowercase();
         let Some(st) = &mut self.open_with else {
             return;
         };
-        st.matches =
-            crate::openwith::candidates(&st.apps, &st.mime, st.default_id.as_deref(), &filter);
-        if st.sel >= st.matches.len() {
-            st.sel = st.matches.len().saturating_sub(1);
+        let OpenWithPage::AppPicker(picker) = &mut st.page else {
+            return;
+        };
+        picker.matches = st
+            .apps
+            .iter()
+            .enumerate()
+            .filter(|(_, a)| {
+                filter.is_empty()
+                    || format!(
+                        "{} {} {} {}",
+                        a.name,
+                        a.generic_name.as_deref().unwrap_or(""),
+                        a.id,
+                        a.exec
+                    )
+                    .to_lowercase()
+                    .contains(&filter)
+            })
+            .map(|(i, _)| i)
+            .collect();
+        picker.matches.sort_by_key(|&i| {
+            let a = &st.apps[i];
+            (a.name.to_lowercase(), a.id.clone())
+        });
+        if picker.sel >= picker.matches.len() {
+            picker.sel = picker.matches.len().saturating_sub(1);
         }
-        st.scroll = st.scroll.min(st.sel);
+        picker.scroll = picker.scroll.min(picker.sel);
     }
 
     /// Apply results from the Open With worker. Runs from `tick`; never blocks.
@@ -8315,12 +8626,18 @@ impl App {
                     apps,
                     mime,
                     default_id,
+                    custom,
+                    custom_diagnostics,
+                    custom_writable,
                     error,
                 } => {
                     if let Some(st) = &mut self.open_with {
                         st.apps = apps;
                         st.mime = mime;
                         st.default_id = default_id;
+                        st.custom = custom;
+                        st.custom_diagnostics = custom_diagnostics;
+                        st.custom_writable = custom_writable;
                         st.error = error;
                         st.loading = false;
                     }
@@ -8352,55 +8669,203 @@ impl App {
         self.invalidate_all();
     }
 
+    /// Apply catalogue mutation completions even if the overlay was closed.
+    fn poll_open_with_custom(&mut self) {
+        while let Ok(msg) = self.custom_open_with_rx.try_recv() {
+            match msg {
+                OpenWithCustomMsg::Done { action, result } => match result {
+                    Ok((id, catalogue)) => {
+                        let mut return_from_editor = false;
+                        if let Some(st) = &mut self.open_with {
+                            st.custom = catalogue.items;
+                            st.custom_diagnostics = catalogue.diagnostics;
+                            st.custom_writable = catalogue.writable;
+                            match &mut st.page {
+                                OpenWithPage::Editor(editor) if editor.pending => {
+                                    editor.pending = false;
+                                    return_from_editor = true;
+                                }
+                                OpenWithPage::Manager(manager) => {
+                                    manager.pending = false;
+                                    manager.confirm_remove = false;
+                                    manager.error = None;
+                                }
+                                _ => {}
+                            }
+                        }
+                        if return_from_editor {
+                            self.open_with_finish_editor(action, id);
+                        } else if let Some(st) = &mut self.open_with {
+                            Self::open_with_rebuild_rows(st, "");
+                            if let OpenWithPage::Manager(manager) = &mut st.page {
+                                if manager.sel >= st.custom.len() {
+                                    manager.sel = st.custom.len().saturating_sub(1);
+                                }
+                                manager.scroll = manager.scroll.min(manager.sel);
+                            }
+                        }
+                        self.set_msg(
+                            match action {
+                                OpenWithCustomAction::Add => "Custom Open With item added",
+                                OpenWithCustomAction::Update => "Custom Open With item updated",
+                                OpenWithCustomAction::Remove => "Custom Open With item removed",
+                            },
+                            false,
+                        );
+                        self.invalidate_all();
+                    }
+                    Err(e) => {
+                        if let Some(st) = &mut self.open_with {
+                            match &mut st.page {
+                                OpenWithPage::Editor(editor) => {
+                                    editor.pending = false;
+                                    editor.error = Some(e.clone());
+                                }
+                                OpenWithPage::Manager(manager) => {
+                                    manager.pending = false;
+                                    manager.confirm_remove = false;
+                                    manager.error = Some(e.clone());
+                                }
+                                _ => {}
+                            }
+                        }
+                        self.set_msg(&e, true);
+                        self.invalidate_all();
+                    }
+                },
+            }
+        }
+    }
+
     fn open_with_move(&mut self, delta: isize) {
         let Some(st) = &mut self.open_with else {
             return;
         };
-        let n = st.matches.len();
-        if n == 0 {
-            return;
-        }
-        st.sel = (st.sel as isize + delta).clamp(0, n as isize - 1) as usize;
-        if st.sel < st.scroll {
-            st.scroll = st.sel;
-        } else if st.sel >= st.scroll + OPEN_WITH_ROWS {
-            st.scroll = st.sel + 1 - OPEN_WITH_ROWS;
+        match &mut st.page {
+            OpenWithPage::Chooser => {
+                let n = st.rows.len();
+                if n == 0 {
+                    return;
+                }
+                st.sel = (st.sel as isize + delta).clamp(0, n as isize - 1) as usize;
+                if st.sel < st.scroll {
+                    st.scroll = st.sel;
+                } else if st.sel >= st.scroll + OPEN_WITH_ROWS {
+                    st.scroll = st.sel + 1 - OPEN_WITH_ROWS;
+                }
+            }
+            OpenWithPage::Manager(manager) => {
+                let n = st.custom.len();
+                if n == 0 {
+                    return;
+                }
+                manager.sel = (manager.sel as isize + delta).clamp(0, n as isize - 1) as usize;
+                if manager.sel < manager.scroll {
+                    manager.scroll = manager.sel;
+                } else if manager.sel >= manager.scroll + OPEN_WITH_ROWS {
+                    manager.scroll = manager.sel + 1 - OPEN_WITH_ROWS;
+                }
+            }
+            OpenWithPage::AppPicker(picker) => {
+                let n = picker.matches.len();
+                if n == 0 {
+                    return;
+                }
+                picker.sel = (picker.sel as isize + delta).clamp(0, n as isize - 1) as usize;
+                if picker.sel < picker.scroll {
+                    picker.scroll = picker.sel;
+                } else if picker.sel >= picker.scroll + OPEN_WITH_ROWS {
+                    picker.scroll = picker.sel + 1 - OPEN_WITH_ROWS;
+                }
+            }
+            OpenWithPage::Editor(_) => {}
         }
         self.invalidate_all();
     }
 
-    /// Launch the highlighted application on a detached worker.
+    /// Launch the highlighted application or custom command on a detached
+    /// worker. The chooser's captured selection is passed as one path per argv
+    /// element and is never re-parsed.
     fn open_with_launch(&mut self) {
         let Some(st) = &self.open_with else { return };
-        let Some(&i) = st.matches.get(st.sel) else {
+        let Some(row) = st.rows.get(st.sel).cloned() else {
             self.set_msg("No application is available for this file type", false);
             return;
         };
-        let app = st.apps[i].clone();
         let paths = st.paths.clone();
         let mime = st.mime.clone();
         let tx = st.tx.clone();
-        let name = app.name.clone();
         let waker = self.x.waker();
-        let _ = std::thread::Builder::new()
-            .name("ms-openwith-launch".into())
-            .spawn(move || {
-                let result =
-                    crate::openwith::launch(&app, &paths, &mime).map_err(|e| e.to_string());
-                let _ = tx.send(OpenWithMsg::Launched { name, result });
-                waker.wake();
-            });
-        self.set_msg("Launching application…", false);
+        match row {
+            OpenWithRow::App { app, .. } => {
+                let Some(application) = st.apps.get(app).cloned() else {
+                    self.set_msg("The selected application is unavailable", true);
+                    return;
+                };
+                let name = application.name.clone();
+                let _ = std::thread::Builder::new()
+                    .name("ms-openwith-launch".into())
+                    .spawn(move || {
+                        let result = crate::openwith::launch(&application, &paths, &mime)
+                            .map_err(|e| e.to_string());
+                        let _ = tx.send(OpenWithMsg::Launched { name, result });
+                        waker.wake();
+                    });
+                self.set_msg("Launching application…", false);
+            }
+            OpenWithRow::Command { item } => {
+                let Some(entry) = st.custom.iter().find(|i| i.id == item) else {
+                    self.set_msg("The custom Open With item is unavailable", true);
+                    return;
+                };
+                let crate::openwith_custom::Source::Command { name, command } = &entry.source
+                else {
+                    self.set_msg("The custom Open With item is unavailable", true);
+                    return;
+                };
+                let name = name.clone();
+                let command = command.clone();
+                let cwd = self.active_tab().map(|t| t.cwd.clone()).or_else(|| {
+                    paths
+                        .first()
+                        .and_then(|p| p.parent().map(Path::to_path_buf))
+                });
+                let Some(cwd) = cwd else {
+                    self.set_msg("Cannot determine a working directory for the command", true);
+                    return;
+                };
+                let _ = std::thread::Builder::new()
+                    .name("ms-openwith-command".into())
+                    .spawn(move || {
+                        let result = crate::openwith_custom::launch_command(&command, &paths, &cwd)
+                            .map_err(|e| e.to_string());
+                        let _ = tx.send(OpenWithMsg::Launched { name, result });
+                        waker.wake();
+                    });
+                self.set_msg("Launching command…", false);
+            }
+        }
     }
 
-    /// Explicitly make the highlighted application the default for this MIME
-    /// type; writes only the user's `mimeapps.list`, on a worker thread.
+    /// Explicitly make the highlighted installed application the default for
+    /// this MIME type; writes only the user's `mimeapps.list`, on a worker
+    /// thread. Commands cannot become system defaults.
     fn open_with_make_default(&mut self) {
         let Some(st) = &self.open_with else { return };
-        let Some(&i) = st.matches.get(st.sel) else {
+        let Some(row) = st.rows.get(st.sel) else {
             return;
         };
-        let app_id = st.apps[i].id.clone();
+        let OpenWithRow::App { app, .. } = row.clone() else {
+            self.set_msg(
+                "Custom commands cannot be a system default; choose an installed application",
+                false,
+            );
+            return;
+        };
+        let Some(application) = st.apps.get(app) else {
+            return;
+        };
+        let app_id = application.id.clone();
         let mime = st.mime.clone();
         let tx = st.tx.clone();
         let waker = self.x.waker();
@@ -8415,6 +8880,918 @@ impl App {
             });
     }
 
+    fn open_with_editor(&self) -> Option<&OpenWithEditor> {
+        let st = self.open_with.as_ref()?;
+        match &st.page {
+            OpenWithPage::Editor(editor) => Some(editor),
+            _ => None,
+        }
+    }
+
+    fn open_with_editor_mut(&mut self) -> Option<&mut OpenWithEditor> {
+        let st = self.open_with.as_mut()?;
+        match &mut st.page {
+            OpenWithPage::Editor(editor) => Some(editor),
+            _ => None,
+        }
+    }
+
+    fn open_with_editor_add(&mut self) {
+        let Some(st) = &self.open_with else {
+            return;
+        };
+        if st.loading {
+            return;
+        }
+        if !st.custom_writable {
+            self.set_msg(
+                &format!(
+                    "Custom Open With items are read-only: {}",
+                    st.custom_diagnostics.join("; ")
+                ),
+                true,
+            );
+            return;
+        }
+        let from_manager = matches!(st.page, OpenWithPage::Manager(_));
+        let manager_from_chooser = match &st.page {
+            OpenWithPage::Manager(manager) => manager.from_chooser,
+            _ => false,
+        };
+        let allow_mime = if !from_manager && !st.mime.is_empty() {
+            Some(st.mime.clone())
+        } else {
+            None
+        };
+        let scope = allow_mime
+            .as_ref()
+            .map(|m| crate::openwith_custom::Scope::Mime(m.clone()))
+            .unwrap_or(crate::openwith_custom::Scope::Any);
+        let Some(st) = &mut self.open_with else {
+            return;
+        };
+        st.page = OpenWithPage::Editor(Box::new(OpenWithEditor {
+            id: None,
+            source_kind: OpenWithEditorSource::Application,
+            app_id: None,
+            name: String::new(),
+            command: String::new(),
+            scope,
+            allow_mime,
+            from_manager,
+            manager_from_chooser,
+            dirty: false,
+            confirm_leave: false,
+            focus_field: None,
+            error: None,
+            pending: false,
+        }));
+        self.edit = None;
+        self.invalidate_all();
+    }
+
+    fn open_with_editor_edit(&mut self, id: u64) {
+        let Some(st) = &self.open_with else {
+            return;
+        };
+        let Some(item) = st.custom.iter().find(|i| i.id == id).cloned() else {
+            self.set_msg("The custom Open With item no longer exists", true);
+            return;
+        };
+        if !st.custom_writable {
+            self.set_msg(
+                &format!(
+                    "Custom Open With items are read-only: {}",
+                    st.custom_diagnostics.join("; ")
+                ),
+                true,
+            );
+            return;
+        }
+        let manager_from_chooser = match &st.page {
+            OpenWithPage::Manager(manager) => manager.from_chooser,
+            _ => false,
+        };
+        let (source_kind, app_id, name, command) = match item.source {
+            crate::openwith_custom::Source::Application { desktop_id } => (
+                OpenWithEditorSource::Application,
+                Some(desktop_id),
+                String::new(),
+                String::new(),
+            ),
+            crate::openwith_custom::Source::Command { name, command } => {
+                (OpenWithEditorSource::Command, None, name, command)
+            }
+        };
+        let Some(st) = &mut self.open_with else {
+            return;
+        };
+        st.page = OpenWithPage::Editor(Box::new(OpenWithEditor {
+            id: Some(id),
+            source_kind,
+            app_id,
+            name,
+            command,
+            scope: item.scope,
+            allow_mime: None,
+            from_manager: true,
+            manager_from_chooser,
+            dirty: false,
+            confirm_leave: false,
+            focus_field: None,
+            error: None,
+            pending: false,
+        }));
+        self.edit = None;
+        self.invalidate_all();
+        if matches!(source_kind, OpenWithEditorSource::Command) {
+            self.open_with_start_field(EditTarget::OpenWithName);
+        }
+    }
+
+    fn open_with_commit_editor_field(&mut self) {
+        if self.edit.as_ref().is_some_and(|e| {
+            matches!(
+                e.target,
+                EditTarget::OpenWithName | EditTarget::OpenWithCommand
+            )
+        }) {
+            self.commit_edit();
+        }
+    }
+
+    fn open_with_start_field(&mut self, target: EditTarget) {
+        self.open_with_commit_editor_field();
+        let Some(editor) = self.open_with_editor_mut() else {
+            return;
+        };
+        let text = match target {
+            EditTarget::OpenWithName => editor.name.clone(),
+            EditTarget::OpenWithCommand => editor.command.clone(),
+            _ => return,
+        };
+        editor.focus_field = Some(target);
+        self.dead_compose = None;
+        self.multi_compose = None;
+        self.edit = Some(Edit {
+            target,
+            cursor: text.chars().count(),
+            saved: text.clone(),
+            text,
+            select_all: false,
+        });
+        self.invalidate_all();
+    }
+
+    fn open_with_editor_set_source(&mut self, kind: OpenWithEditorSource) {
+        self.open_with_commit_editor_field();
+        let app_name = {
+            let Some(st) = &self.open_with else { return };
+            let Some(editor) = self.open_with_editor() else {
+                return;
+            };
+            if matches!(kind, OpenWithEditorSource::Command)
+                && editor.name.is_empty()
+                && let Some(id) = &editor.app_id
+            {
+                st.apps.iter().find(|a| a.id == *id).map(|a| a.name.clone())
+            } else {
+                None
+            }
+        };
+        let Some(editor) = self.open_with_editor_mut() else {
+            return;
+        };
+        if editor.source_kind != kind {
+            editor.source_kind = kind;
+            editor.dirty = true;
+            editor.error = None;
+            editor.focus_field = None;
+            if let Some(name) = app_name {
+                editor.name = name;
+            }
+        }
+        self.edit = None;
+        if matches!(kind, OpenWithEditorSource::Command) {
+            self.open_with_start_field(EditTarget::OpenWithName);
+        }
+        self.invalidate_all();
+    }
+
+    fn open_with_editor_set_scope(&mut self, scope: crate::openwith_custom::Scope) {
+        self.open_with_commit_editor_field();
+        let Some(editor) = self.open_with_editor_mut() else {
+            return;
+        };
+        if editor.id.is_some() || editor.scope == scope {
+            return;
+        }
+        editor.scope = scope;
+        editor.dirty = true;
+        editor.error = None;
+        self.invalidate_all();
+    }
+
+    fn open_with_editor_toggle_scope(&mut self) {
+        let next = self.open_with_editor().and_then(|editor| {
+            editor.allow_mime.as_ref().map(|mime| {
+                if editor.scope == crate::openwith_custom::Scope::Any {
+                    crate::openwith_custom::Scope::Mime(mime.clone())
+                } else {
+                    crate::openwith_custom::Scope::Any
+                }
+            })
+        });
+        if let Some(scope) = next {
+            self.open_with_editor_set_scope(scope);
+        }
+    }
+
+    fn open_with_open_app_picker(&mut self) {
+        self.open_with_commit_editor_field();
+        let Some(st) = &mut self.open_with else {
+            return;
+        };
+        let OpenWithPage::Editor(editor) = &mut st.page else {
+            return;
+        };
+        let picker = OpenWithAppPicker {
+            editor: editor.clone(),
+            matches: Vec::new(),
+            sel: 0,
+            scroll: 0,
+        };
+        if let Some(st) = &mut self.open_with {
+            st.page = OpenWithPage::AppPicker(Box::new(picker));
+        }
+        self.open_with_start_search("");
+        self.refresh_open_with_app_picker();
+        self.invalidate_all();
+    }
+
+    fn open_with_start_search(&mut self, text: &str) {
+        self.dead_compose = None;
+        self.multi_compose = None;
+        self.edit = Some(Edit {
+            target: EditTarget::OpenWithSearch,
+            text: text.to_string(),
+            cursor: text.chars().count(),
+            saved: text.to_string(),
+            select_all: false,
+        });
+    }
+
+    fn open_with_restore_chooser(&mut self, select: Option<u64>) {
+        let mut query = String::new();
+        if let Some(st) = &mut self.open_with {
+            st.page = OpenWithPage::Chooser;
+            query = st.query.clone();
+            Self::open_with_rebuild_rows(st, &query);
+            if let Some(id) = select
+                && let Some(pos) = st.rows.iter().position(|row| match row {
+                    OpenWithRow::Command { item } => *item == id,
+                    OpenWithRow::App { pin, .. } => *pin == Some(id),
+                })
+            {
+                st.sel = pos;
+                st.scroll = pos.saturating_sub(OPEN_WITH_ROWS - 1);
+            }
+        }
+        self.open_with_start_search(&query);
+        self.invalidate_all();
+    }
+
+    fn open_with_app_picker_back(&mut self) {
+        let Some(st) = &mut self.open_with else {
+            return;
+        };
+        let OpenWithPage::AppPicker(picker) = &mut st.page else {
+            return;
+        };
+        let editor = picker.editor.clone();
+        st.page = OpenWithPage::Editor(editor);
+        self.edit = None;
+        self.invalidate_all();
+    }
+
+    fn open_with_choose_app(&mut self) {
+        let choice = {
+            let Some(st) = &self.open_with else { return };
+            let OpenWithPage::AppPicker(picker) = &st.page else {
+                return;
+            };
+            picker.matches.get(picker.sel).copied()
+        };
+        let Some(app_idx) = choice else {
+            return;
+        };
+        let app = {
+            let Some(st) = &self.open_with else { return };
+            st.apps.get(app_idx).cloned()
+        };
+        let Some(app) = app else { return };
+        let Some(st) = &mut self.open_with else {
+            return;
+        };
+        let OpenWithPage::AppPicker(picker) = &mut st.page else {
+            return;
+        };
+        let mut editor = picker.editor.clone();
+        editor.app_id = Some(app.id);
+        editor.source_kind = OpenWithEditorSource::Application;
+        editor.dirty = true;
+        editor.error = None;
+        editor.focus_field = None;
+        st.page = OpenWithPage::Editor(editor);
+        self.edit = None;
+        self.invalidate_all();
+    }
+
+    fn open_with_editor_cancel(&mut self) {
+        if self.open_with_editor().is_some_and(|e| e.pending) {
+            return;
+        }
+        self.open_with_commit_editor_field();
+        let Some(editor) = self.open_with_editor_mut() else {
+            return;
+        };
+        if editor.dirty {
+            editor.confirm_leave = true;
+            self.edit = None;
+            self.invalidate_all();
+            return;
+        }
+        self.open_with_editor_discard();
+    }
+
+    fn open_with_editor_resume_field(&mut self) {
+        let field = self.open_with_editor().and_then(|e| e.focus_field);
+        if let Some(editor) = self.open_with_editor_mut() {
+            editor.confirm_leave = false;
+        }
+        if let Some(field) = field {
+            self.open_with_start_field(field);
+        } else {
+            self.invalidate_all();
+        }
+    }
+
+    fn open_with_editor_discard(&mut self) {
+        self.edit = None;
+        let Some(st) = &mut self.open_with else {
+            return;
+        };
+        let OpenWithPage::Editor(editor) = &mut st.page else {
+            return;
+        };
+        let id = editor.id;
+        let from_manager = editor.from_manager;
+        let manager_from_chooser = editor.manager_from_chooser;
+        if from_manager {
+            let sel = id
+                .and_then(|id| st.custom.iter().position(|i| i.id == id))
+                .unwrap_or(0)
+                .min(st.custom.len().saturating_sub(1));
+            st.page = OpenWithPage::Manager(OpenWithManager {
+                sel,
+                scroll: sel.saturating_sub(OPEN_WITH_ROWS - 1),
+                confirm_remove: false,
+                pending: false,
+                from_chooser: manager_from_chooser,
+                error: None,
+            });
+        } else {
+            self.open_with_restore_chooser(None);
+            return;
+        }
+        self.invalidate_all();
+    }
+
+    fn open_with_editor_save(&mut self) {
+        self.open_with_commit_editor_field();
+        let Some(st) = &self.open_with else { return };
+        let Some(editor) = self.open_with_editor() else {
+            return;
+        };
+        if editor.pending {
+            return;
+        }
+        let id = editor.id;
+        let scope = editor.scope.clone();
+        let source = match editor.source_kind {
+            OpenWithEditorSource::Application => {
+                let Some(app_id) = editor.app_id.clone() else {
+                    if let Some(editor) = self.open_with_editor_mut() {
+                        editor.error = Some("Choose an installed application first".into());
+                    }
+                    self.invalidate_all();
+                    return;
+                };
+                if !st.apps.iter().any(|a| a.id == app_id) {
+                    if let Some(editor) = self.open_with_editor_mut() {
+                        editor.error = Some("The chosen application is no longer available".into());
+                    }
+                    self.invalidate_all();
+                    return;
+                }
+                crate::openwith_custom::Source::Application { desktop_id: app_id }
+            }
+            OpenWithEditorSource::Command => crate::openwith_custom::Source::Command {
+                name: editor.name.clone(),
+                command: editor.command.clone(),
+            },
+        };
+        if let Err(e) = crate::openwith_custom::validate_draft(&source, &scope) {
+            let focus_name = e.contains("name");
+            if let Some(editor) = self.open_with_editor_mut() {
+                editor.error = Some(e);
+            }
+            if matches!(
+                self.open_with_editor().map(|e| e.source_kind),
+                Some(OpenWithEditorSource::Command)
+            ) {
+                self.open_with_start_field(if focus_name {
+                    EditTarget::OpenWithName
+                } else {
+                    EditTarget::OpenWithCommand
+                });
+            }
+            self.invalidate_all();
+            return;
+        }
+        let mutation = if let Some(id) = id {
+            crate::openwith_custom::Mutation::Update {
+                id,
+                source: source.clone(),
+            }
+        } else {
+            crate::openwith_custom::Mutation::Add(crate::openwith_custom::NewItem { source, scope })
+        };
+        let action = match id {
+            Some(_) => OpenWithCustomAction::Update,
+            None => OpenWithCustomAction::Add,
+        };
+        if let Some(editor) = self.open_with_editor_mut() {
+            editor.pending = true;
+            editor.error = None;
+        }
+        self.set_msg("Saving custom Open With item…", false);
+        let tx = self.custom_open_with_tx.clone();
+        let waker = self.x.waker();
+        let _ = std::thread::Builder::new()
+            .name("ms-openwith-save".into())
+            .spawn(move || {
+                let dirs = crate::openwith::XdgDirs::from_env();
+                let path = crate::openwith_custom::path_in(&dirs.config_home);
+                let result = crate::openwith_custom::mutate(&path, mutation);
+                let _ = tx.send(OpenWithCustomMsg::Done { action, result });
+                waker.wake();
+            });
+        self.invalidate_all();
+    }
+
+    fn open_with_finish_editor(&mut self, _action: OpenWithCustomAction, id: u64) {
+        let Some(st) = &mut self.open_with else {
+            return;
+        };
+        let (from_manager, manager_from_chooser) = {
+            let OpenWithPage::Editor(editor) = &st.page else {
+                return;
+            };
+            (editor.from_manager, editor.manager_from_chooser)
+        };
+        if from_manager {
+            let sel = st
+                .custom
+                .iter()
+                .position(|i| i.id == id)
+                .unwrap_or(0)
+                .min(st.custom.len().saturating_sub(1));
+            st.page = OpenWithPage::Manager(OpenWithManager {
+                sel,
+                scroll: sel.saturating_sub(OPEN_WITH_ROWS - 1),
+                confirm_remove: false,
+                pending: false,
+                from_chooser: manager_from_chooser,
+                error: None,
+            });
+            self.edit = None;
+        } else {
+            self.open_with_restore_chooser(Some(id));
+            return;
+        }
+        self.invalidate_all();
+    }
+
+    fn open_with_manager_add(&mut self) {
+        self.open_with_editor_add();
+    }
+
+    fn open_with_manager_edit(&mut self) {
+        let id = {
+            let Some(st) = &self.open_with else { return };
+            let OpenWithPage::Manager(manager) = &st.page else {
+                return;
+            };
+            st.custom.get(manager.sel).map(|i| i.id)
+        };
+        if let Some(id) = id {
+            self.open_with_editor_edit(id);
+        }
+    }
+
+    fn open_with_manager_remove_request(&mut self) {
+        let Some(st) = &mut self.open_with else {
+            return;
+        };
+        let OpenWithPage::Manager(manager) = &mut st.page else {
+            return;
+        };
+        if manager.pending || st.custom.is_empty() {
+            return;
+        }
+        if !st.custom_writable {
+            manager.error = Some(format!(
+                "Custom Open With items are read-only: {}",
+                st.custom_diagnostics.join("; ")
+            ));
+            return;
+        }
+        manager.confirm_remove = true;
+        self.invalidate_all();
+    }
+
+    fn open_with_manager_confirm_remove(&mut self) {
+        let id = {
+            let Some(st) = &self.open_with else { return };
+            let OpenWithPage::Manager(manager) = &st.page else {
+                return;
+            };
+            if !manager.confirm_remove {
+                return;
+            }
+            st.custom.get(manager.sel).map(|i| i.id)
+        };
+        let Some(id) = id else { return };
+        if let Some(st) = &mut self.open_with
+            && let OpenWithPage::Manager(manager) = &mut st.page
+        {
+            manager.pending = true;
+            manager.error = None;
+        }
+        self.set_msg("Removing custom Open With item…", false);
+        let tx = self.custom_open_with_tx.clone();
+        let waker = self.x.waker();
+        let _ = std::thread::Builder::new()
+            .name("ms-openwith-remove".into())
+            .spawn(move || {
+                let dirs = crate::openwith::XdgDirs::from_env();
+                let path = crate::openwith_custom::path_in(&dirs.config_home);
+                let result = crate::openwith_custom::mutate(
+                    &path,
+                    crate::openwith_custom::Mutation::Remove { id },
+                );
+                let _ = tx.send(OpenWithCustomMsg::Done {
+                    action: OpenWithCustomAction::Remove,
+                    result,
+                });
+                waker.wake();
+            });
+        self.invalidate_all();
+    }
+
+    fn open_with_manager_back(&mut self) {
+        let from_chooser = {
+            let Some(st) = &self.open_with else { return };
+            let OpenWithPage::Manager(manager) = &st.page else {
+                return;
+            };
+            if manager.pending {
+                return;
+            }
+            manager.from_chooser
+        };
+        if from_chooser {
+            self.open_with_restore_chooser(None);
+        } else {
+            self.overlay = Overlay::None;
+            self.open_with = None;
+            self.edit = None;
+            self.invalidate_all();
+        }
+    }
+
+    fn open_with_search_enter(&mut self) {
+        let page = self.open_with.as_ref().map(|s| match &s.page {
+            OpenWithPage::Chooser => 0,
+            OpenWithPage::AppPicker(_) => 1,
+            _ => 2,
+        });
+        match page {
+            Some(0) => self.open_with_launch(),
+            Some(1) => self.open_with_choose_app(),
+            _ => {}
+        }
+    }
+
+    fn close_open_with(&mut self) {
+        self.open_with = None;
+        self.edit = None;
+        self.overlay = Overlay::None;
+        self.invalidate_all();
+    }
+
+    fn open_with_search_escape(&mut self) {
+        if self
+            .open_with
+            .as_ref()
+            .is_some_and(|s| matches!(s.page, OpenWithPage::AppPicker(_)))
+        {
+            self.open_with_app_picker_back();
+        } else {
+            self.close_open_with();
+        }
+    }
+
+    fn open_with_click(&mut self, x: i32, y: i32) {
+        let Some(st) = &self.open_with else { return };
+        let r = self.open_with_rect();
+        let outside = self.point_in_close(x, y) || !r.contains(x, y);
+        if outside {
+            match &st.page {
+                OpenWithPage::Editor(editor) if editor.pending => {}
+                OpenWithPage::Manager(manager) if manager.pending => {}
+                OpenWithPage::Editor(_) => self.open_with_editor_cancel(),
+                OpenWithPage::AppPicker(_) => self.open_with_app_picker_back(),
+                OpenWithPage::Manager(_) => self.close_open_with(),
+                OpenWithPage::Chooser => self.close_open_with(),
+            }
+            return;
+        }
+        match st.page.clone() {
+            OpenWithPage::Chooser => {
+                let buttons = self.open_with_footer_buttons(r, 2);
+                if buttons[0].contains(x, y) {
+                    self.open_with_editor_add();
+                    return;
+                }
+                if buttons[1].contains(x, y) {
+                    self.open_with_manage();
+                    return;
+                }
+                let buttons = self.open_with_search_rect(r);
+                if buttons.contains(x, y) {
+                    let query = self
+                        .open_with
+                        .as_ref()
+                        .map(|s| s.query.clone())
+                        .unwrap_or_default();
+                    self.open_with_start_search(&query);
+                    self.refresh_open_with();
+                    return;
+                }
+                for (i, rr) in self.open_with_rows(r).iter().enumerate() {
+                    if rr.contains(x, y) {
+                        let scroll = self.open_with.as_ref().map(|s| s.scroll).unwrap_or(0);
+                        if let Some(st) = &mut self.open_with {
+                            st.sel = scroll + i;
+                        }
+                        self.edit = None;
+                        self.open_with_launch();
+                        return;
+                    }
+                }
+            }
+            OpenWithPage::Manager(manager) => {
+                let buttons = if manager.confirm_remove {
+                    self.open_with_footer_buttons(r, 2)
+                } else {
+                    self.open_with_footer_buttons(r, 4)
+                };
+                if manager.confirm_remove {
+                    if buttons[0].contains(x, y) {
+                        self.open_with_manager_confirm_remove();
+                    } else if buttons[1].contains(x, y) {
+                        if let Some(st) = &mut self.open_with
+                            && let OpenWithPage::Manager(manager) = &mut st.page
+                        {
+                            manager.confirm_remove = false;
+                        }
+                        self.invalidate_all();
+                    }
+                    return;
+                }
+                if manager.pending {
+                    return;
+                }
+                if buttons[0].contains(x, y) {
+                    self.open_with_manager_add();
+                    return;
+                }
+                if buttons[1].contains(x, y) {
+                    self.open_with_manager_edit();
+                    return;
+                }
+                if buttons[2].contains(x, y) {
+                    self.open_with_manager_remove_request();
+                    return;
+                }
+                if buttons[3].contains(x, y) {
+                    self.open_with_manager_back();
+                    return;
+                }
+                for (i, rr) in self.open_with_rows(r).iter().enumerate() {
+                    if rr.contains(x, y) {
+                        let scroll = self.open_with.as_ref().map(|s| s.scroll).unwrap_or(0);
+                        if let Some(st) = &mut self.open_with
+                            && let OpenWithPage::Manager(manager) = &mut st.page
+                        {
+                            manager.sel = scroll + i;
+                        }
+                        self.invalidate_all();
+                        return;
+                    }
+                }
+            }
+            OpenWithPage::Editor(editor) => {
+                if editor.confirm_leave {
+                    let buttons = self.open_with_footer_buttons(r, 2);
+                    if buttons[0].contains(x, y) {
+                        self.open_with_editor_discard();
+                    } else if buttons[1].contains(x, y) {
+                        self.open_with_editor_resume_field();
+                    }
+                    return;
+                }
+                if editor.pending {
+                    return;
+                }
+                let save = self.open_with_footer_buttons(r, 2);
+                if save[0].contains(x, y) {
+                    self.open_with_editor_save();
+                    return;
+                }
+                if save[1].contains(x, y) {
+                    self.open_with_editor_cancel();
+                    return;
+                }
+                let source = self.open_with_source_buttons(r);
+                if source[0].contains(x, y) {
+                    self.open_with_editor_set_source(OpenWithEditorSource::Application);
+                    return;
+                }
+                if source[1].contains(x, y) {
+                    self.open_with_editor_set_source(OpenWithEditorSource::Command);
+                    return;
+                }
+                if editor.id.is_none() {
+                    let scope = self.open_with_scope_buttons(r);
+                    let any = crate::openwith_custom::Scope::Any;
+                    let mime = editor
+                        .allow_mime
+                        .as_ref()
+                        .map(|m| crate::openwith_custom::Scope::Mime(m.clone()));
+                    if scope[0].contains(x, y) {
+                        self.open_with_editor_set_scope(any);
+                        return;
+                    }
+                    if let Some(mime) = mime
+                        && scope[1].contains(x, y)
+                    {
+                        self.open_with_editor_set_scope(mime);
+                        return;
+                    }
+                }
+                if matches!(editor.source_kind, OpenWithEditorSource::Application) {
+                    if self.open_with_choose_app_button(r).contains(x, y) {
+                        self.open_with_open_app_picker();
+                    }
+                    return;
+                }
+                if self.open_with_name_field(r).contains(x, y) {
+                    self.open_with_start_field(EditTarget::OpenWithName);
+                } else if self.open_with_command_field(r).contains(x, y) {
+                    self.open_with_start_field(EditTarget::OpenWithCommand);
+                }
+            }
+            OpenWithPage::AppPicker(_) => {
+                let buttons = self.open_with_footer_buttons(r, 1);
+                if buttons[0].contains(x, y) {
+                    self.open_with_app_picker_back();
+                    return;
+                }
+                if self.open_with_search_rect(r).contains(x, y) {
+                    let query = self
+                        .edit
+                        .as_ref()
+                        .filter(|e| e.target == EditTarget::OpenWithSearch)
+                        .map(|e| e.text.clone())
+                        .unwrap_or_default();
+                    self.open_with_start_search(&query);
+                    self.refresh_open_with_app_picker();
+                    return;
+                }
+                for (i, rr) in self.open_with_rows(r).iter().enumerate() {
+                    if rr.contains(x, y) {
+                        let scroll = self.open_with.as_ref().map(|s| s.scroll).unwrap_or(0);
+                        if let Some(st) = &mut self.open_with
+                            && let OpenWithPage::AppPicker(picker) = &mut st.page
+                        {
+                            picker.sel = scroll + i;
+                        }
+                        self.open_with_choose_app();
+                        return;
+                    }
+                }
+            }
+        }
+    }
+
+    fn open_with_key(&mut self, sym: u32, shift: bool, ctrl: bool) {
+        let Some(st) = &self.open_with else { return };
+        let page_kind = match &st.page {
+            OpenWithPage::Chooser => 0,
+            OpenWithPage::Manager(m) => {
+                if m.confirm_remove {
+                    10
+                } else if m.pending {
+                    13
+                } else {
+                    1
+                }
+            }
+            OpenWithPage::Editor(e) => {
+                if e.confirm_leave {
+                    11
+                } else if e.pending {
+                    12
+                } else {
+                    2
+                }
+            }
+            OpenWithPage::AppPicker(_) => 3,
+        };
+        match page_kind {
+            0 => match sym {
+                KEY_ESCAPE => self.close_open_with(),
+                KEY_UP => self.open_with_move(-1),
+                KEY_DOWN => self.open_with_move(1),
+                KEY_RETURN => self.open_with_launch(),
+                _ if ctrl && !shift && sym == 0x6e => self.open_with_editor_add(),
+                _ if ctrl && !shift && sym == 0x6d => self.open_with_manage(),
+                _ => {}
+            },
+            10 => match sym {
+                KEY_RETURN => self.open_with_manager_confirm_remove(),
+                KEY_ESCAPE => {
+                    if let Some(st) = &mut self.open_with
+                        && let OpenWithPage::Manager(manager) = &mut st.page
+                    {
+                        manager.confirm_remove = false;
+                    }
+                    self.invalidate_all();
+                }
+                _ => {}
+            },
+            1 => match sym {
+                KEY_ESCAPE => self.open_with_manager_back(),
+                KEY_UP => self.open_with_move(-1),
+                KEY_DOWN => self.open_with_move(1),
+                KEY_RETURN => self.open_with_manager_edit(),
+                KEY_DELETE => self.open_with_manager_remove_request(),
+                _ if ctrl && !shift && sym == 0x6e => self.open_with_manager_add(),
+                _ => {}
+            },
+            11 => match sym {
+                KEY_RETURN => self.open_with_editor_discard(),
+                KEY_ESCAPE => self.open_with_editor_resume_field(),
+                _ => {}
+            },
+            2 => match sym {
+                KEY_ESCAPE => self.open_with_editor_cancel(),
+                KEY_RETURN => self.open_with_editor_save(),
+                _ if ctrl && !shift && sym == 0x31 => {
+                    self.open_with_editor_set_source(OpenWithEditorSource::Application)
+                }
+                _ if ctrl && !shift && sym == 0x32 => {
+                    self.open_with_editor_set_source(OpenWithEditorSource::Command)
+                }
+                _ if ctrl && !shift && sym == 0x6f => self.open_with_open_app_picker(),
+                _ if ctrl && !shift && sym == 0x74 => self.open_with_editor_toggle_scope(),
+                _ if ctrl && !shift && sym == 0x73 => self.open_with_editor_save(),
+                _ => {}
+            },
+            3 => match sym {
+                KEY_ESCAPE => self.open_with_app_picker_back(),
+                KEY_UP => self.open_with_move(-1),
+                KEY_DOWN => self.open_with_move(1),
+                KEY_RETURN => self.open_with_choose_app(),
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+
     pub fn open_with_rect(&self) -> Rect {
         self.dialog_rect(0.64, 0.74)
     }
@@ -8426,6 +9803,55 @@ impl App {
         (0..max_rows)
             .map(|i| Rect::new(r.x + 12, top + i as i32 * row_h, r.w - 24, row_h - 2))
             .collect()
+    }
+
+    pub fn open_with_search_rect(&self, r: Rect) -> Rect {
+        Rect::new(r.x + 16, r.y + 70, r.w - 32, 40)
+    }
+
+    pub fn open_with_footer_buttons(&self, r: Rect, count: usize) -> Vec<Rect> {
+        if count == 0 {
+            return Vec::new();
+        }
+        let gap = 8;
+        let avail = (r.w - 24).max(1);
+        let width = ((avail - gap * (count as i32 - 1)) / count as i32).clamp(60, 150);
+        (0..count)
+            .map(|i| {
+                Rect::new(
+                    r.x + 12 + i as i32 * (width + gap),
+                    r.bottom() - 42,
+                    width,
+                    28,
+                )
+            })
+            .collect()
+    }
+
+    pub fn open_with_source_buttons(&self, r: Rect) -> Vec<Rect> {
+        vec![
+            Rect::new(r.x + 16, r.y + 78, 168, 32),
+            Rect::new(r.x + 192, r.y + 78, 168, 32),
+        ]
+    }
+
+    pub fn open_with_choose_app_button(&self, r: Rect) -> Rect {
+        Rect::new(r.x + 16, r.y + 190, 230, 30)
+    }
+
+    pub fn open_with_name_field(&self, r: Rect) -> Rect {
+        Rect::new(r.x + 16, r.y + 144, r.w - 32, 38)
+    }
+
+    pub fn open_with_command_field(&self, r: Rect) -> Rect {
+        Rect::new(r.x + 16, r.y + 210, r.w - 32, 38)
+    }
+
+    pub fn open_with_scope_buttons(&self, r: Rect) -> Vec<Rect> {
+        vec![
+            Rect::new(r.x + 16, r.y + 286, 160, 30),
+            Rect::new(r.x + 184, r.y + 286, 220, 30),
+        ]
     }
 
     /// Resolve the editor without a shell. A configured value must be an
@@ -10681,11 +12107,7 @@ impl App {
                     );
                 }
                 ScriptStep::AssertOpenWithMin(n) => {
-                    let actual = self
-                        .open_with
-                        .as_ref()
-                        .map(|s| s.matches.len())
-                        .unwrap_or(0);
+                    let actual = self.open_with.as_ref().map(|s| s.rows.len()).unwrap_or(0);
                     self.script_assert(actual >= n, &label, &format!("matches={actual}"));
                 }
                 ScriptStep::AssertSearchMin(n) => {
@@ -11558,9 +12980,37 @@ impl App {
                     self.invalidate_all();
                     return;
                 }
-                Some(0x64) if edit.target == EditTarget::OpenWithSearch => {
+                Some(0x64)
+                    if edit.target == EditTarget::OpenWithSearch
+                        && self
+                            .open_with
+                            .as_ref()
+                            .is_some_and(|s| matches!(s.page, OpenWithPage::Chooser)) =>
+                {
                     self.edit = Some(edit);
                     self.open_with_make_default();
+                    return;
+                }
+                Some(0x6e)
+                    if edit.target == EditTarget::OpenWithSearch
+                        && self
+                            .open_with
+                            .as_ref()
+                            .is_some_and(|s| matches!(s.page, OpenWithPage::Chooser)) =>
+                {
+                    self.edit = Some(edit);
+                    self.open_with_editor_add();
+                    return;
+                }
+                Some(0x6d)
+                    if edit.target == EditTarget::OpenWithSearch
+                        && self
+                            .open_with
+                            .as_ref()
+                            .is_some_and(|s| matches!(s.page, OpenWithPage::Chooser)) =>
+                {
+                    self.edit = Some(edit);
+                    self.open_with_manage();
                     return;
                 }
                 Some(0x63) => {
@@ -11592,6 +13042,63 @@ impl App {
                         self.text_paste_pending = true;
                         self.x.request_clipboard_text();
                         self.set_msg("Reading the system clipboard…", false);
+                    }
+                    return;
+                }
+                _ => {}
+            }
+        }
+        if matches!(
+            edit.target,
+            EditTarget::OpenWithName | EditTarget::OpenWithCommand
+        ) {
+            let field_target = edit.target;
+            match sym {
+                KEY_ESCAPE => {
+                    self.edit = None;
+                    self.open_with_editor_cancel();
+                    return;
+                }
+                KEY_TAB => {
+                    self.edit = Some(edit);
+                    self.commit_edit();
+                    let next = if matches!(field_target, EditTarget::OpenWithName) {
+                        EditTarget::OpenWithCommand
+                    } else {
+                        EditTarget::OpenWithName
+                    };
+                    if next == EditTarget::OpenWithName
+                        && !matches!(
+                            self.open_with_editor().map(|e| e.source_kind),
+                            Some(OpenWithEditorSource::Command)
+                        )
+                    {
+                        self.edit = None;
+                        self.invalidate_all();
+                        return;
+                    }
+                    self.open_with_start_field(next);
+                    return;
+                }
+                KEY_RETURN => {
+                    self.edit = Some(edit);
+                    self.commit_edit();
+                    self.open_with_editor_save();
+                    return;
+                }
+                _ if ctrl && matches!(lower, Some(0x31 | 0x32 | 0x6f | 0x73 | 0x74)) => {
+                    self.edit = Some(edit);
+                    match lower {
+                        Some(0x31) => {
+                            self.open_with_editor_set_source(OpenWithEditorSource::Application)
+                        }
+                        Some(0x32) => {
+                            self.open_with_editor_set_source(OpenWithEditorSource::Command)
+                        }
+                        Some(0x6f) => self.open_with_open_app_picker(),
+                        Some(0x73) => self.open_with_editor_save(),
+                        Some(0x74) => self.open_with_editor_toggle_scope(),
+                        _ => {}
                     }
                     return;
                 }
@@ -11658,12 +13165,13 @@ impl App {
                 // Escape dismisses the surface. Every other edit cancels just
                 // the field and restores live-mutated search/filter state.
                 if target == EditTarget::Palette || target == EditTarget::OpenWithSearch {
-                    if target == EditTarget::OpenWithSearch {
-                        self.open_with = None;
-                    }
-                    self.overlay = Overlay::None;
                     self.edit = None;
                     self.text_paste_pending = false;
+                    if target == EditTarget::OpenWithSearch {
+                        self.open_with_search_escape();
+                    } else {
+                        self.overlay = Overlay::None;
+                    }
                     self.invalidate_all();
                     return;
                 }
@@ -11859,8 +13367,33 @@ impl App {
                 if let Some(st) = &mut self.open_with {
                     st.sel = 0;
                     st.scroll = 0;
+                    if matches!(st.page, OpenWithPage::Chooser) {
+                        st.query = text;
+                    }
                 }
-                self.refresh_open_with();
+                if self
+                    .open_with
+                    .as_ref()
+                    .is_some_and(|s| matches!(s.page, OpenWithPage::AppPicker(_)))
+                {
+                    self.refresh_open_with_app_picker();
+                } else {
+                    self.refresh_open_with();
+                }
+            }
+            EditTarget::OpenWithName => {
+                if let Some(editor) = self.open_with_editor_mut() {
+                    editor.name = text;
+                    editor.dirty = true;
+                    editor.error = None;
+                }
+            }
+            EditTarget::OpenWithCommand => {
+                if let Some(editor) = self.open_with_editor_mut() {
+                    editor.command = text;
+                    editor.dirty = true;
+                    editor.error = None;
+                }
             }
             EditTarget::HelpSearch => {
                 self.help_query = text;
@@ -12386,17 +13919,7 @@ impl App {
                 }
                 _ => {}
             },
-            Overlay::OpenWith => match sym {
-                KEY_ESCAPE => {
-                    self.open_with = None;
-                    self.edit = None;
-                    self.overlay = Overlay::None;
-                }
-                KEY_UP => self.open_with_move(-1),
-                KEY_DOWN => self.open_with_move(1),
-                KEY_RETURN => self.open_with_launch(),
-                _ => {}
-            },
+            Overlay::OpenWith => self.open_with_key(sym, shift, ctrl),
             Overlay::ActionPick => match sym {
                 KEY_ESCAPE => {
                     self.action_pick = None;
@@ -13403,27 +14926,7 @@ impl App {
                     self.close_discovery();
                 }
             }
-            Overlay::OpenWith => {
-                let r = self.open_with_rect();
-                if self.point_in_close(x, y) || !r.contains(x, y) {
-                    self.open_with = None;
-                    self.edit = None;
-                    self.overlay = Overlay::None;
-                    self.invalidate_all();
-                    return;
-                }
-                for (i, rr) in self.open_with_rows(r).iter().enumerate() {
-                    if rr.contains(x, y) {
-                        let scroll = self.open_with.as_ref().map(|s| s.scroll).unwrap_or(0);
-                        if let Some(st) = &mut self.open_with {
-                            st.sel = scroll + i;
-                        }
-                        self.edit = None;
-                        self.open_with_launch();
-                        return;
-                    }
-                }
-            }
+            Overlay::OpenWith => self.open_with_click(x, y),
             Overlay::Menu => {
                 let r = self.menu_rect();
                 let entries = self.menu_entries();
@@ -15919,6 +17422,7 @@ impl App {
         if self.open_with.is_some() {
             self.poll_open_with();
         }
+        self.poll_open_with_custom();
         if self.xdnd_out.is_some() {
             self.xdnd_tick();
         }
@@ -16318,6 +17822,85 @@ impl App {
         }
     }
 
+    fn open_with_accessible_detail(&self) -> String {
+        let Some(st) = &self.open_with else {
+            return String::new();
+        };
+        match &st.page {
+            OpenWithPage::Chooser => {
+                if st.loading {
+                    return "Loading applications and custom items".into();
+                }
+                let selected = st.rows.get(st.sel).map(|row| match row {
+                    OpenWithRow::App { app, .. } => st
+                        .apps
+                        .get(*app)
+                        .map(|a| a.name.clone())
+                        .unwrap_or_default(),
+                    OpenWithRow::Command { item } => st
+                        .custom
+                        .iter()
+                        .find(|i| i.id == *item)
+                        .map(|i| i.label(&st.apps))
+                        .unwrap_or_default(),
+                });
+                format!(
+                    "{} choices. {}",
+                    st.rows.len(),
+                    selected
+                        .map(|name| format!("Selected {name}"))
+                        .unwrap_or_default()
+                )
+            }
+            OpenWithPage::Manager(manager) => {
+                let mut detail = format!("{} custom items", st.custom.len());
+                if let Some(error) = &manager.error {
+                    detail.push_str(". ");
+                    detail.push_str(error);
+                } else if !st.custom_diagnostics.is_empty() {
+                    detail.push_str(". Read-only: ");
+                    detail.push_str(&st.custom_diagnostics.join("; "));
+                }
+                if manager.confirm_remove {
+                    detail.push_str(". Confirm removal");
+                }
+                detail
+            }
+            OpenWithPage::Editor(editor) => {
+                let mut detail = match editor.source_kind {
+                    OpenWithEditorSource::Application => "Application source",
+                    OpenWithEditorSource::Command => "Command source",
+                }
+                .to_string();
+                detail.push_str(". ");
+                detail.push_str(&editor.scope.label());
+                if let Some(error) = &editor.error {
+                    detail.push_str(". ");
+                    detail.push_str(error);
+                } else if editor.confirm_leave {
+                    detail.push_str(". Discard this unfinished item?");
+                } else if editor.pending {
+                    detail.push_str(". Saving");
+                }
+                detail
+            }
+            OpenWithPage::AppPicker(picker) => {
+                let selected = picker
+                    .matches
+                    .get(picker.sel)
+                    .and_then(|idx| st.apps.get(*idx))
+                    .map(|a| a.name.clone());
+                format!(
+                    "{} applications. {}",
+                    picker.matches.len(),
+                    selected
+                        .map(|name| format!("Selected {name}"))
+                        .unwrap_or_default()
+                )
+            }
+        }
+    }
+
     /// Project the visible interface into an AccessKit tree. Called from the
     /// UI thread at a bounded rate; the tree itself caps published rows.
     fn accessibility_snapshot(&self) -> crate::accessibility::Snapshot {
@@ -16403,12 +17986,30 @@ impl App {
             .collect();
         let dialog =
             (self.overlay != Overlay::None).then(|| crate::accessibility::DialogSnapshot {
-                title: format!("{:?}", self.overlay),
-                detail: self
-                    .msg
-                    .as_ref()
-                    .map(|(text, _, _)| text.clone())
-                    .unwrap_or_default(),
+                title: if self.overlay == Overlay::OpenWith {
+                    match self.open_with.as_ref().map(|s| &s.page) {
+                        Some(OpenWithPage::Chooser) => "Open With".into(),
+                        Some(OpenWithPage::Manager(_)) => "Custom Open With items".into(),
+                        Some(OpenWithPage::Editor(e)) if e.id.is_some() => {
+                            "Edit custom Open With item".into()
+                        }
+                        Some(OpenWithPage::Editor(_)) => "Add custom Open With item".into(),
+                        Some(OpenWithPage::AppPicker(_)) => {
+                            "Choose an installed application".into()
+                        }
+                        None => "Open With".into(),
+                    }
+                } else {
+                    format!("{:?}", self.overlay)
+                },
+                detail: if self.overlay == Overlay::OpenWith {
+                    self.open_with_accessible_detail()
+                } else {
+                    self.msg
+                        .as_ref()
+                        .map(|(text, _, _)| text.clone())
+                        .unwrap_or_default()
+                },
             });
         let status = self
             .msg
@@ -18841,6 +20442,7 @@ mod tests {
             None,
         );
         let (op_tx, op_rx) = mpsc::channel();
+        let (custom_open_with_tx, custom_open_with_rx) = mpsc::channel();
         let n = SEQ.fetch_add(1, Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!("ms-app-unit-{}-{n}", std::process::id()));
         let tab = Tab::new(1, dir, false, cfg.thumb_size);
@@ -18912,6 +20514,8 @@ mod tests {
             batch_rename: None,
             action_pick: None,
             open_with: None,
+            custom_open_with_tx,
+            custom_open_with_rx,
             discovery: None,
             search: None,
             pending_reveal: None,
@@ -19438,6 +21042,410 @@ mod tests {
         assert!(app.running);
     }
 
+    fn open_with_test_app(id: &str, name: &str, mimes: &[&str]) -> crate::openwith::DesktopApp {
+        crate::openwith::DesktopApp {
+            id: id.into(),
+            name: name.into(),
+            generic_name: Some("Test application".into()),
+            exec: format!("{name} %f"),
+            mime_types: mimes.iter().map(|m| (*m).into()).collect(),
+            terminal: false,
+            icon: None,
+            path: PathBuf::from(format!("/apps/{id}")),
+            no_display: false,
+        }
+    }
+
+    fn custom_test_item(
+        id: u64,
+        source: crate::openwith_custom::Source,
+        scope: crate::openwith_custom::Scope,
+    ) -> crate::openwith_custom::CustomItem {
+        crate::openwith_custom::CustomItem { id, source, scope }
+    }
+
+    fn install_open_with_state(
+        app: &mut App,
+        page: OpenWithPage,
+        apps: Vec<crate::openwith::DesktopApp>,
+        custom: Vec<crate::openwith_custom::CustomItem>,
+        mime: &str,
+        default_id: Option<&str>,
+    ) {
+        let (tx, rx) = mpsc::channel();
+        let mut st = OpenWithState {
+            paths: vec![PathBuf::from("/tmp/example.txt")],
+            mime: mime.into(),
+            apps,
+            rows: Vec::new(),
+            custom,
+            custom_diagnostics: Vec::new(),
+            custom_writable: true,
+            query: String::new(),
+            page,
+            default_id: default_id.map(str::to_string),
+            sel: 0,
+            scroll: 0,
+            loading: false,
+            error: None,
+            tx,
+            rx,
+        };
+        App::open_with_rebuild_rows(&mut st, "");
+        app.open_with = Some(st);
+        app.overlay = Overlay::OpenWith;
+    }
+
+    #[test]
+    fn custom_open_with_rows_preserve_default_and_suppress_duplicate_pins() {
+        use crate::openwith_custom::{Scope, Source};
+        let mut app = test_app(1400, 900);
+        let mut hidden = open_with_test_app("hidden.desktop", "Hidden", &["image/png"]);
+        hidden.no_display = true;
+        install_open_with_state(
+            &mut app,
+            OpenWithPage::Chooser,
+            vec![
+                open_with_test_app("viewer.desktop", "Viewer", &["text/plain"]),
+                open_with_test_app("image.desktop", "Image", &["text/plain"]),
+                open_with_test_app("other.desktop", "Other", &[]),
+                open_with_test_app("z.desktop", "Zulu", &[]),
+                hidden,
+            ],
+            vec![
+                custom_test_item(
+                    1,
+                    Source::Command {
+                        name: "Slideshow".into(),
+                        command: "viewer --slide %F".into(),
+                    },
+                    Scope::Any,
+                ),
+                custom_test_item(
+                    2,
+                    Source::Application {
+                        desktop_id: "viewer.desktop".into(),
+                    },
+                    Scope::Mime("text/plain".into()),
+                ),
+                custom_test_item(
+                    3,
+                    Source::Application {
+                        desktop_id: "image.desktop".into(),
+                    },
+                    Scope::Mime("text/plain".into()),
+                ),
+                custom_test_item(
+                    4,
+                    Source::Application {
+                        desktop_id: "hidden.desktop".into(),
+                    },
+                    Scope::Mime("image/png".into()),
+                ),
+                custom_test_item(
+                    5,
+                    Source::Application {
+                        desktop_id: "other.desktop".into(),
+                    },
+                    Scope::Any,
+                ),
+            ],
+            "text/plain",
+            Some("viewer.desktop"),
+        );
+        let rows = app.open_with.as_ref().unwrap().rows.clone();
+        assert_eq!(
+            rows,
+            vec![
+                OpenWithRow::App {
+                    app: 0,
+                    pin: Some(2)
+                },
+                OpenWithRow::Command { item: 1 },
+                OpenWithRow::App {
+                    app: 1,
+                    pin: Some(3)
+                },
+                OpenWithRow::App {
+                    app: 2,
+                    pin: Some(5)
+                },
+                OpenWithRow::App { app: 3, pin: None },
+            ],
+            "the default stays first, pins replace their matching ordinary row, and hidden entries need a pin"
+        );
+        App::open_with_rebuild_rows(app.open_with.as_mut().unwrap(), "slide");
+        assert_eq!(
+            app.open_with.as_ref().unwrap().rows,
+            vec![OpenWithRow::Command { item: 1 }]
+        );
+        // A command row is never eligible to become the system default.
+        app.open_with.as_mut().unwrap().rows = vec![OpenWithRow::Command { item: 1 }];
+        app.open_with.as_mut().unwrap().sel = 0;
+        app.open_with_make_default();
+        assert!(
+            app.msg
+                .as_ref()
+                .is_some_and(|m| m.0.contains("cannot be a system default"))
+        );
+    }
+
+    #[test]
+    fn custom_editor_validates_before_saving_and_confirms_discard() {
+        let mut app = test_app(1400, 900);
+        install_open_with_state(
+            &mut app,
+            OpenWithPage::Chooser,
+            vec![open_with_test_app(
+                "viewer.desktop",
+                "Viewer",
+                &["text/plain"],
+            )],
+            Vec::new(),
+            "text/plain",
+            None,
+        );
+        app.open_with.as_mut().unwrap().query = "view".into();
+        open_edit(&mut app, EditTarget::OpenWithSearch, "view");
+        app.refresh_open_with();
+        let r = app.open_with_rect();
+        let add = app.open_with_footer_buttons(r, 2)[0];
+        app.click(add.x + 4, add.y + 4, false, false);
+        assert!(matches!(
+            app.open_with.as_ref().map(|s| &s.page),
+            Some(OpenWithPage::Editor(_))
+        ));
+        let scope = app.open_with_scope_buttons(r);
+        app.click(scope[0].x + 4, scope[0].y + 4, false, false);
+        assert_eq!(
+            app.open_with_editor().map(|e| &e.scope),
+            Some(&crate::openwith_custom::Scope::Any)
+        );
+        app.click(scope[1].x + 4, scope[1].y + 4, false, false);
+        assert_eq!(
+            app.open_with_editor().map(|e| &e.scope),
+            Some(&crate::openwith_custom::Scope::Mime("text/plain".into()))
+        );
+        let save = app.open_with_footer_buttons(r, 2)[0];
+        app.click(save.x + 4, save.y + 4, false, false);
+        assert!(
+            app.open_with_editor()
+                .and_then(|e| e.error.as_deref())
+                .is_some_and(|e| e.contains("Choose an installed application"))
+        );
+        // Switch to a command, edit both fields, and fail validation locally;
+        // no worker and therefore no configuration write is started.
+        let command = app.open_with_source_buttons(r)[1];
+        app.click(command.x + 4, command.y + 4, false, false);
+        open_edit(&mut app, EditTarget::OpenWithName, "Slideshow");
+        app.commit_edit();
+        app.open_with_start_field(EditTarget::OpenWithCommand);
+        open_edit(&mut app, EditTarget::OpenWithCommand, "viewer %x");
+        app.commit_edit();
+        app.click(save.x + 4, save.y + 4, false, false);
+        assert!(
+            app.open_with_editor()
+                .and_then(|e| e.error.as_deref())
+                .is_some_and(|e| e.contains("unsupported field code")),
+            "validation must stay in the editor"
+        );
+        // Escape asks before throwing away the edited draft.
+        app.overlay_key(KEY_ESCAPE, false, false);
+        assert!(
+            app.open_with_editor().is_some_and(|e| e.confirm_leave),
+            "dirty editor must not be discarded immediately"
+        );
+        app.overlay_key(KEY_ESCAPE, false, false);
+        assert!(
+            app.open_with_editor().is_some_and(|e| !e.confirm_leave),
+            "the confirmation can be kept open"
+        );
+        app.overlay_key(KEY_ESCAPE, false, false);
+        assert!(app.open_with_editor().is_some_and(|e| e.confirm_leave));
+        app.overlay_key(KEY_RETURN, false, false);
+        assert!(matches!(
+            app.open_with.as_ref().map(|s| &s.page),
+            Some(OpenWithPage::Chooser)
+        ));
+        assert_eq!(
+            app.edit.as_ref().map(|e| e.text.as_str()),
+            Some("view"),
+            "the chooser filter must survive round-tripping through the editor"
+        );
+    }
+
+    #[test]
+    fn custom_manager_delete_confirms_and_add_uses_all_files_scope() {
+        use crate::openwith_custom::{Scope, Source};
+        let mut app = test_app(1400, 900);
+        install_open_with_state(
+            &mut app,
+            OpenWithPage::Manager(OpenWithManager {
+                sel: 0,
+                scroll: 0,
+                confirm_remove: false,
+                pending: false,
+                from_chooser: true,
+                error: None,
+            }),
+            vec![open_with_test_app(
+                "viewer.desktop",
+                "Viewer",
+                &["text/plain"],
+            )],
+            vec![custom_test_item(
+                1,
+                Source::Command {
+                    name: "Slideshow".into(),
+                    command: "viewer %f".into(),
+                },
+                Scope::Mime("text/plain".into()),
+            )],
+            "text/plain",
+            None,
+        );
+        app.overlay_key(KEY_DELETE, false, false);
+        assert!(matches!(
+            app.open_with.as_ref().map(|s| &s.page),
+            Some(OpenWithPage::Manager(m)) if m.confirm_remove
+        ));
+        app.overlay_key(KEY_ESCAPE, false, false);
+        assert!(matches!(
+            app.open_with.as_ref().map(|s| &s.page),
+            Some(OpenWithPage::Manager(m)) if !m.confirm_remove
+        ));
+        app.overlay_key(0x6e, false, true);
+        let editor = app
+            .open_with_editor()
+            .expect("Ctrl+N opens the manager editor");
+        assert!(editor.from_manager);
+        assert!(editor.allow_mime.is_none());
+        assert_eq!(editor.scope, Scope::Any);
+    }
+
+    #[test]
+    fn custom_app_picker_chooses_an_installed_application() {
+        let mut app = test_app(1400, 900);
+        let mut hidden = open_with_test_app("hidden.desktop", "Hidden", &[]);
+        hidden.no_display = true;
+        install_open_with_state(
+            &mut app,
+            OpenWithPage::Chooser,
+            vec![open_with_test_app("viewer.desktop", "Viewer", &[]), hidden],
+            Vec::new(),
+            "text/plain",
+            None,
+        );
+        app.open_with_editor_add();
+        app.open_with_open_app_picker();
+        assert!(matches!(
+            app.open_with.as_ref().map(|s| &s.page),
+            Some(OpenWithPage::AppPicker(_))
+        ));
+        let picker = match app.open_with.as_ref().map(|s| &s.page) {
+            Some(OpenWithPage::AppPicker(p)) => p,
+            _ => unreachable!(),
+        };
+        assert_eq!(
+            picker.matches.len(),
+            2,
+            "NoDisplay is selectable explicitly"
+        );
+        let idx = picker
+            .matches
+            .iter()
+            .position(|&i| app.open_with.as_ref().unwrap().apps[i].id == "hidden.desktop")
+            .unwrap();
+        app.open_with.as_mut().unwrap().page =
+            OpenWithPage::AppPicker(Box::new(OpenWithAppPicker {
+                editor: match &app.open_with.as_ref().unwrap().page {
+                    OpenWithPage::AppPicker(p) => p.editor.clone(),
+                    _ => unreachable!(),
+                },
+                matches: picker.matches.clone(),
+                sel: idx,
+                scroll: 0,
+            }));
+        app.open_with_choose_app();
+        assert_eq!(
+            app.open_with_editor().and_then(|e| e.app_id.as_deref()),
+            Some("hidden.desktop")
+        );
+    }
+
+    #[test]
+    fn custom_open_with_pages_paint_and_publish_accessible_titles() {
+        use crate::openwith_custom::{Scope, Source};
+        let apps = vec![open_with_test_app(
+            "viewer.desktop",
+            "Viewer",
+            &["text/plain"],
+        )];
+        let custom = vec![custom_test_item(
+            1,
+            Source::Command {
+                name: "Slideshow".into(),
+                command: "viewer --slide %F".into(),
+            },
+            Scope::Any,
+        )];
+        let editor = Box::new(OpenWithEditor {
+            id: None,
+            source_kind: OpenWithEditorSource::Command,
+            app_id: None,
+            name: "Slideshow".into(),
+            command: "viewer --slide %F".into(),
+            scope: Scope::Any,
+            allow_mime: Some("text/plain".into()),
+            from_manager: false,
+            manager_from_chooser: false,
+            dirty: false,
+            confirm_leave: false,
+            focus_field: None,
+            error: None,
+            pending: false,
+        });
+        let picker = Box::new(OpenWithAppPicker {
+            editor: editor.clone(),
+            matches: vec![0],
+            sel: 0,
+            scroll: 0,
+        });
+        for (page, title) in [
+            (OpenWithPage::Chooser, "Open With"),
+            (
+                OpenWithPage::Manager(OpenWithManager {
+                    sel: 0,
+                    scroll: 0,
+                    confirm_remove: false,
+                    pending: false,
+                    from_chooser: true,
+                    error: None,
+                }),
+                "Custom Open With items",
+            ),
+            (OpenWithPage::Editor(editor), "Add custom Open With item"),
+            (
+                OpenWithPage::AppPicker(picker),
+                "Choose an installed application",
+            ),
+        ] {
+            let mut app = test_app(1200, 800);
+            install_open_with_state(
+                &mut app,
+                page,
+                apps.clone(),
+                custom.clone(),
+                "text/plain",
+                None,
+            );
+            assert!(painted_pixels(&mut app) > 0, "{title} must paint");
+            let dialog = app.accessibility_snapshot().dialog.unwrap();
+            assert_eq!(dialog.title, title);
+            assert!(!dialog.detail.is_empty(), "{title} must publish a detail");
+        }
+    }
+
     #[test]
     fn open_with_close_and_backdrop_cancel_without_launching() {
         let mut app = test_app(1400, 900);
@@ -19447,7 +21455,12 @@ mod tests {
                 paths: vec![PathBuf::from("/tmp/example.txt")],
                 mime: "text/plain".into(),
                 apps: Vec::new(),
-                matches: Vec::new(),
+                rows: Vec::new(),
+                custom: Vec::new(),
+                custom_diagnostics: Vec::new(),
+                custom_writable: true,
+                query: String::new(),
+                page: OpenWithPage::Chooser,
                 default_id: None,
                 sel: 0,
                 scroll: 0,

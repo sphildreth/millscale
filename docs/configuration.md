@@ -7,6 +7,7 @@ filesystem and stores no network credentials.
 |---|---|
 | `$XDG_CONFIG_HOME/millscale/config` (or `~/.config/millscale/config`) | Validated settings, bookmarks and keyboard profile/overrides |
 | `$XDG_CONFIG_HOME/millscale/session` | Last layout, divider ratios, active/target pane, tabs, history, per-tab sort/folders-first/thumbnail box and detailed-column widths |
+| `$XDG_CONFIG_HOME/millscale/openwith` | Millscale-local custom Open With items (bounded catalogue, ADR 0029) |
 | `$XDG_CONFIG_HOME/millscale/window` | Observed window geometry, state and monitor identity |
 | `$XDG_CONFIG_HOME/millscale/workspaces` | Optional named workspace records (up to 32) |
 | `$XDG_CONFIG_HOME/millscale/keyboard-shortcuts` | Optional versioned shortcut export/import document |
@@ -165,6 +166,38 @@ action = Archive list /usr/bin/viewer --start %f
 
 Open the picker from the context menu, the palette (`Run custom action…`) or
 the command's configured shortcut.
+
+### Custom Open With items
+
+The Open With chooser writes custom items to
+`$XDG_CONFIG_HOME/millscale/openwith`, separate from `config` and
+`mimeapps.list`. The UI is the supported editing path. Each record is one
+percent-escaped line and the file is bounded (64 KiB, 32 items, 8 KiB per
+record). A version-1 line has one of these shapes:
+
+```text
+version = 1
+item = id=1 kind=application application=viewer.desktop applies=mime:image%2Fpng
+item = id=2 kind=command name=Slideshow command=viewer%20--slide%20%25F applies=any
+```
+
+- `kind=application` references a desktop-file ID. Millscale resolves its
+  current name and `Exec` when loading; no desktop files are modified.
+- `kind=command` stores a label and a command template. The template supports
+  `%f`/`%u` (first selected path or URI, also inside one argument) and
+  `%F`/`%U` (a whole argument expanded to every selected path or URI); `%%` is a
+  literal percent sign. At least one file code is required. The command is
+  tokenised without a shell, with no variable, `~` or glob expansion.
+- `applies` is `any` or `mime:<escaped MIME type>`. Scope and ID are preserved
+  when editing; remove and re-add an item to change its scope.
+
+Adding from the manager has no file context, so those items apply to any file.
+An item's scope is fixed once created; remove and re-add it to change scope.
+Malformed, unknown, oversized or future-version content makes the catalogue
+read-only with a visible warning and prevents Millscale from rewriting it. Valid
+comments and unrelated records are preserved when an item is changed or removed.
+Commands are run with the active pane directory as their working directory and
+their spawn failures are reported in the status bar.
 
 ## `window` record
 

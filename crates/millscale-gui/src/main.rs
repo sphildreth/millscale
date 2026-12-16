@@ -27,6 +27,7 @@ mod model;
 mod mounts;
 mod notify;
 mod openwith;
+mod openwith_custom;
 mod opjournal;
 mod ops;
 mod platform;

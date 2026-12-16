@@ -127,6 +127,10 @@ pub struct DesktopApp {
     pub terminal: bool,
     pub icon: Option<String>,
     pub path: PathBuf,
+    /// `NoDisplay=true` keeps an application out of ordinary menus. Millscale's
+    /// chooser still hides it by default, but an explicit application pick or a
+    /// user-created association must be able to find it.
+    pub no_display: bool,
 }
 
 impl DesktopApp {
@@ -198,7 +202,7 @@ pub fn parse_desktop_entry(id: &str, path: &Path, text: &str) -> Option<DesktopA
     if get("Type").as_deref() != Some("Application") {
         return None;
     }
-    if get("Hidden").as_deref() == Some("true") || get("NoDisplay").as_deref() == Some("true") {
+    if get("Hidden").as_deref() == Some("true") {
         return None;
     }
     let name = get("Name")?;
@@ -224,6 +228,7 @@ pub fn parse_desktop_entry(id: &str, path: &Path, text: &str) -> Option<DesktopA
         terminal: get("Terminal").as_deref() == Some("true"),
         icon: get("Icon"),
         path: path.to_path_buf(),
+        no_display: get("NoDisplay").as_deref() == Some("true"),
     })
 }
 
@@ -257,7 +262,20 @@ fn walk_desktop_files(base: &Path, dir: &Path, depth: u32, out: &mut Vec<(String
 /// Earlier data directories win for a duplicate desktop-file ID, which is the
 /// XDG rule (user overrides system). The scan is bounded in count, depth and
 /// file size.
+#[allow(dead_code)] // ordinary chooser filtering now uses the all-entries scan
 pub fn load_applications(dirs: &XdgDirs) -> Vec<DesktopApp> {
+    load_entries(dirs, false)
+}
+
+/// Load every selectable application, including `NoDisplay=true` entries.
+/// `Hidden=true` entries remain excluded: the user explicitly deleted those.
+/// The explicit application picker uses this set; the ordinary chooser keeps
+/// using [`load_applications`].
+pub fn load_all_applications(dirs: &XdgDirs) -> Vec<DesktopApp> {
+    load_entries(dirs, true)
+}
+
+fn load_entries(dirs: &XdgDirs, include_no_display: bool) -> Vec<DesktopApp> {
     let mut seen = std::collections::HashSet::new();
     let mut apps = Vec::new();
     for base in dirs.application_dirs() {
@@ -276,7 +294,9 @@ pub fn load_applications(dirs: &XdgDirs) -> Vec<DesktopApp> {
             let Ok(text) = fs::read_to_string(&path) else {
                 continue;
             };
-            if let Some(app) = parse_desktop_entry(&id, &path, &text) {
+            if let Some(app) = parse_desktop_entry(&id, &path, &text)
+                && (include_no_display || !app.no_display)
+            {
                 apps.push(app);
                 if apps.len() >= MAX_APPLICATIONS {
                     return apps;
@@ -450,6 +470,7 @@ pub fn default_for_mime(dirs: &XdgDirs, mime: &str) -> Option<String> {
 /// Order the chooser: the current default first, then applications that
 /// declare the MIME type, then the rest alphabetically. `filter` is matched
 /// case-insensitively against name, generic name, ID and exec.
+#[allow(dead_code)] // row construction also accounts for custom pins
 pub fn candidates(
     apps: &[DesktopApp],
     mime: &str,
@@ -461,6 +482,9 @@ pub fn candidates(
         .iter()
         .enumerate()
         .filter(|(_, a)| {
+            if a.no_display {
+                return false;
+            }
             if needle.is_empty() {
                 return true;
             }
@@ -792,6 +816,7 @@ mod tests {
             terminal: false,
             icon: None,
             path: PathBuf::from(format!("/apps/{id}")),
+            no_display: false,
         }
     }
 
@@ -807,7 +832,11 @@ mod tests {
         assert!(!app.terminal);
 
         let hidden = text.replace("NoDisplay=false", "NoDisplay=true");
-        assert!(parse_desktop_entry("v.desktop", Path::new("/x"), &hidden).is_none());
+        assert!(
+            parse_desktop_entry("v.desktop", Path::new("/x"), &hidden)
+                .unwrap()
+                .no_display
+        );
         let link = "[Desktop Entry]\nType=Link\nName=x\nURL=https://example\n";
         assert!(parse_desktop_entry("l.desktop", Path::new("/x"), link).is_none());
         let no_exec = "[Desktop Entry]\nType=Application\nName=x\n";

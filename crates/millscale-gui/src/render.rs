@@ -2825,7 +2825,7 @@ fn command_icon(cmd: commands::Cmd) -> Icon {
         Viewer | QuickLook => Icon::Eye,
         Edit => Icon::Edit,
         Copy | CopyPath => Icon::Copy,
-        Move => Icon::Move,
+        Move | ManageOpenWith => Icon::Move,
         NewFolder => Icon::Plus,
         Trash | OpenTrash | RestoreTrashTo | EmptyTrash => Icon::Trash,
         AddNetworkLocation
@@ -6769,13 +6769,103 @@ fn draw_action_pick(app: &App, p: &mut Pen) {
     }
 }
 
-fn draw_open_with(app: &App, p: &mut Pen) {
-    scrim(p, app.x.w as i32, app.x.h as i32);
-    let r = app.open_with_rect();
-    dialog_head(app, p, r, Icon::Move, "Open with");
-    let Some(st) = &app.open_with else {
-        return;
+fn open_with_button(p: &mut Pen, r: Rect, label: &str, active: bool, enabled: bool) {
+    let fill = if active {
+        th::ORANGE_SOFT
+    } else if enabled {
+        th::PANE
+    } else {
+        th::WINDOW
     };
+    let stroke = if active { th::ORANGE } else { th::BORDER };
+    p.round(r, th::RADIUS_SMALL, fill);
+    p.stroke_round(r, th::RADIUS_SMALL, stroke, 1);
+    p.text_center(
+        p.m.type_.small,
+        active,
+        r.x + r.w / 2,
+        p.base(r, p.m.type_.small),
+        label,
+        if active {
+            th::ORANGE_TEXT
+        } else if enabled {
+            th::TEXT
+        } else {
+            th::TEXT_FAINT
+        },
+    );
+}
+
+fn open_with_search_field(app: &App, p: &mut Pen, r: Rect, placeholder: &str) {
+    p.round(r, th::RADIUS, th::WINDOW);
+    p.stroke_round(r, th::RADIUS, th::ORANGE, 1);
+    p.icon(
+        Icon::Search,
+        r.x + 12,
+        r.y + (r.h - 18) / 2,
+        18,
+        th::TEXT_DIM,
+    );
+    let base = p.base(r, p.m.type_.body);
+    let tx = r.x + 40;
+    let maxw = (r.w - 56).max(1);
+    if let Some(e) = app
+        .edit
+        .as_ref()
+        .filter(|e| e.target == EditTarget::OpenWithSearch)
+    {
+        let (shown, before) = ellipsize_around(p, p.m.type_.body, &e.text, e.cursor, maxw);
+        if shown.is_empty() {
+            p.text(p.m.type_.body, false, tx, base, placeholder, th::TEXT_FAINT);
+        } else {
+            p.text(p.m.type_.body, false, tx, base, &shown, th::TEXT);
+        }
+        let caret = tx + p.width(p.m.type_.body, false, &before) + 1;
+        p.fill(caret, r.y + 8, 1, r.h - 16, th::FOCUS);
+    } else {
+        p.text(p.m.type_.body, false, tx, base, placeholder, th::TEXT_FAINT);
+    }
+}
+
+fn open_with_editor_field(
+    app: &App,
+    p: &mut Pen,
+    r: Rect,
+    target: EditTarget,
+    text: &str,
+    placeholder: &str,
+) {
+    p.round(r, th::RADIUS_SMALL, th::WINDOW);
+    p.stroke_round(
+        r,
+        th::RADIUS_SMALL,
+        if app.edit.as_ref().is_some_and(|e| e.target == target) {
+            th::ORANGE
+        } else {
+            th::BORDER
+        },
+        1,
+    );
+    let base = p.base(r, p.m.type_.body);
+    let tx = r.x + 10;
+    let maxw = (r.w - 20).max(1);
+    if let Some(e) = app.edit.as_ref().filter(|e| e.target == target) {
+        let (shown, before) = ellipsize_around(p, p.m.type_.body, &e.text, e.cursor, maxw);
+        if shown.is_empty() {
+            p.text(p.m.type_.body, false, tx, base, placeholder, th::TEXT_FAINT);
+        } else {
+            p.text(p.m.type_.body, false, tx, base, &shown, th::TEXT);
+        }
+        let caret = tx + p.width(p.m.type_.body, false, &before) + 1;
+        p.fill(caret, r.y + 7, 1, r.h - 14, th::FOCUS);
+    } else if text.is_empty() {
+        p.text(p.m.type_.body, false, tx, base, placeholder, th::TEXT_FAINT);
+    } else {
+        p.text_fit(p.m.type_.body, false, tx, base, text, maxw, th::TEXT);
+    }
+}
+
+fn draw_open_with_chooser(app: &App, p: &mut Pen, r: Rect, st: &OpenWithState) {
     let target = st
         .paths
         .first()
@@ -6802,58 +6892,12 @@ fn draw_open_with(app: &App, p: &mut Pen) {
         r.w - 32,
         th::TEXT_DIM,
     );
-
-    // Search field.
-    let q = Rect::new(r.x + 16, r.y + 70, r.w - 32, 40);
-    p.round(q, th::RADIUS, th::WINDOW);
-    p.stroke_round(q, th::RADIUS, th::ORANGE, 1);
-    p.icon(
-        Icon::Search,
-        q.x + 12,
-        q.y + (q.h - 18) / 2,
-        18,
-        th::TEXT_DIM,
+    open_with_search_field(
+        app,
+        p,
+        app.open_with_search_rect(r),
+        "Search applications and custom items…",
     );
-    let base = p.base(q, p.m.type_.body);
-    let tx = q.x + 40;
-    let maxw = (q.w - 56).max(1);
-    let query_empty = app
-        .edit
-        .as_ref()
-        .filter(|e| e.target == EditTarget::OpenWithSearch)
-        .map(|e| e.text.is_empty())
-        .unwrap_or(true);
-    if let Some(e) = app
-        .edit
-        .as_ref()
-        .filter(|e| e.target == EditTarget::OpenWithSearch)
-    {
-        let (shown, before) = ellipsize_around(p, p.m.type_.body, &e.text, e.cursor, maxw);
-        if shown.is_empty() {
-            p.text(
-                p.m.type_.body,
-                false,
-                tx,
-                base,
-                "Search applications…",
-                th::TEXT_FAINT,
-            );
-        } else {
-            p.text(p.m.type_.body, false, tx, base, &shown, th::TEXT);
-        }
-        let caret = tx + p.width(p.m.type_.body, false, &before) + 1;
-        p.fill(caret, q.y + 8, 1, q.h - 16, th::FOCUS);
-    } else {
-        p.text(
-            p.m.type_.body,
-            false,
-            tx,
-            base,
-            "Search applications…",
-            th::TEXT_FAINT,
-        );
-    }
-
     if st.loading {
         p.text_center(
             p.m.type_.body,
@@ -6873,29 +6917,31 @@ fn draw_open_with(app: &App, p: &mut Pen) {
             r.w - 32,
             th::WARN,
         );
-    } else if st.matches.is_empty() {
+    } else if st.rows.is_empty() {
+        let empty = if app
+            .edit
+            .as_ref()
+            .filter(|e| e.target == EditTarget::OpenWithSearch)
+            .is_some_and(|e| !e.text.is_empty())
+        {
+            "No application or custom item matches the search"
+        } else {
+            "No applications are installed"
+        };
         p.text_center(
             p.m.type_.body,
             false,
             r.x + r.w / 2,
             r.y + 190,
-            if query_empty {
-                "No applications are installed"
-            } else {
-                "No application matches the search"
-            },
+            empty,
             th::TEXT_DIM,
         );
     }
-
     let rows = app.open_with_rows(r);
     let start = st.scroll;
     for (vis, rr) in rows.iter().enumerate() {
         let idx = start + vis;
-        let Some(&app_idx) = st.matches.get(idx) else {
-            break;
-        };
-        let a = &st.apps[app_idx];
+        let Some(row) = st.rows.get(idx) else { break };
         let sel = idx == st.sel;
         let hot = app.hover == Hover::PaletteRow(vis);
         if sel {
@@ -6904,96 +6950,575 @@ fn draw_open_with(app: &App, p: &mut Pen) {
         } else if hot {
             p.round(*rr, th::RADIUS, th::HOVER);
         }
+        match row {
+            OpenWithRow::App { app: app_idx, pin } => {
+                let Some(a) = st.apps.get(*app_idx) else {
+                    continue;
+                };
+                p.round(
+                    Rect::new(rr.x + 12, rr.y + 7, 30, 30),
+                    th::RADIUS_SMALL,
+                    if sel { th::ORANGE_SOFT } else { th::PANE },
+                );
+                p.icon(
+                    Icon::File,
+                    rr.x + 18,
+                    rr.y + 13,
+                    18,
+                    if sel { th::ORANGE_TEXT } else { th::TEXT_DIM },
+                );
+                p.text_fit(
+                    p.m.type_.body,
+                    true,
+                    rr.x + 52,
+                    rr.y + 18,
+                    &a.name,
+                    rr.w - 270,
+                    if sel { th::TEXT } else { th::TEXT_DIM },
+                );
+                let generic = a.generic_name.clone().unwrap_or_default();
+                p.text_fit(
+                    p.m.type_.tiny,
+                    false,
+                    rr.x + 52,
+                    rr.y + 34,
+                    &format!("{} · {}", generic, a.id),
+                    rr.w - 270,
+                    th::TEXT_FAINT,
+                );
+                let mut badge_x = rr.right() - 12;
+                let mut badge = |p: &mut Pen, label: &str, strong: bool| {
+                    let w = p.width(p.m.type_.tiny, true, label) + 14;
+                    badge_x -= w;
+                    p.round(
+                        Rect::new(badge_x, rr.y + 12, w, 20),
+                        th::RADIUS_SMALL,
+                        if strong { th::ORANGE_SOFT } else { th::PANE },
+                    );
+                    p.text(
+                        p.m.type_.tiny,
+                        true,
+                        badge_x + 7,
+                        rr.y + 26,
+                        label,
+                        if strong {
+                            th::ORANGE_TEXT
+                        } else {
+                            th::TEXT_DIM
+                        },
+                    );
+                    badge_x -= 6;
+                };
+                if Some(a.id.as_str()) == st.default_id.as_deref() {
+                    badge(p, "Default", true);
+                }
+                if a.supports(&st.mime) {
+                    badge(p, "Recommended", false);
+                }
+                if pin.is_some() {
+                    badge(p, "Custom", false);
+                }
+            }
+            OpenWithRow::Command { item } => {
+                let Some(entry) = st.custom.iter().find(|i| i.id == *item) else {
+                    continue;
+                };
+                p.round(
+                    Rect::new(rr.x + 12, rr.y + 7, 30, 30),
+                    th::RADIUS_SMALL,
+                    if sel { th::ORANGE_SOFT } else { th::PANE },
+                );
+                p.icon(
+                    Icon::Move,
+                    rr.x + 18,
+                    rr.y + 13,
+                    18,
+                    if sel { th::ORANGE_TEXT } else { th::TEXT_DIM },
+                );
+                p.text_fit(
+                    p.m.type_.body,
+                    true,
+                    rr.x + 52,
+                    rr.y + 18,
+                    &entry.label(&st.apps),
+                    rr.w - 180,
+                    if sel { th::TEXT } else { th::TEXT_DIM },
+                );
+                p.text_fit(
+                    p.m.type_.tiny,
+                    false,
+                    rr.x + 52,
+                    rr.y + 34,
+                    &format!("Custom command · {}", entry.scope.label()),
+                    rr.w - 180,
+                    th::TEXT_FAINT,
+                );
+                let label = "Custom";
+                let w = p.width(p.m.type_.tiny, true, label) + 14;
+                let bx = rr.right() - 12 - w;
+                p.round(Rect::new(bx, rr.y + 12, w, 20), th::RADIUS_SMALL, th::PANE);
+                p.text(p.m.type_.tiny, true, bx + 7, rr.y + 26, label, th::TEXT_DIM);
+            }
+        }
+    }
+    let buttons = app.open_with_footer_buttons(r, 2);
+    open_with_button(p, buttons[0], "Add custom…  Ctrl+N", false, !st.loading);
+    open_with_button(p, buttons[1], "Manage…  Ctrl+M", false, !st.loading);
+}
+
+fn draw_open_with_manager(
+    app: &App,
+    p: &mut Pen,
+    r: Rect,
+    st: &OpenWithState,
+    m: &OpenWithManager,
+) {
+    p.text_fit(
+        p.m.type_.tiny,
+        false,
+        r.x + 16,
+        r.y + 58,
+        "Millscale-local items · system defaults and desktop menus are unchanged",
+        r.w - 32,
+        th::TEXT_DIM,
+    );
+    if st.loading {
+        p.text_center(
+            p.m.type_.body,
+            false,
+            r.x + r.w / 2,
+            r.y + 190,
+            "Loading custom Open With items…",
+            th::TEXT_DIM,
+        );
+        return;
+    }
+    if !st.custom_diagnostics.is_empty() {
+        p.text_fit(
+            p.m.type_.tiny,
+            false,
+            r.x + 16,
+            r.y + 82,
+            &format!(
+                "Read-only until repaired: {}",
+                st.custom_diagnostics.join("; ")
+            ),
+            r.w - 32,
+            th::WARN,
+        );
+    }
+    if st.custom.is_empty() {
+        p.text_center(
+            p.m.type_.body,
+            false,
+            r.x + r.w / 2,
+            r.y + 190,
+            "No custom Open With items",
+            th::TEXT_DIM,
+        );
+    }
+    let rows = app.open_with_rows(r);
+    let start = m.scroll;
+    for (vis, rr) in rows.iter().enumerate() {
+        let idx = start + vis;
+        let Some(item) = st.custom.get(idx) else {
+            break;
+        };
+        let sel = idx == m.sel;
+        if sel {
+            p.round(*rr, th::RADIUS, th::ORANGE_SOFT);
+            p.rect(Rect::new(rr.x, rr.y + 4, 3, rr.h - 8), th::ORANGE);
+        }
+        let unavailable = item.unavailable_reason(&st.apps);
         p.round(
             Rect::new(rr.x + 12, rr.y + 7, 30, 30),
             th::RADIUS_SMALL,
             if sel { th::ORANGE_SOFT } else { th::PANE },
         );
         p.icon(
-            Icon::File,
+            Icon::Move,
             rr.x + 18,
             rr.y + 13,
             18,
-            if sel { th::ORANGE_TEXT } else { th::TEXT_DIM },
+            if unavailable.is_some() {
+                th::WARN
+            } else if sel {
+                th::ORANGE_TEXT
+            } else {
+                th::TEXT_DIM
+            },
         );
         p.text_fit(
             p.m.type_.body,
             true,
             rr.x + 52,
             rr.y + 18,
-            &a.name,
-            rr.w - 240,
+            &item.label(&st.apps),
+            rr.w - 200,
             if sel { th::TEXT } else { th::TEXT_DIM },
         );
-        let generic = a.generic_name.clone().unwrap_or_default();
+        let detail = match &item.source {
+            crate::openwith_custom::Source::Application { desktop_id } => {
+                format!("Application · {desktop_id} · {}", item.scope.label())
+            }
+            crate::openwith_custom::Source::Command { command, .. } => {
+                format!("Command · {} · {}", item.scope.label(), command)
+            }
+        };
         p.text_fit(
             p.m.type_.tiny,
             false,
             rr.x + 52,
             rr.y + 34,
-            &format!("{} · {}", generic, a.id),
-            rr.w - 240,
+            &unavailable.clone().unwrap_or(detail),
+            rr.w - 64,
+            if unavailable.is_some() {
+                th::WARN
+            } else {
+                th::TEXT_FAINT
+            },
+        );
+    }
+    if let Some(error) = &m.error {
+        p.text_fit(
+            p.m.type_.small,
+            false,
+            r.x + 16,
+            r.y + 80,
+            error,
+            r.w - 32,
+            th::WARN,
+        );
+    }
+    if m.confirm_remove {
+        let name = st
+            .custom
+            .get(m.sel)
+            .map(|i| i.label(&st.apps))
+            .unwrap_or_default();
+        p.text_fit(
+            p.m.type_.small,
+            false,
+            r.x + 16,
+            r.bottom() - 58,
+            &format!(
+                "Remove “{name}”? The application is not uninstalled and system defaults are not changed."
+            ),
+            r.w - 32,
+            th::WARN,
+        );
+        let buttons = app.open_with_footer_buttons(r, 2);
+        open_with_button(p, buttons[0], "Remove", true, !m.pending);
+        open_with_button(p, buttons[1], "Cancel", false, !m.pending);
+    } else {
+        let buttons = app.open_with_footer_buttons(r, 4);
+        open_with_button(p, buttons[0], "Add  Ctrl+N", false, !m.pending);
+        open_with_button(p, buttons[1], "Edit  Enter", false, !m.pending);
+        open_with_button(p, buttons[2], "Remove  Del", false, !m.pending);
+        open_with_button(p, buttons[3], "Back", false, !m.pending);
+    }
+    if m.pending {
+        p.text_fit(
+            p.m.type_.tiny,
+            false,
+            r.x + 16,
+            r.y + 104,
+            "Saving the catalogue…",
+            r.w - 32,
+            th::TEXT_DIM,
+        );
+    }
+}
+
+fn draw_open_with_picker(
+    app: &App,
+    p: &mut Pen,
+    r: Rect,
+    st: &OpenWithState,
+    picker: &OpenWithAppPicker,
+) {
+    p.text_fit(
+        p.m.type_.tiny,
+        false,
+        r.x + 16,
+        r.y + 58,
+        "Installed applications, including entries hidden from ordinary menus",
+        r.w - 32,
+        th::TEXT_DIM,
+    );
+    open_with_search_field(
+        app,
+        p,
+        app.open_with_search_rect(r),
+        "Search installed applications…",
+    );
+    if picker.matches.is_empty() {
+        p.text_center(
+            p.m.type_.body,
+            false,
+            r.x + r.w / 2,
+            r.y + 190,
+            "No application matches the search",
+            th::TEXT_DIM,
+        );
+    }
+    let rows = app.open_with_rows(r);
+    let start = picker.scroll;
+    for (vis, rr) in rows.iter().enumerate() {
+        let idx = start + vis;
+        let Some(&app_idx) = picker.matches.get(idx) else {
+            break;
+        };
+        let Some(a) = st.apps.get(app_idx) else {
+            continue;
+        };
+        let sel = idx == picker.sel;
+        if sel {
+            p.round(*rr, th::RADIUS, th::ORANGE_SOFT);
+            p.rect(Rect::new(rr.x, rr.y + 4, 3, rr.h - 8), th::ORANGE);
+        }
+        p.text_fit(
+            p.m.type_.body,
+            true,
+            rr.x + 52,
+            rr.y + 18,
+            &a.name,
+            rr.w - 180,
+            if sel { th::TEXT } else { th::TEXT_DIM },
+        );
+        let mut sub = format!("{} · {}", a.generic_name.clone().unwrap_or_default(), a.id);
+        if a.no_display {
+            sub.push_str(" · Hidden from menus");
+        }
+        p.text_fit(
+            p.m.type_.tiny,
+            false,
+            rr.x + 52,
+            rr.y + 34,
+            &sub,
+            rr.w - 64,
             th::TEXT_FAINT,
         );
-        let mut badge_x = rr.right() - 12;
-        if Some(a.id.as_str()) == st.default_id.as_deref() {
-            let label = "Default";
-            let w = p.width(p.m.type_.tiny, true, label) + 14;
-            badge_x -= w;
-            p.round(
-                Rect::new(badge_x, rr.y + 12, w, 20),
-                th::RADIUS_SMALL,
-                th::ORANGE_SOFT,
-            );
-            p.text(
-                p.m.type_.tiny,
-                true,
-                badge_x + 7,
-                rr.y + 26,
-                label,
-                th::ORANGE_TEXT,
-            );
-            badge_x -= 6;
-        }
-        if a.supports(&st.mime) {
-            let label = "Recommended";
-            let w = p.width(p.m.type_.tiny, true, label) + 14;
-            badge_x -= w;
-            p.round(
-                Rect::new(badge_x, rr.y + 12, w, 20),
-                th::RADIUS_SMALL,
-                th::PANE,
-            );
-            p.text(
-                p.m.type_.tiny,
-                true,
-                badge_x + 7,
-                rr.y + 26,
-                label,
-                th::TEXT_DIM,
-            );
-        }
     }
+    let buttons = app.open_with_footer_buttons(r, 1);
+    open_with_button(p, buttons[0], "Back", false, true);
+}
 
-    let hint = if app.edit.is_none() || !matches!(app.overlay, Overlay::OpenWith) {
-        String::new()
-    } else if st.loading {
-        "Esc closes".to_string()
+fn draw_open_with_editor(app: &App, p: &mut Pen, r: Rect, editor: &OpenWithEditor) {
+    let title = if editor.id.is_some() {
+        "Edit custom Open With item"
     } else {
-        format!(
-            "{} application(s) · Enter opens once · Ctrl+D makes default · Esc cancels",
-            st.matches.len()
-        )
+        "Add custom Open With item"
     };
     p.text_fit(
         p.m.type_.tiny,
         false,
         r.x + 16,
-        r.bottom() - 18,
-        &hint,
+        r.y + 58,
+        title,
         r.w - 32,
-        th::TEXT_FAINT,
+        th::TEXT_DIM,
     );
+    let source = app.open_with_source_buttons(r);
+    open_with_button(
+        p,
+        source[0],
+        "Application",
+        matches!(editor.source_kind, OpenWithEditorSource::Application),
+        !editor.pending,
+    );
+    open_with_button(
+        p,
+        source[1],
+        "Command",
+        matches!(editor.source_kind, OpenWithEditorSource::Command),
+        !editor.pending,
+    );
+    if matches!(editor.source_kind, OpenWithEditorSource::Application) {
+        p.text(
+            p.m.type_.tiny,
+            false,
+            r.x + 16,
+            r.y + 132,
+            "Application",
+            th::TEXT_FAINT,
+        );
+        let name = match &editor.app_id {
+            Some(id) => app
+                .open_with
+                .as_ref()
+                .and_then(|st| st.apps.iter().find(|a| a.id == *id))
+                .map(|a| format!("{}  ·  {}", a.name, a.id))
+                .unwrap_or_else(|| format!("Unavailable application · {id}")),
+            None => "No application selected".to_string(),
+        };
+        p.round(
+            Rect::new(r.x + 16, r.y + 144, r.w - 32, 38),
+            th::RADIUS_SMALL,
+            th::WINDOW,
+        );
+        p.stroke_round(
+            Rect::new(r.x + 16, r.y + 144, r.w - 32, 38),
+            th::RADIUS_SMALL,
+            th::BORDER,
+            1,
+        );
+        p.text_fit(
+            p.m.type_.body,
+            false,
+            r.x + 26,
+            r.y + 168,
+            &name,
+            r.w - 52,
+            if editor.app_id.is_some() {
+                th::TEXT
+            } else {
+                th::TEXT_FAINT
+            },
+        );
+        open_with_button(
+            p,
+            app.open_with_choose_app_button(r),
+            "Choose application…  Ctrl+O",
+            false,
+            !editor.pending,
+        );
+        p.text_fit(
+            p.m.type_.tiny,
+            false,
+            r.x + 16,
+            r.y + 242,
+            "The item follows this installed application and uses its current launcher command.",
+            r.w - 32,
+            th::TEXT_FAINT,
+        );
+    } else {
+        p.text(
+            p.m.type_.tiny,
+            false,
+            r.x + 16,
+            r.y + 132,
+            "Name",
+            th::TEXT_FAINT,
+        );
+        open_with_editor_field(
+            app,
+            p,
+            app.open_with_name_field(r),
+            EditTarget::OpenWithName,
+            &editor.name,
+            "Name shown in Open With",
+        );
+        p.text(
+            p.m.type_.tiny,
+            false,
+            r.x + 16,
+            r.y + 198,
+            "Command",
+            th::TEXT_FAINT,
+        );
+        open_with_editor_field(
+            app,
+            p,
+            app.open_with_command_field(r),
+            EditTarget::OpenWithCommand,
+            &editor.command,
+            "e.g. viewer --file=%f",
+        );
+        p.text_fit(
+            p.m.type_.tiny,
+            false,
+            r.x + 16,
+            r.y + 266,
+            "No shell: quote arguments; %f/%u = first path/URI, %F/%U = every path/URI, %% = %.",
+            r.w - 32,
+            th::TEXT_FAINT,
+        );
+    }
+    let scope = app.open_with_scope_buttons(r);
+    if editor.id.is_none()
+        && let Some(mime) = &editor.allow_mime
+    {
+        open_with_button(
+            p,
+            scope[0],
+            "Any file",
+            matches!(editor.scope, crate::openwith_custom::Scope::Any),
+            !editor.pending,
+        );
+        open_with_button(
+            p,
+            scope[1],
+            &format!("Only {mime}"),
+            matches!(&editor.scope, crate::openwith_custom::Scope::Mime(m) if m == mime),
+            !editor.pending,
+        );
+    } else {
+        p.text_fit(
+            p.m.type_.tiny,
+            false,
+            r.x + 16,
+            r.y + 306,
+            &format!("Applies to: {}", editor.scope.label()),
+            r.w - 32,
+            th::TEXT_DIM,
+        );
+    }
+    if let Some(error) = &editor.error {
+        p.text_fit(
+            p.m.type_.small,
+            false,
+            r.x + 16,
+            r.y + 342,
+            error,
+            r.w - 32,
+            th::WARN,
+        );
+    }
+    if editor.pending {
+        p.text_fit(
+            p.m.type_.small,
+            false,
+            r.x + 16,
+            r.y + 372,
+            "Saving…",
+            r.w - 32,
+            th::TEXT_DIM,
+        );
+    }
+    if editor.confirm_leave {
+        p.text_fit(
+            p.m.type_.small,
+            false,
+            r.x + 16,
+            r.bottom() - 58,
+            "Discard this unfinished item?",
+            r.w - 32,
+            th::WARN,
+        );
+        let buttons = app.open_with_footer_buttons(r, 2);
+        open_with_button(p, buttons[0], "Discard changes", true, true);
+        open_with_button(p, buttons[1], "Keep editing", false, true);
+    } else {
+        let buttons = app.open_with_footer_buttons(r, 2);
+        open_with_button(p, buttons[0], "Save  Ctrl+S", true, !editor.pending);
+        open_with_button(p, buttons[1], "Cancel", false, !editor.pending);
+    }
+}
+
+fn draw_open_with(app: &App, p: &mut Pen) {
+    scrim(p, app.x.w as i32, app.x.h as i32);
+    let r = app.open_with_rect();
+    dialog_head(app, p, r, Icon::Move, "Open with");
+    let Some(st) = &app.open_with else {
+        return;
+    };
+    match &st.page {
+        OpenWithPage::Chooser => draw_open_with_chooser(app, p, r, st),
+        OpenWithPage::Manager(manager) => draw_open_with_manager(app, p, r, st, manager),
+        OpenWithPage::AppPicker(picker) => draw_open_with_picker(app, p, r, st, picker),
+        OpenWithPage::Editor(editor) => draw_open_with_editor(app, p, r, editor),
+    }
 }
 
 fn draw_search(app: &App, p: &mut Pen) {

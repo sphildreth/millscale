@@ -67,6 +67,7 @@ without configuring thumbnailers, clearing caches or installing plugins.
 | R23 | Trash navigation with original location, deletion date, size/type, restore/restore-to, permanent delete, empty trash, empty state and freedesktop.org interoperability, including reachable mounted filesystems | M3 |
 | R24 | Configurable Network sidebar listing mounted SMB/CIFS/NFS/GVFS locations and manual mount paths; bounded user-initiated discovery; secure credential handling; slow mounts never freeze other panes | M3–M4 |
 | R25 | System file-manager role: `inode/directory` and local `file://` launch, reveal/`--select`, one running instance with desktop forwarding, `org.freedesktop.FileManager1`, and handler launches that never overwrite the saved session | M4 |
+| R26 | User-defined Open With items: select an installed application or provide a command template, choose all files or the current file type, manage items independently of a selection, and keep the catalogue Millscale-local with no shell and no system association changes. | M4 |
 
 R13's batch-rename half is implemented (Session 14); explicit external commands
 remain Later. R18's read-only archive browsing and selective extraction are
