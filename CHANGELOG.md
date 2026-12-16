@@ -22,6 +22,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
   and removes these Millscale-local choices without changing desktop menus,
   system defaults or the applications themselves.
 
+### Changed
+
+- **Completed copy and move reports close automatically.** By default, a clean
+  successful copy or move no longer leaves an operation report that must be
+  dismissed; failures and skipped items always remain visible. **Settings →
+  General → Confirm closing reports** (`confirm_operation_close = true`) keeps
+  the report open until Close or Esc.
+
 ## [2026.12.11] - 2026-12-11
 
 Released 2026-12-11 from tag `v2026.12.11`. This release adds the post-alpha

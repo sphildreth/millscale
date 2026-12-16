@@ -6914,6 +6914,22 @@ impl App {
         self.start_plan(crate::ops::Plan::duplicate(sources, dir));
     }
 
+    /// A clean, successful copy or move needs no acknowledgement by default.
+    /// Failures, skipped items and every other operation keep the report.
+    fn operation_report_auto_closes(&self, summary: &crate::ops::Summary) -> bool {
+        !self.cfg.confirm_operation_close
+            && summary.failed == 0
+            && summary.skipped == 0
+            && matches!(
+                self.op_plan.as_ref().map(|plan| plan.kind),
+                Some(crate::ops::Kind::Copy | crate::ops::Kind::Move)
+            )
+            && self
+                .op_items
+                .iter()
+                .all(|(_, outcome, _)| *outcome == crate::ops::ItemOutcome::Done)
+    }
+
     fn start_next_queued(&mut self) {
         if self.progress.is_some() || self.report.is_some() {
             return;
@@ -7146,8 +7162,9 @@ impl App {
                     };
                     crate::notify::send(title, &text, urgency);
                 }
+                let auto_close = self.operation_report_auto_closes(&summary);
                 let items = std::mem::take(&mut self.op_items);
-                if !items.is_empty() {
+                if !items.is_empty() && !auto_close {
                     let failed = items
                         .iter()
                         .filter(|(_, outcome, _)| *outcome == crate::ops::ItemOutcome::Failed)
@@ -7163,6 +7180,7 @@ impl App {
                     });
                     self.overlay = Overlay::Operation;
                 } else {
+                    self.op_plan = None;
                     self.set_msg(&text, false);
                     self.start_next_queued();
                 }
@@ -19038,6 +19056,13 @@ mod tests {
             setting_is_toggle(SettingKey::ConfirmOperations),
             "a boolean setting must render as a switch"
         );
+        assert!(
+            rows.iter()
+                .any(|r| r.key == SettingKey::ConfirmOperationClose),
+            "the completed-report close preference must be reachable in Settings → General"
+        );
+        assert!(setting_is_toggle(SettingKey::ConfirmOperationClose));
+        assert!(!Config::default().confirm_operation_close);
         assert!(!Config::default().confirm_operations);
     }
 
@@ -20203,6 +20228,123 @@ mod tests {
         let (text, error) = app.status_text().expect("queue full status");
         assert!(text.contains("queue is full"), "{text}");
         assert!(error);
+    }
+
+    fn finish_test_operation(app: &mut App, plan: crate::ops::Plan, summary: crate::ops::Summary) {
+        app.op_plan = Some(plan);
+        app.handle_op_msg(crate::ops::Msg::Done {
+            summary,
+            journal: crate::ops::Journal::default(),
+        });
+    }
+
+    #[test]
+    fn successful_copy_and_move_reports_close_unless_confirmation_is_enabled() {
+        for plan in [
+            crate::ops::Plan::copy(vec![PathBuf::from("/tmp/ms-done")], PathBuf::from("/tmp")),
+            crate::ops::Plan::move_to(vec![PathBuf::from("/tmp/ms-done")], PathBuf::from("/tmp")),
+        ] {
+            let mut app = test_app(1200, 800);
+            app.op_items = vec![(
+                PathBuf::from("/tmp/ms-done"),
+                crate::ops::ItemOutcome::Done,
+                None,
+            )];
+            finish_test_operation(
+                &mut app,
+                plan,
+                crate::ops::Summary {
+                    completed: 1,
+                    bytes: 4,
+                    ..crate::ops::Summary::default()
+                },
+            );
+            assert!(
+                app.report.is_none(),
+                "a clean success must not leave a modal report"
+            );
+            assert_ne!(app.overlay, Overlay::Operation);
+            assert!(
+                app.op_plan.is_none(),
+                "a closed report must release its plan"
+            );
+            assert!(
+                app.msg
+                    .as_ref()
+                    .is_some_and(|m| m.0.contains("Completed 1 item(s)"))
+            );
+        }
+
+        let mut app = test_app(1200, 800);
+        app.cfg.confirm_operation_close = true;
+        app.op_items = vec![(
+            PathBuf::from("/tmp/ms-done"),
+            crate::ops::ItemOutcome::Done,
+            None,
+        )];
+        finish_test_operation(
+            &mut app,
+            crate::ops::Plan::copy(vec![PathBuf::from("/tmp/ms-done")], PathBuf::from("/tmp")),
+            crate::ops::Summary {
+                completed: 1,
+                bytes: 4,
+                ..crate::ops::Summary::default()
+            },
+        );
+        assert!(app.report.is_some());
+        assert_eq!(app.overlay, Overlay::Operation);
+        app.overlay_key(KEY_ESCAPE, false, false);
+        assert!(app.report.is_none());
+        assert_eq!(app.overlay, Overlay::None);
+    }
+
+    #[test]
+    fn operation_reports_remain_for_skips_failures_and_other_operations() {
+        for (outcome, summary) in [
+            (
+                crate::ops::ItemOutcome::Skipped,
+                crate::ops::Summary {
+                    skipped: 1,
+                    ..crate::ops::Summary::default()
+                },
+            ),
+            (
+                crate::ops::ItemOutcome::Failed,
+                crate::ops::Summary {
+                    failed: 1,
+                    ..crate::ops::Summary::default()
+                },
+            ),
+        ] {
+            let mut app = test_app(1200, 800);
+            app.op_items = vec![(PathBuf::from("/tmp/ms-one"), outcome, None)];
+            finish_test_operation(
+                &mut app,
+                crate::ops::Plan::copy(vec![PathBuf::from("/tmp/ms-one")], PathBuf::from("/tmp")),
+                summary,
+            );
+            assert!(app.report.is_some(), "{outcome:?} must stay visible");
+            assert_eq!(app.overlay, Overlay::Operation);
+        }
+
+        let mut app = test_app(1200, 800);
+        app.op_items = vec![(
+            PathBuf::from("/tmp/ms-folder"),
+            crate::ops::ItemOutcome::Done,
+            None,
+        )];
+        finish_test_operation(
+            &mut app,
+            crate::ops::Plan::new_folder(PathBuf::from("/tmp"), "ms-folder".into()),
+            crate::ops::Summary {
+                completed: 1,
+                ..crate::ops::Summary::default()
+            },
+        );
+        assert!(
+            app.report.is_some(),
+            "only successful copies and moves auto-close"
+        );
     }
 
     #[test]
@@ -22473,6 +22615,7 @@ pub enum SettingKey {
     NetworkVisible,
     DeleteKey,
     ConfirmOperations,
+    ConfirmOperationClose,
     Notifications,
     DndMoveSource,
     WindowPlacement,
@@ -22512,6 +22655,7 @@ pub fn setting_is_toggle(key: SettingKey) -> bool {
             | SettingKey::Diagnostics
             | SettingKey::FoldersFirst
             | SettingKey::ConfirmOperations
+            | SettingKey::ConfirmOperationClose
             | SettingKey::Notifications
     )
 }
@@ -22592,6 +22736,11 @@ pub fn settings_rows(cat: usize) -> &'static [SettingRow] {
             key: SettingKey::ConfirmOperations,
             label: "Confirm operations",
             desc: "Show the extra confirmation dialog before a file change starts",
+        },
+        SettingRow {
+            key: SettingKey::ConfirmOperationClose,
+            label: "Confirm closing reports",
+            desc: "Keep successful copy and move reports open until Close or Esc",
         },
         SettingRow {
             key: SettingKey::Notifications,
@@ -22806,6 +22955,7 @@ impl App {
                 }
             }
             SettingKey::ConfirmOperations => on_off(self.cfg.confirm_operations),
+            SettingKey::ConfirmOperationClose => on_off(self.cfg.confirm_operation_close),
             SettingKey::Notifications => on_off(self.cfg.notifications),
             SettingKey::DndMoveSource => self.cfg.dnd_move_source.label().into(),
             SettingKey::WindowPlacement => self.cfg.window_placement.label().into(),
@@ -22945,6 +23095,9 @@ impl App {
             }
             SettingKey::ConfirmOperations => {
                 self.cfg.confirm_operations = !self.cfg.confirm_operations;
+            }
+            SettingKey::ConfirmOperationClose => {
+                self.cfg.confirm_operation_close = !self.cfg.confirm_operation_close;
             }
             SettingKey::Notifications => {
                 self.cfg.notifications = !self.cfg.notifications;

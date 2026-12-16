@@ -282,9 +282,12 @@ from another application), and drag-and-drop between panes copies (hold `Shift`
 to move). By default the command or the name prompt starts the operation
 immediately. The optional **Settings → General → Confirm operations** dialog
 summarizes the plan with item count/size before it starts (off by default).
-Long-running and failed operations also post a desktop notification when
+A clean successful copy or move closes its completion report by default;
+**Settings → General → Confirm closing reports** keeps it open until Close or
+Esc, and failed or skipped results always remain visible. Long-running and
+failed operations also post a desktop notification when
 **Settings → General → Desktop notifications** is on (the default); the
-in-window operation report remains authoritative. If Millscale is killed during
+in-window operation report remains authoritative for item-level results. If Millscale is killed during
 an operation, the next launch reports that an operation was interrupted so it is
 not mistaken for a success.
 

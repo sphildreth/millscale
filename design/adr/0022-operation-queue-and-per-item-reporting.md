@@ -24,7 +24,8 @@ status_reference: "Direct maintainer instruction in the DSH session, 2026-12-09"
 supersedes: []
 superseded_by: []
 amends: []
-amended_by: []
+amended_by:
+  - ADR-0030
 refines:
   - ADR-0017
 related_adrs:
@@ -147,6 +148,8 @@ operation. The existing operation suite and the full pre-commit gate must pass.
 - ADR-0009 — Trash and deletion policy.
 - ADR-0014 — confirmation is opt-in.
 - ADR-0017 — operation-scoped undo journal.
+- [ADR-0030](0030-operation-report-close-policy.md) — amends completion-report
+  presentation for clean successful copy/move operations.
 - `docs/file-operations.md`.
 
 ## 13. Decision authority and lifecycle history

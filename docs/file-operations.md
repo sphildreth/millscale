@@ -83,6 +83,13 @@ and failed rows with a reason. `Retry failed` starts a new plan containing only
 the failed copy/move items; completed items are not repeated. Closing the report
 starts the next queued operation.
 
+A copy or move where every item completed and none was skipped or failed closes
+its report automatically by default, records the completion summary in the
+status bar and lets the next queued operation start. Enable **Settings → General
+→ Confirm closing reports** (`confirm_operation_close = true`) to keep the report
+open until **Close** or Esc. Failures and skipped results always remain visible,
+whatever this setting is.
+
 The report is process-local: a crash loses queued entries, and the existing
 staging rules still guarantee that no partial destination is published.
 

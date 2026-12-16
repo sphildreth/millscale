@@ -254,7 +254,10 @@ current-state evidence and sequencing are in
   is validated by the keymap conflict checker. The extra operation-confirmation
   dialog is opt-in (`confirm_operations`, default off) and, when enabled, states
   recoverability, item count and total size when known. Destination conflicts
-  always prompt regardless of the setting.
+  always prompt regardless of the setting. A copy or move with all items
+  completed and none skipped or failed closes its completion report by default;
+  `confirm_operation_close = true` retains the report until Close or Esc. Failed
+  and skipped outcomes always retain it (ADR 0030).
 - If no compliant trash exists for the source, the operation stops and explains
   why; permanent deletion requires explicit approval. Symbolic links are operated
   on as links (`lstat`/`rename`/`unlink`), never by following or recursively

@@ -347,6 +347,10 @@ pub struct Config {
     /// default: names typed into a prompt are already the user's confirmation,
     /// and the conflict overlay still asks before overwriting anything.
     pub confirm_operations: bool,
+    /// Keep a clean, successful copy/move operation report open until the user
+    /// closes it. Off by default so completed operations do not leave a modal
+    /// behind; failures and operations with skipped items always report.
+    pub confirm_operation_close: bool,
     /// Send a desktop notification when a long or failed file operation ends.
     pub notifications: bool,
     /// Disposition of Millscale's own files after an outgoing drag negotiated a
@@ -458,6 +462,7 @@ impl Default for Config {
             network_visible: true,
             delete_key_permanent: false,
             confirm_operations: false,
+            confirm_operation_close: false,
             notifications: true,
             dnd_move_source: DndMoveSource::Trash,
             window_placement: WindowPlacement::Restore,
@@ -679,6 +684,9 @@ impl Config {
                 "network_visible" => cfg.network_visible = v != "false" && v != "0",
                 "delete_key_permanent" => cfg.delete_key_permanent = v == "true" || v == "1",
                 "confirm_operations" => cfg.confirm_operations = v == "true" || v == "1",
+                "confirm_operation_close" => {
+                    cfg.confirm_operation_close = v == "true" || v == "1";
+                }
                 "notifications" => cfg.notifications = v != "false" && v != "0",
                 "dnd_move_source" => match DndMoveSource::from_key(v) {
                     Some(p) => cfg.dnd_move_source = p,
@@ -874,6 +882,10 @@ impl Config {
         s.push_str(&format!(
             "confirm_operations = {}\n",
             self.confirm_operations
+        ));
+        s.push_str(&format!(
+            "confirm_operation_close = {}\n",
+            self.confirm_operation_close
         ));
         s.push_str(&format!("notifications = {}\n", self.notifications));
         s.push_str(&format!(
@@ -1495,6 +1507,15 @@ mod tests {
         let (got, warns) = Config::load_from(&path);
         assert!(warns.is_empty(), "{warns:?}");
         assert!(got.confirm_operations);
+        assert!(
+            !got.confirm_operation_close,
+            "completed operation reports close by default"
+        );
+        cfg.confirm_operation_close = true;
+        cfg.save_to(&path).unwrap();
+        let (got, warns) = Config::load_from(&path);
+        assert!(warns.is_empty(), "{warns:?}");
+        assert!(got.confirm_operation_close);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
