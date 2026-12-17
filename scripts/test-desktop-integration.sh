@@ -10,5 +10,7 @@ if ! command -v dbus-run-session >/dev/null 2>&1; then
   exit 0
 fi
 
+cargo build --locked -p millscale --bin millscale
+export MILLSCALE_BIN="$PWD/target/debug/millscale"
 exec dbus-run-session -- \
   cargo test --locked -p millscale-gui-lib --test filemanager1 -- --ignored

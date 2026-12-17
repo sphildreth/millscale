@@ -14,9 +14,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ## [Unreleased]
 
-No unreleased product changes are pending. Add new user-visible, packaging or
-security changes here; when the project version moves, put them under a new
-`## [<version>] - <date>` heading in the same change.
+### Added
+
+- **On-demand desktop activation.** The packages install
+  `org.millscale.Millscale.service`, and `millscale --service` runs headless on
+  the session bus until the first desktop request needs a window. It creates no
+  window or decoder workers while idle and exits when its window closes.
+  `millscale --install-filemanager1` enables an explicit, reversible per-user
+  `org.freedesktop.FileManager1` service and masks Nemo's service file;
+  `millscale --uninstall-filemanager1` removes only the files the helper created.
+  Nothing in a package install or scriptlet changes the FileManager1 ownership.
 
 ## [2026.12.16] - 2026-12-16
 

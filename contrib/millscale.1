@@ -1,4 +1,4 @@
-.TH MILLSCALE 1 "2026-12-16" "Millscale 2026.12.16" "User Commands"
+.TH MILLSCALE 1 "2026-12-17" "Millscale 2026.12.16" "User Commands"
 .SH NAME
 millscale \- native multi-pane file manager for X11 and Wayland
 .SH SYNOPSIS
@@ -17,6 +17,13 @@ A desktop or
 launch opens the requested directory in the running instance. A handler launch
 never restores or writes the saved session; forwarded targets open in ephemeral
 tabs.
+.PP
+The packaged
+.B org.millscale.Millscale.service
+can start
+.B millscale --service
+on demand. The service creates the window only when the first request arrives
+and exits when that window closes.
 .SH OPTIONS
 .TP
 .BI "PATH " or " URI"
@@ -39,6 +46,20 @@ Start a separate top-level window instead of forwarding the open.
 .B \-\-new\-tab
 Forward the open into a tab in the running instance (the default for a desktop
 open).
+.TP
+.B \-\-service
+Run headless on the session bus with no window or decoder workers until the
+first request needs a window. The process exits after its last window closes.
+.TP
+.B \-\-install\-filemanager1
+Install the explicit per-user
+.B org.freedesktop.FileManager1
+service file and the user-level mask for Nemo's service file, then exit. This
+does not install a system-wide service file or change the default File Manager.
+.TP
+.B \-\-uninstall\-filemanager1
+Remove only the user files recorded by
+.BR \-\-install\-filemanager1 .
 .TP
 .B \-\-
 End option parsing; every later argument is a path or URI.
@@ -130,6 +151,10 @@ Disposable thumbnail cache.
 .TP
 .I $XDG_DATA_HOME/Trash
 Freedesktop Trash.
+.TP
+.I $XDG_DATA_HOME/dbus-1/services/org.millscale.FileManager1.service
+Optional per-user FileManager1 activation file created by
+.BR \-\-install\-filemanager1 .
 .SH SEE ALSO
 .BR gio (1),
 .BR xdg-open (1),

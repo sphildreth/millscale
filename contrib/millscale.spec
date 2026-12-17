@@ -45,6 +45,8 @@ install -Dm644 contrib/millscale.desktop \
   %{buildroot}%{_datadir}/applications/millscale.desktop
 install -Dm644 contrib/org.millscale.Millscale.metainfo.xml \
   %{buildroot}%{_datadir}/metainfo/org.millscale.Millscale.metainfo.xml
+install -Dm644 contrib/org.millscale.Millscale.service \
+  %{buildroot}%{_datadir}/dbus-1/services/org.millscale.Millscale.service
 install -Dm644 contrib/millscale.1 %{buildroot}%{_mandir}/man1/millscale.1
 for size in 16 24 32 48 64 96 128 256 512; do
   install -Dm644 assets/icons/png/06-app-orange/millscale-$size.png \
@@ -55,6 +57,7 @@ done
 %{_bindir}/millscale
 %{_datadir}/applications/millscale.desktop
 %{_datadir}/metainfo/org.millscale.Millscale.metainfo.xml
+%{_datadir}/dbus-1/services/org.millscale.Millscale.service
 %{_mandir}/man1/millscale.1*
 %{_datadir}/icons/hicolor/*/apps/millscale.png
 %license LICENSE

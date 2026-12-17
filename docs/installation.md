@@ -39,6 +39,9 @@ for development. Optional command-line arguments:
 --mode detailed|thumbs   initial view for new panes
 --sort name|size|date|type  initial sort for new tabs
 --no-session             do not restore the last session
+--service                run headless on the session bus until a request needs a window
+--install-filemanager1   install the explicit per-user FileManager1 activation files
+--uninstall-filemanager1 remove only the files created by --install-filemanager1
 --cache-dir DIR          thumbnail cache directory (default $XDG_CACHE_HOME/millscale/thumbs)
 --cache-mb N             disk cache budget override (256 MiB in the default config)
 --no-cache               disable the persistent thumbnail cache
@@ -83,8 +86,8 @@ Advanced and scripted-run options (not needed for normal browsing):
 ## Opening folders from the desktop
 
 See [`desktop-integration.md`](desktop-integration.md) for choosing Millscale
-as the File Manager, the launch contract, the single-instance behaviour and the
-FileManager1/Nemo limitation.
+as the File Manager, the launch contract, on-demand D-Bus activation, the
+per-user FileManager1 switch and the Nemo coexistence rules.
 
 ## Desktop entry and packaging (optional)
 

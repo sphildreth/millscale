@@ -94,6 +94,11 @@ pub struct Args {
     pub new_window: bool,
     /// True when this process was started to handle a desktop open.
     pub handler: bool,
+    /// Headless D-Bus activation mode (ADR-0031).
+    pub service: bool,
+    /// Explicit per-user FileManager1 enable/disable helpers (ADR-0031).
+    pub install_filemanager1: bool,
+    pub uninstall_filemanager1: bool,
     /// Scripted input sequence for UI event-path verification (test harness).
     pub script: Vec<ScriptStep>,
     pub script_log: Option<PathBuf>,
@@ -194,6 +199,9 @@ impl Default for Args {
             select_arg: None,
             new_window: false,
             handler: false,
+            service: false,
+            install_filemanager1: false,
+            uninstall_filemanager1: false,
             script: Vec::new(),
             script_log: None,
             xdnd_drag: None,
@@ -351,6 +359,9 @@ pub fn parse_args() -> Args {
                 a.select_arg = val().map(|v| IpcArg::from_text(&v));
             }
             "--new-window" => a.new_window = true,
+            "--service" => a.service = true,
+            "--install-filemanager1" => a.install_filemanager1 = true,
+            "--uninstall-filemanager1" => a.uninstall_filemanager1 = true,
             // Forwarding is the default for an external open. The flag is
             // accepted so desktop Actions can be explicit.
             "--new-tab" => {}
@@ -370,6 +381,24 @@ pub fn parse_args() -> Args {
             }
             _ => a.open_args.push(IpcArg::from_text(&k)),
         }
+    }
+    if a.install_filemanager1 && a.uninstall_filemanager1 {
+        eprintln!(
+            "millscale: --install-filemanager1 and --uninstall-filemanager1 are mutually exclusive"
+        );
+        std::process::exit(2);
+    }
+    let helper = a.install_filemanager1 || a.uninstall_filemanager1;
+    if (a.service || helper) && (a.select_arg.is_some() || !a.open_args.is_empty() || a.new_window)
+    {
+        eprintln!(
+            "millscale: --service and the FileManager1 helper options cannot be combined with a window or open target"
+        );
+        std::process::exit(2);
+    }
+    if helper && a.service {
+        eprintln!("millscale: --service cannot be combined with the FileManager1 helper options");
+        std::process::exit(2);
     }
     if a.select_arg.is_some() || !a.open_args.is_empty() {
         // This process was started to handle an external open. It must not
@@ -689,6 +718,9 @@ usage: millscale [options] [PATH|URI]...
   --select PATH            open the parent and select PATH
   --new-window             start a separate window instead of forwarding
   --new-tab                forward into a tab (default for a desktop open)
+  --service                run headless on the session bus until a request needs a window
+  --install-filemanager1   install the explicit per-user FileManager1 activation files
+  --uninstall-filemanager1 remove only the files created by --install-filemanager1
   --                       end option parsing; the rest are paths
   --left DIR --right DIR   initial directories (overrides the saved session)
   --w N --h N              initial window size (default 1600x1000)
@@ -2524,8 +2556,13 @@ impl App {
                 Err(e) => eprintln!("millscale: cannot open script log {}: {e}", path.display()),
             }
         }
-        if service.is_some() {
-            app.ipc = service;
+        if let Some(service) = service {
+            // The service may have been acquired before the window existed so
+            // its first request could create this window. Install the real
+            // event-loop waker now that the window is available.
+            let waker = app.x.waker();
+            service.set_notify(std::sync::Arc::new(move || waker.wake()));
+            app.ipc = Some(service);
         } else {
             let waker = app.x.waker();
             let notify: crate::platform::Notify = std::sync::Arc::new(move || waker.wake());

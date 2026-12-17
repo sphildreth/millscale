@@ -16,6 +16,7 @@ control="$root/contrib/debian/control"
 rm -rf "$stage" "$dist"
 mkdir -p "$stage/DEBIAN" "$stage/usr/bin" \
   "$stage/usr/share/applications" "$stage/usr/share/metainfo" \
+  "$stage/usr/share/dbus-1/services" \
   "$stage/usr/share/man/man1" \
   "$stage/usr/share/icons/hicolor" \
   "$stage/usr/share/doc/millscale" "$dist"
@@ -23,6 +24,8 @@ install -m755 "$binary" "$stage/usr/bin/millscale"
 install -m644 contrib/millscale.desktop "$stage/usr/share/applications/millscale.desktop"
 install -m644 contrib/org.millscale.Millscale.metainfo.xml \
   "$stage/usr/share/metainfo/org.millscale.Millscale.metainfo.xml"
+install -m644 contrib/org.millscale.Millscale.service \
+  "$stage/usr/share/dbus-1/services/org.millscale.Millscale.service"
 install -m644 contrib/millscale.1 "$stage/usr/share/man/man1/millscale.1"
 gzip -9n "$stage/usr/share/man/man1/millscale.1"
 for size in 16 24 32 48 64 96 128 256 512; do

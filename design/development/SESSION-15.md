@@ -135,3 +135,41 @@ ADR-0031, ADR-0032 and ADR-0033 were accepted on 2026-12-17. Proceed with:
 Each implementation phase must update `CHANGELOG.md` under `[Unreleased]`,
 `docs/` and `design/development/ACCEPTANCE-MATRIX.md`, and run the pre-commit
 gate before its commit.
+
+## 7. Workstream 1 implementation (2026-12-17)
+
+Approved by ADR-0031 and implemented as one cohesive change:
+
+- `--service` in `main.rs`/`app.rs`: a pre-window service bootstrap acquires
+  `org.millscale.Millscale` and FileManager1 with `DoNotQueue`, blocks on the
+  service channel until the first request, then constructs the GUI with handler
+  semantics. A primary exits when its window closes; a FileManager1-only
+  forwarder forwards to the primary and exits without creating a window.
+- `ipc.rs` adds the service role, a notifier slot installed after the window is
+  constructed, and the per-user `--install-filemanager1` /
+  `--uninstall-filemanager1` helpers with conflict refusal, a creation marker and
+  rollback. The helpers never touch a system directory and are never called by a
+  package scriptlet.
+- `App::new_with_ipc` installs the event-loop waker on a pre-acquired service.
+- `contrib/org.millscale.Millscale.service` is installed by the RPM spec and
+  Debian build script. No package installs a system-wide FileManager1 service.
+- `docs/desktop-integration.md`, `docs/installation.md`, `contrib/millscale.1` and
+  `CHANGELOG.md` describe the new modes and the explicit FileManager1 switch.
+- Tests: three helper unit tests plus four private-bus integration tests
+  (`filemanager1_methods_publish_the_expected_launch`,
+  `cold_activation_serves_own_name_and_filemanager1`,
+  `idle_service_has_no_decoder_workers_before_a_request` and
+  `filemanager1_forwarder_does_not_replace_a_primary_millscale`). The
+  desktop-integration script now builds the binary and passes
+  `MILLSCALE_BIN`; observed `test result: ok. 4 passed; 0 failed`.
+
+Observed on 2026-12-17: `bash scripts/test-desktop-integration.sh` → 4 passed,
+0 failed, 1.18 s. `python3 scripts/do-precheck.py` → 11/11 gates, 943 tests
+passed. `bash scripts/check-packaging-rpm.sh` inside a disposable Fedora 45
+container, using a source tarball built from the staged tree → `check-packaging-rpm:
+PASS`. The DEB built by `scripts/build-deb.sh` contains
+`usr/share/dbus-1/services/org.millscale.Millscale.service`.
+
+Not verified here: live Cinnamon Preferred Applications selection, a real Nemo
+coexistence session, a real user-bus activation, and the window-close lifecycle
+with a real display. Those remain on the Fedora 45 Cinnamon checklist.
