@@ -1,0 +1,136 @@
+# Session 15 — Fedora 45 Cinnamon default-file-manager parity, Phase 0
+
+Date: 2026-12-17. Base commit: `436b2c9` (release 2026.12.16). Reference target:
+Fedora 45, Cinnamon, X11, with Wayland parity where the platform exposes it.
+Maintainer instruction: close the remaining integration, URI, desktop-parity and
+verification/deployment gaps so Millscale can replace Nemo as the default file
+manager, following the repository ADR policy.
+
+This is the Phase 0 audit and decision record. **No production code, packaging,
+CLI flag, service file, desktop handler, verification script or checklist was
+implemented in this phase.** ADR-0031, ADR-0032 and ADR-0033 are Proposed and
+await maintainer acceptance. The goal was paused before unapproved architectural
+changes, as the repository contract requires.
+
+## 1. Documents and records reviewed
+
+Read before editing:
+
+- `AGENTS.md`, `README.md`, `CHANGELOG.md`;
+- `design/PRD.md`, `design/SPEC.md`, `design/IMPLEMENTATION.md`,
+  `design/PERFORMANCE.md`;
+- `design/development/ACCEPTANCE-MATRIX.md`;
+- `design/adr/README.md`, `design/adr/0000-template.md`;
+- ADR-0004, ADR-0006, ADR-0008, ADR-0009, ADR-0012, ADR-0013, ADR-0014, ADR-0015,
+  ADR-0018, ADR-0019, ADR-0024, ADR-0027 and the current index.
+
+Source reviewed for the assessment: `crates/millscale-gui/src/{main,app,ipc,model,ops,render,x11,wayland,platform,gvfs,recents,devices,mounts,work}.rs`,
+`crates/millscale-gui-lib/tests/filemanager1.rs`, `contrib/millscale.desktop`,
+`contrib/millscale.spec`, `scripts/build-deb.sh`,
+`scripts/test-desktop-integration.sh` and `scripts/check-packaging-rpm.sh`.
+
+## 2. Architectural impact assessment by workstream
+
+| Workstream | Affected crates/boundaries | Requirements and ADRs reviewed | Decision classification | ADR required? | Conflict / approval status | Planned verification |
+|---|---|---|---|---|---|---|
+| 1. D-Bus activation and headless service | `main` startup, `ipc` service, `App` window/worker construction; packaging service files; `docs/` | MS-23b/MS-23c; ADR-0027 (accepted), ADR-0004, ADR-0006, ADR-0008, ADR-0013, ADR-0019 | `new` — service lifecycle and a per-user FileManager1 opt-in are not authorized by ADR-0027 | Yes, ADR-0031 | Proposed; ADR-0027-C04 (`DoNotQueue`) preserved, no package-wide FileManager1 name, no `%post` action | Private-bus cold activation, idle worker/window check, `DoNotQueue` conflict, helper round-trip, lifecycle re-activation, full gate |
+| 2. Virtual URI schemes and browseable Trash | `ipc` classification, tab model, worker requests, Trash engine calls, sidebar/rendering, desktop entry, packaging | MS-23, R23, R24; ADR-0027 (accepted), ADR-0012 (accepted), ADR-0009, ADR-0014, ADR-0024, ADR-0008, ADR-0004/0006, ADR-0019 | `new` — the accepted launch grammar rejects non-local schemes and ADR-0012 requires an approval gate for the unmounted-URI helper; ADR-0027 documents the Trash overlay | Yes, ADR-0032; amends ADR-0027 and ADR-0012 | Proposed; credential policy, ADR-0009 deletion policy and ADR-0014 confirmation stay unchanged | URI/secret/unsupported-scheme unit tests, headless virtual-tab tests with temporary roots, Trash restore/delete/empty tests, worker timeout/argv tests, desktop validation |
+| 3. Window-system and desktop interaction parity | X11 source state machine, platform event interface, shared disposal plan; Wayland `xdg-activation-v1` implementation; docs | ADR-0027 (Wayland activation token/raise), ADR-0015 (accepted; X11 provision 5 says Copy-only), ADR-0009, ADR-0014, ADR-0004, ADR-0019 | Wayland raise: `none` (implementation of ADR-0027's accepted token/raise intent). X11 Move: `new`/`amending` ADR-0015 | Yes for X11 Move, ADR-0033; no ADR for the Wayland raise and the Cinnamon desktop-icon documentation | Proposed; default Trash and explicit permanent opt-in preserved; incoming drags remain Copy-only | Wayland activation token/fallback tests; X11 XDND state-machine tests and independent-peer harness for Copy/Move/failure/cancel; live Cinnamon drag in the manual checklist |
+| 4. Fedora 45 verification, packaging ergonomics and matrix hygiene | `scripts/`, `design/development/` checklist, packaging docs; no new product architecture | ADR-0019, ADR-0026, Fedora 45 Cinnamon requirements | `none` for the verification harness/checklist/deployment docs; IME follow-up is a separate decision requiring its own ADR if implemented | No ADR for scripts/docs; IME scope recorded as MS-213 follow-up | Pending workstream 1–3 implementation before the end-to-end script can exercise them | Script under a private bus/temp XDG roots; manual checklist; `repro-rpm`/`check-packaging-rpm`; IME remains explicitly unimplemented |
+
+## 3. Proposed decisions
+
+- [ADR-0031](../adr/0031-dbus-activation-and-headless-service.md) —
+  `--service` mode, packaged `org.millscale.Millscale.service`, and the explicit
+  per-user FileManager1 switch. It amends ADR-0027's service lifecycle.
+- [ADR-0032](../adr/0032-virtual-locations-and-trash-tab.md) —
+  accepted file-manager URI locations, worker-backed remote GVFS/device launch,
+  and the browseable Trash tab. It amends ADR-0027's launch grammar and ADR-0012's
+  unmounted-URI provision.
+- [ADR-0033](../adr/0033-x11-drag-move-negotiation.md) — outgoing X11
+  `XdndActionMove` negotiation gated on `XdndFinished(success, Move)`, using the
+  existing Trash-default/opt-in-permanent disposal. It amends ADR-0015 provision 5.
+
+The single index in `design/adr/README.md` is updated. ADR-0027 records the two
+proposed amendments and its qualification notes that they are not yet binding.
+ADR-0012 and ADR-0015 are legacy records; their reciprocal amendment links will
+be added when their proposed successors are accepted.
+
+Approval status: **pending maintainer decision.** No agent acceptance is claimed,
+and the instruction to implement the workstream is not treated as acceptance of
+these specific decisions.
+
+## 4. IME follow-up scope (not implemented)
+
+IME support is not claimed and the existing `TEXT-*` matrix rows remain partial.
+The workstream requirement allows documenting the exact scope instead of a
+partial implementation; that is what this phase does. A separate backlog item,
+MS-213, records it in `design/ROADMAP.md`.
+
+What a future implementation would cover:
+
+- **X11:** text-field input through a pure-Rust IME path — preferably an IBus
+  D-Bus input context (`org.freedesktop.IBus`) using the existing `zbus`
+  dependency, or an XIM protocol client if a later compatibility review selects
+  it. It must route key events to the context, display preedit and commit text in
+  Millscale's own text fields, tell the input method the cursor rectangle, enable
+  the context only while a Millscale text field has focus, and keep candidate
+  windows owned by the IME/desktop. No C/C++ IM library or FFI wrapper is
+  permitted.
+- **Wayland:** bind `zwp_text_input_manager_v3`/`zwp_text_input_v3` through
+  `smithay-client-toolkit`/wayland-protocols and handle enable/disable,
+  `preedit_string`, `commit_string`, `delete_surrounding_text` and cursor
+  rectangle events for Millscale text fields. No C library or XWayland path is
+  introduced.
+- **Both:** consistent behaviour for path entry, rename/new-name fields, searches,
+  dialogs and text editors; preedit must not be treated as committed text or
+  stored in config; shortcuts must not steal IME keys; failures fall back to
+  ordinary key input and are reported without blocking the UI thread.
+- **Out of scope for the first item:** rendering or positioning candidate
+  windows, IME configuration UI, full bidi editing, and changing the existing
+  shaping/localization behavior.
+
+The work needs its own architectural record before production code because it
+adds a platform input interface and changes the text-field event architecture.
+Until then the matrix stays explicit: IME preedit/commit is not implemented.
+
+## 5. Verification performed in this phase
+
+Phase 0 changes only ADR and planning records. The commands run and their observed
+results:
+
+- `python3 scripts/adr-check.py` → `adr-check: OK — 33 records (17 legacy, 16
+  templated); index complete`.
+- `python3 scripts/do-precheck.py` → `PASS: Millscale pre-commit gate (11/11
+  gates) in 146.5s.` with `locked tests: 937 tests passed` and `release build:
+  release binaries built` (final rerun after the documentation-only verification
+  notes were appended).
+- `bash scripts/test-desktop-integration.sh` → the existing
+  `filemanager1_methods_publish_the_expected_launch` test passed:
+  `test result: ok. 1 passed; 0 failed; 0 ignored`.
+- `bash scripts/check-packaging-rpm.sh` inside a disposable `fedora:latest`
+  (Fedora 45) container with the current pre-commit source tarball →
+  `check-packaging-rpm: PASS (/work/target/package-rpm/RPMS/x86_64/millscale-2026.12.16-1.fc45.x86_64.rpm)`;
+  RPM `%check` ran `desktop-file-validate` and `appstreamcli validate --no-net`
+  (validation successful, one pedantic note). The package payload was unchanged
+  by these docs/ADR edits.
+
+The live Fedora 45 Cinnamon Preferred Applications, Nemo coexistence, USB/MTP,
+SMB/SFTP keyring, `pkexec`, notification, IME and Wayland activation checks are
+**not** verified here. They remain for the manual checklist to be added in
+workstream 4.
+
+## 6. Next action
+
+Pause for maintainer review of ADR-0031, ADR-0032 and ADR-0033. After acceptance:
+
+1. implement Workstream 1 with the private-bus tests and packaging changes;
+2. implement Workstream 2 with virtual-tab/Trash tests using temporary roots;
+3. implement Workstream 3 (Wayland activation under ADR-0027, X11 Move under
+   ADR-0033);
+4. implement Workstream 4's verification script, manual checklist, deployment
+   docs, matrix updates and the IME follow-up record.
+
+Each implementation phase must update `CHANGELOG.md` under `[Unreleased]`,
+`docs/` and `design/development/ACCEPTANCE-MATRIX.md`, and run the pre-commit
+gate before its commit.

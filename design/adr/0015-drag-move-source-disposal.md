@@ -5,6 +5,7 @@
 - Related: ADR 0009 (Trash and deletion policy), ADR 0014 (opt-in confirmation), ADR 0004 (safety), MS-201, MS-203b, MS-207
 - Amends: ADR 0009 (scope: drag-triggered disposal) and ROADMAP MS-203b
 - Supersedes: none
+- Proposed amendment: ADR 0033 (pending acceptance) replaces provision 5 (X11 stays Copy-only at the source) with negotiated XdndActionMove. This record remains binding until that proposal is accepted.
 
 ## Context
 

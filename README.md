@@ -255,7 +255,8 @@ yet, so build from source or use the unsigned release assets.
   [performance contract](design/PERFORMANCE.md)
 - [Daily-driver requirements reconciliation](design/REQUIREMENTS-RECONCILIATION.md)
   (gap analysis, proposed backlog and open decisions; no implementation)
-- [Session 14 record](design/development/SESSION-14.md),
+- [Session 15 record](design/development/SESSION-15.md),
+  [Session 14 record](design/development/SESSION-14.md),
   [Session 03 record](design/development/SESSION-03.md),
   [Session 02](design/development/SESSION-02.md) and
   [Session 01](design/development/SESSION-01.md)

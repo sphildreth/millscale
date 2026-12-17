@@ -154,6 +154,7 @@ P0 means milestone blocker, not permission to implement out of order. No new iss
 | MS-210 | P2 M4 | Explicit custom actions | Argv templates with path placeholders, validation, no shell and no plugin runtime; extends MS-401 |
 | MS-211 | P2 M4 | Custom Open With items | Millscale-local installed-application pins and shell-free command templates; chooser add/manage, application picker, scope, atomic bounded catalogue (ADR 0029) |
 | MS-212 | P2 M4 | Completed operation report policy | Auto-close clean successful copy/move reports by default; opt-in close confirmation; failures and skips always remain (ADR 0030) |
+| MS-213 | P2 M4 | Input-method (IME) preedit and commit | Pure-Rust X11 IBus/XIM and Wayland `zwp_text_input_v3` support for Millscale text fields; no C libraries, no candidate-window rendering; requires its own ADR before implementation |
 | MS-115 | P1 M4 | Recursive find and content search | Simple and advanced overlay; files, directories and file contents; bounded cancellable worker; measured search times; no UI-thread filesystem I/O |
 | MS-301 | P0 M4 | Release packaging and readiness | RPM, reproducible builds, documented dependencies, license notices, daily-driver and endurance signoff |
 | MS-401 | P2 Later | Optional external actions | Explicit argv-based user action only; no plugins on browsing hot path |
@@ -453,3 +454,25 @@ unticked and are annotated there because this pass did not re-run them.
 - [x] `docs/search.md` documents simple and advanced use, activation, privacy and
       every bound/limit; `docs/keyboard-shortcuts.md`, `docs/getting-started.md`
       and the README no longer claim that no recursive search exists.
+
+### MS-213 — Input-method (IME) preedit and commit (P2 M4; proposed follow-up)
+
+- [ ] X11 text fields use a pure-Rust IME path (preferably an IBus D-Bus input
+      context through the existing `zbus`, or XIM if a compatibility review selects
+      it), with preedit/commit display, cursor-rectangle updates and enable/disable
+      tied to text-field focus. No C/C++ IM library or FFI wrapper.
+- [ ] Wayland text fields bind `zwp_text_input_manager_v3`/`zwp_text_input_v3`
+      through `smithay-client-toolkit`/wayland-protocols and handle enable/disable,
+      preedit, commit, surrounding-text deletion and cursor-rectangle events.
+- [ ] Behaviour covers path entry, rename/new-name fields, searches, dialogs and
+      text editors. Preedit is never committed to configuration or treated as
+      file identity; shortcuts do not steal IME keys; a missing/failed IME path
+      falls back to ordinary key input and reports without blocking the UI thread.
+- [ ] Candidate-window rendering/positioning, IME configuration UI, full bidi
+      editing and changes to the existing shaping/localization are out of scope for
+      this item.
+- [ ] A separate ADR is required before implementation because this adds a platform
+      input interface and changes the text-field event architecture. The exact
+      scope and current absence are recorded in
+      [`development/SESSION-15.md`](development/SESSION-15.md); the `TEXT-*` matrix
+      rows remain partial until the work is implemented and verified.

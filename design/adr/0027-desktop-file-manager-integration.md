@@ -26,14 +26,16 @@ status_reference: "Direct maintainer instruction to complete the Post-alpha hard
 supersedes: []
 superseded_by: []
 amends: []
-amended_by: []
+amended_by:
+  - ADR-0031
+  - ADR-0032
 refines: []
 related_adrs:
   - ADR-0008
   - ADR-0012
   - ADR-0019
 legacy_ids: []
-qualification: "Accepted 2026-12-09; launch contract, D-Bus single instance, FileManager1 and desktop metadata implemented and verified by unit tests plus a private-bus integration test. X11 activation is implemented; Wayland activation depends on the compositor's xdg-activation support and the caller-supplied token."
+qualification: "Accepted 2026-12-09; launch contract, D-Bus single instance, FileManager1 and desktop metadata implemented and verified by unit tests plus a private-bus integration test. X11 activation is implemented; Wayland activation depends on the compositor's xdg-activation support and the caller-supplied token. Amendments ADR-0031 and ADR-0032 are Proposed and do not change this record until accepted."
 ---
 
 # ADR 0027 — Desktop file-manager integration: launch contract, single instance and FileManager1
@@ -285,6 +287,14 @@ round trip.
   `contrib/millscale.desktop`, `contrib/millscale.spec`,
   `docs/installation.md`, `design/development/ACCEPTANCE-MATRIX.md`.
 - Cinnamon `cs_default.py:72` (Preferred Applications row).
+
+Proposed amendments (not yet accepted and not part of the binding decision above):
+
+- [ADR-0031](0031-dbus-activation-and-headless-service.md) — on-demand D-Bus activation,
+  a headless `--service` mode and an explicit per-user FileManager1 switch.
+- [ADR-0032](0032-virtual-locations-and-trash-tab.md) — virtual-location launches
+  and a browseable Trash tab, extending the accepted URI contract beyond local
+  `file://` and the Trash overlay.
 
 ## 13. Decision authority and lifecycle history
 
