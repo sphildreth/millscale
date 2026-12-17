@@ -4,7 +4,7 @@
 - Date: 2026-11-28
 - Related: R24, MS-208, MS-209, MS-032, MS-040, ADR 0001, ADR 0004
 - Supersedes: none
-- Proposed amendment: ADR 0032 (pending acceptance) adds an explicit-launch URI route to the existing GVFS mount helper; see §3. This record remains binding until that proposal is accepted.
+- Amended by: ADR 0032 (accepted 2026-12-17) adds an explicit-launch URI route to the existing GVFS mount helper; see §3.
 
 ## Context
 

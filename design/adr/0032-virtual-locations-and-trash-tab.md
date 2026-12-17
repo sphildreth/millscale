@@ -1,7 +1,7 @@
 ---
 id: ADR-0032
 title: "Virtual-location tabs, desktop URI launch and a browseable Trash listing"
-status: Proposed
+status: Accepted
 record_kind: decision
 scope: cross-component
 components:
@@ -18,13 +18,13 @@ categories:
 summary: "Accept file-manager URI locations and GVFS-backed remote launches as typed virtual tabs, and replace the Trash overlay with a browseable virtual Trash listing that preserves the deletion policy"
 date_recorded: "2026-12-17"
 date_proposed: "2026-12-17"
-date_accepted: null
+date_accepted: "2026-12-17"
 date_rejected: null
 date_superseded: null
-decision_authority: null
-decision_reference: null
-status_authority: null
-status_reference: null
+decision_authority: "Steven Hildreth (maintainer)"
+decision_reference: "Explicit approval of ADR-0032 in the DSH session, 2026-12-17"
+status_authority: "Steven Hildreth (maintainer)"
+status_reference: "Explicit maintainer approval of ADR-0032 in the DSH session, 2026-12-17"
 supersedes: []
 superseded_by: []
 amends:
@@ -41,7 +41,7 @@ related_adrs:
   - ADR-0019
   - ADR-0024
 legacy_ids: []
-qualification: "Proposed 2026-12-17; awaits maintainer acceptance. No production code has been added. Acceptance is required before virtual-location tabs, remote URI launch routing, the Trash tab or new desktop scheme handlers are implemented."
+qualification: "Accepted 2026-12-17 by explicit maintainer approval in the DSH session; implementation pending."
 ---
 
 # ADR 0032 — Virtual-location tabs, desktop URI launch and a browseable Trash listing
@@ -431,19 +431,19 @@ they belong to the Fedora 45 Cinnamon manual checklist and are not claimed here.
 
 | Date | Event | Authority | Reference / explanation |
 |---|---|---|---|
-| 2026-12-17 | Proposed | Coding agent | Phase 0 architectural impact assessment for the virtual-location and browseable-Trash workstream. The proposal is the approval request; no acceptance is claimed. |
+| 2026-12-17 | Proposed | Coding agent | Phase 0 architectural impact assessment for the virtual-location and browseable-Trash workstream. |
+| 2026-12-17 | Accepted | Steven Hildreth (maintainer) | Explicit maintainer approval of ADR-0032 in the DSH session; the constraints in §6 become binding. |
 
-The maintainer or an expressly delegated authority must accept or reject this
-record before production code for the URI routing, virtual tabs or Trash tab is
-landed. A general instruction to implement the workstream is not treated as
-acceptance of these specific decisions.
+Steven Hildreth accepted this record on 2026-12-17. Production code for the URI
+routing, virtual tabs and Trash tab may now land within the constraints in §6;
+the record remains binding unless amended or superseded.
 
 ## 14. As-built reconstruction and outstanding decisions
 
 This is not an as-built reconstruction. No production code, tab model, scheme
-handler or test has been added by this proposal.
+handler or test has been added yet.
 
-Outstanding decisions for acceptance:
+Outstanding implementation decisions:
 
 - the proposed default Recent cap (1,000) and the proposed desktop-entry scheme
   registration list;

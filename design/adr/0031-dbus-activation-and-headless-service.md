@@ -1,7 +1,7 @@
 ---
 id: ADR-0031
 title: "D-Bus activation, a headless service mode and an explicit FileManager1 opt-in"
-status: Proposed
+status: Accepted
 record_kind: decision
 scope: cross-component
 components:
@@ -16,13 +16,13 @@ categories:
 summary: "Start Millscale on demand through a windowless --service mode with packaged org.millscale.Millscale activation and a reversible per-user FileManager1 switch"
 date_recorded: "2026-12-17"
 date_proposed: "2026-12-17"
-date_accepted: null
+date_accepted: "2026-12-17"
 date_rejected: null
 date_superseded: null
-decision_authority: null
-decision_reference: null
-status_authority: null
-status_reference: null
+decision_authority: "Steven Hildreth (maintainer)"
+decision_reference: "Explicit approval of ADR-0031 in the DSH session, 2026-12-17"
+status_authority: "Steven Hildreth (maintainer)"
+status_reference: "Explicit maintainer approval of ADR-0031 in the DSH session, 2026-12-17"
 supersedes: []
 superseded_by: []
 amends:
@@ -36,7 +36,7 @@ related_adrs:
   - ADR-0013
   - ADR-0019
 legacy_ids: []
-qualification: "Proposed 2026-12-17; awaits maintainer acceptance. No production code, service file, helper or CLI flag has been added. Acceptance is required before --service, D-Bus activation files or the per-user FileManager1 switch are implemented."
+qualification: "Accepted 2026-12-17 by explicit maintainer approval in the DSH session; implementation pending."
 ---
 
 # ADR 0031 — D-Bus activation, a headless service mode and an explicit FileManager1 opt-in
@@ -346,19 +346,19 @@ claim those results.
 
 | Date | Event | Authority | Reference / explanation |
 |---|---|---|---|
-| 2026-12-17 | Proposed | Coding agent | Phase 0 architectural impact assessment for the Fedora 45 Cinnamon default-file-manager parity workstream. The proposal is the approval request; no acceptance is claimed. |
+| 2026-12-17 | Proposed | Coding agent | Phase 0 architectural impact assessment for the Fedora 45 Cinnamon default-file-manager parity workstream. |
+| 2026-12-17 | Accepted | Steven Hildreth (maintainer) | Explicit maintainer approval of ADR-0031 in the DSH session; the constraints in §6 become binding. |
 
-The maintainer or an expressly delegated authority must accept or reject this
-record before production code for the service mode, service files or helper is
-landed. The existing instruction to implement the workstream is not treated as
-acceptance of this specific architecture.
+Steven Hildreth accepted this record on 2026-12-17. Production code for the service
+mode, service files and helper may now land within the constraints in §6; the
+record remains binding unless amended or superseded.
 
 ## 14. As-built reconstruction and outstanding decisions
 
 This is not an as-built reconstruction. No production code, service file, helper
-or test has been added by this proposal.
+or test has been added yet.
 
-Outstanding decisions for acceptance:
+Outstanding implementation decisions:
 
 - whether the per-user FileManager1 switch is a CLI flag (proposed) or a separate
   documented shell helper;

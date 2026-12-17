@@ -8,9 +8,9 @@ manager, following the repository ADR policy.
 
 This is the Phase 0 audit and decision record. **No production code, packaging,
 CLI flag, service file, desktop handler, verification script or checklist was
-implemented in this phase.** ADR-0031, ADR-0032 and ADR-0033 are Proposed and
-await maintainer acceptance. The goal was paused before unapproved architectural
-changes, as the repository contract requires.
+implemented in Phase 0.** ADR-0031, ADR-0032 and ADR-0033 were proposed and then
+explicitly accepted by the maintainer on 2026-12-17 in the DSH session. The
+implementation phases may now proceed within the accepted constraints.
 
 ## 1. Documents and records reviewed
 
@@ -33,9 +33,9 @@ Source reviewed for the assessment: `crates/millscale-gui/src/{main,app,ipc,mode
 
 | Workstream | Affected crates/boundaries | Requirements and ADRs reviewed | Decision classification | ADR required? | Conflict / approval status | Planned verification |
 |---|---|---|---|---|---|---|
-| 1. D-Bus activation and headless service | `main` startup, `ipc` service, `App` window/worker construction; packaging service files; `docs/` | MS-23b/MS-23c; ADR-0027 (accepted), ADR-0004, ADR-0006, ADR-0008, ADR-0013, ADR-0019 | `new` — service lifecycle and a per-user FileManager1 opt-in are not authorized by ADR-0027 | Yes, ADR-0031 | Proposed; ADR-0027-C04 (`DoNotQueue`) preserved, no package-wide FileManager1 name, no `%post` action | Private-bus cold activation, idle worker/window check, `DoNotQueue` conflict, helper round-trip, lifecycle re-activation, full gate |
-| 2. Virtual URI schemes and browseable Trash | `ipc` classification, tab model, worker requests, Trash engine calls, sidebar/rendering, desktop entry, packaging | MS-23, R23, R24; ADR-0027 (accepted), ADR-0012 (accepted), ADR-0009, ADR-0014, ADR-0024, ADR-0008, ADR-0004/0006, ADR-0019 | `new` — the accepted launch grammar rejects non-local schemes and ADR-0012 requires an approval gate for the unmounted-URI helper; ADR-0027 documents the Trash overlay | Yes, ADR-0032; amends ADR-0027 and ADR-0012 | Proposed; credential policy, ADR-0009 deletion policy and ADR-0014 confirmation stay unchanged | URI/secret/unsupported-scheme unit tests, headless virtual-tab tests with temporary roots, Trash restore/delete/empty tests, worker timeout/argv tests, desktop validation |
-| 3. Window-system and desktop interaction parity | X11 source state machine, platform event interface, shared disposal plan; Wayland `xdg-activation-v1` implementation; docs | ADR-0027 (Wayland activation token/raise), ADR-0015 (accepted; X11 provision 5 says Copy-only), ADR-0009, ADR-0014, ADR-0004, ADR-0019 | Wayland raise: `none` (implementation of ADR-0027's accepted token/raise intent). X11 Move: `new`/`amending` ADR-0015 | Yes for X11 Move, ADR-0033; no ADR for the Wayland raise and the Cinnamon desktop-icon documentation | Proposed; default Trash and explicit permanent opt-in preserved; incoming drags remain Copy-only | Wayland activation token/fallback tests; X11 XDND state-machine tests and independent-peer harness for Copy/Move/failure/cancel; live Cinnamon drag in the manual checklist |
+| 1. D-Bus activation and headless service | `main` startup, `ipc` service, `App` window/worker construction; packaging service files; `docs/` | MS-23b/MS-23c; ADR-0027 (accepted), ADR-0004, ADR-0006, ADR-0008, ADR-0013, ADR-0019 | `new` — service lifecycle and a per-user FileManager1 opt-in are not authorized by ADR-0027 | Yes, ADR-0031 | Accepted 2026-12-17; ADR-0027-C04 (`DoNotQueue`) preserved, no package-wide FileManager1 name, no `%post` action | Private-bus cold activation, idle worker/window check, `DoNotQueue` conflict, helper round-trip, lifecycle re-activation, full gate |
+| 2. Virtual URI schemes and browseable Trash | `ipc` classification, tab model, worker requests, Trash engine calls, sidebar/rendering, desktop entry, packaging | MS-23, R23, R24; ADR-0027 (accepted), ADR-0012 (accepted), ADR-0009, ADR-0014, ADR-0024, ADR-0008, ADR-0004/0006, ADR-0019 | `new` — the accepted launch grammar rejects non-local schemes and ADR-0012 requires an approval gate for the unmounted-URI helper; ADR-0027 documents the Trash overlay | Yes, ADR-0032; amends ADR-0027 and ADR-0012 | Accepted 2026-12-17; credential policy, ADR-0009 deletion policy and ADR-0014 confirmation stay unchanged | URI/secret/unsupported-scheme unit tests, headless virtual-tab tests with temporary roots, Trash restore/delete/empty tests, worker timeout/argv tests, desktop validation |
+| 3. Window-system and desktop interaction parity | X11 source state machine, platform event interface, shared disposal plan; Wayland `xdg-activation-v1` implementation; docs | ADR-0027 (Wayland activation token/raise), ADR-0015 (accepted; X11 provision 5 says Copy-only), ADR-0009, ADR-0014, ADR-0004, ADR-0019 | Wayland raise: `none` (implementation of ADR-0027's accepted token/raise intent). X11 Move: `new`/`amending` ADR-0015 | Yes for X11 Move, ADR-0033; no ADR for the Wayland raise and the Cinnamon desktop-icon documentation | Accepted 2026-12-17; default Trash and explicit permanent opt-in preserved; incoming drags remain Copy-only | Wayland activation token/fallback tests; X11 XDND state-machine tests and independent-peer harness for Copy/Move/failure/cancel; live Cinnamon drag in the manual checklist |
 | 4. Fedora 45 verification, packaging ergonomics and matrix hygiene | `scripts/`, `design/development/` checklist, packaging docs; no new product architecture | ADR-0019, ADR-0026, Fedora 45 Cinnamon requirements | `none` for the verification harness/checklist/deployment docs; IME follow-up is a separate decision requiring its own ADR if implemented | No ADR for scripts/docs; IME scope recorded as MS-213 follow-up | Pending workstream 1–3 implementation before the end-to-end script can exercise them | Script under a private bus/temp XDG roots; manual checklist; `repro-rpm`/`check-packaging-rpm`; IME remains explicitly unimplemented |
 
 ## 3. Proposed decisions
@@ -56,9 +56,10 @@ proposed amendments and its qualification notes that they are not yet binding.
 ADR-0012 and ADR-0015 are legacy records; their reciprocal amendment links will
 be added when their proposed successors are accepted.
 
-Approval status: **pending maintainer decision.** No agent acceptance is claimed,
-and the instruction to implement the workstream is not treated as acceptance of
-these specific decisions.
+Approval status: **accepted 2026-12-17 by Steven Hildreth (maintainer)** through
+explicit approval of each record in the DSH session. The acceptance is recorded
+in each ADR's lifecycle history and in the ADR index. No agent accepted its own
+proposal.
 
 ## 4. IME follow-up scope (not implemented)
 
@@ -122,7 +123,7 @@ workstream 4.
 
 ## 6. Next action
 
-Pause for maintainer review of ADR-0031, ADR-0032 and ADR-0033. After acceptance:
+ADR-0031, ADR-0032 and ADR-0033 were accepted on 2026-12-17. Proceed with:
 
 1. implement Workstream 1 with the private-bus tests and packaging changes;
 2. implement Workstream 2 with virtual-tab/Trash tests using temporary roots;

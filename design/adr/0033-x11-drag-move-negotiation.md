@@ -1,7 +1,7 @@
 ---
 id: ADR-0033
 title: "Outgoing X11 drag-move negotiation with recoverable source disposal"
-status: Proposed
+status: Accepted
 record_kind: decision
 scope: cross-component
 components:
@@ -15,13 +15,13 @@ categories:
 summary: "Negotiate XdndActionMove alongside Copy for outgoing X11 drags, disposing of sources only after a successful Move confirmation and through the existing recoverable Trash/opt-in permanent plan"
 date_recorded: "2026-12-17"
 date_proposed: "2026-12-17"
-date_accepted: null
+date_accepted: "2026-12-17"
 date_rejected: null
 date_superseded: null
-decision_authority: null
-decision_reference: null
-status_authority: null
-status_reference: null
+decision_authority: "Steven Hildreth (maintainer)"
+decision_reference: "Explicit approval of ADR-0033 in the DSH session, 2026-12-17"
+status_authority: "Steven Hildreth (maintainer)"
+status_reference: "Explicit maintainer approval of ADR-0033 in the DSH session, 2026-12-17"
 supersedes: []
 superseded_by: []
 amends:
@@ -34,7 +34,7 @@ related_adrs:
   - ADR-0014
   - ADR-0019
 legacy_ids: []
-qualification: "Proposed 2026-12-17; awaits maintainer acceptance. No production code has been added. Acceptance is required before the X11 source advertises Move, disposes of sources or removes the README copy-only limitation."
+qualification: "Accepted 2026-12-17 by explicit maintainer approval in the DSH session; implementation pending."
 ---
 
 # ADR 0033 — Outgoing X11 drag-move negotiation with recoverable source disposal
@@ -286,19 +286,19 @@ of the Fedora 45 checklist and is not claimed here.
 
 | Date | Event | Authority | Reference / explanation |
 |---|---|---|---|
-| 2026-12-17 | Proposed | Coding agent | Phase 0 architectural impact assessment for the X11 window-system drag parity workstream. The proposal is the approval request; no acceptance is claimed. |
+| 2026-12-17 | Proposed | Coding agent | Phase 0 architectural impact assessment for the X11 window-system drag parity workstream. |
+| 2026-12-17 | Accepted | Steven Hildreth (maintainer) | Explicit maintainer approval of ADR-0033 in the DSH session; the constraints in §6 become binding. |
 
-The maintainer or an expressly delegated authority must accept or reject this
-record before the X11 source begins advertising Move or disposing of sources.
-The workstream instruction is not treated as acceptance of the specific
-negotiation and commit rules proposed here.
+Steven Hildreth accepted this record on 2026-12-17. The X11 source may begin
+advertising Move and disposing of sources within the constraints in §6; the
+record remains binding unless amended or superseded.
 
 ## 14. As-built reconstruction and outstanding decisions
 
 This is not an as-built reconstruction. No production code, protocol harness or
-documentation change has been made by this proposal.
+documentation change has been made yet.
 
-Outstanding decisions for acceptance:
+Outstanding implementation decisions:
 
 - whether the default proposed action should be Copy (proposed) or Move, and
   whether Shift/Control are the desired modifier mapping;

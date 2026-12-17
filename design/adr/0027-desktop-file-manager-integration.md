@@ -35,7 +35,7 @@ related_adrs:
   - ADR-0012
   - ADR-0019
 legacy_ids: []
-qualification: "Accepted 2026-12-09; launch contract, D-Bus single instance, FileManager1 and desktop metadata implemented and verified by unit tests plus a private-bus integration test. X11 activation is implemented; Wayland activation depends on the compositor's xdg-activation support and the caller-supplied token. Amendments ADR-0031 and ADR-0032 are Proposed and do not change this record until accepted."
+qualification: "Accepted 2026-12-09; launch contract, D-Bus single instance, FileManager1 and desktop metadata implemented and verified by unit tests plus a private-bus integration test. X11 activation is implemented; Wayland activation depends on the compositor's xdg-activation support and the caller-supplied token. Amended by ADR-0031 and ADR-0032 (both accepted 2026-12-17)."
 ---
 
 # ADR 0027 — Desktop file-manager integration: launch contract, single instance and FileManager1
@@ -288,7 +288,7 @@ round trip.
   `docs/installation.md`, `design/development/ACCEPTANCE-MATRIX.md`.
 - Cinnamon `cs_default.py:72` (Preferred Applications row).
 
-Proposed amendments (not yet accepted and not part of the binding decision above):
+Accepted amendments:
 
 - [ADR-0031](0031-dbus-activation-and-headless-service.md) — on-demand D-Bus activation,
   a headless `--service` mode and an explicit per-user FileManager1 switch.
