@@ -101,14 +101,14 @@ Local packaging is verified and reproducible:
 
 ```bash
 bash scripts/repro-rpm.sh       # two byte-identical builds, artifacts in dist/repro
-sudo dnf install ./dist/repro/millscale-2026.12.16-1.fc45.x86_64.rpm
+sudo dnf install ./dist/repro/millscale-2026.12.17-1.fc45.x86_64.rpm
 millscale                       # desktop entry and icon are installed too
 sudo dnf remove millscale
 ```
 
 `scripts/cleanroom-rpm.sh` repeats the build and an install/uninstall test inside
 a disposable rootless Fedora root (no sudo, no host filesystem writes). Local
-artifacts are unsigned; the 2026.12.16 GitHub release publishes unsigned x86_64
+artifacts are unsigned; the 2026.12.17 GitHub release publishes unsigned x86_64
 artifacts. Distribution signing and package-repository publication remain
 maintainer release steps and are not performed by these scripts. See
 `design/PACKAGING.md` for the exact isolation and reproducibility guarantees.

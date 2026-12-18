@@ -14,6 +14,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ## [Unreleased]
 
+## [2026.12.17] - 2026-12-17
+
+Released 2026-12-17 from tag `v2026.12.17`. This release completes the desktop
+file-manager replacement work for Fedora 45 Cinnamon and Wayland: on-demand
+D-Bus activation with a headless `--service` mode and reversible
+`--install-filemanager1` helper, typed virtual location tabs (`recent://`,
+`computer://`, `network://`, GVFS remotes) and a full browseable `trash://` tab,
+Wayland `xdg-activation-v1` token submission, outgoing X11 drag-out Move with
+recoverable Trash disposal by default, and Fedora 45 qualification/deployment
+tooling.
+
 ### Added
 
 - **On-demand desktop activation.** The packages install

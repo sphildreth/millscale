@@ -148,7 +148,7 @@ cargo run --release
 Local RPM and DEB packages can be produced with `scripts/repro-rpm.sh` and
 `scripts/build-deb.sh`; installation is documented in
 [docs/installation.md](docs/installation.md). The latest unsigned x86_64 release
-is [2026.12.16](https://github.com/sphildreth/millscale/releases/tag/v2026.12.16);
+is [2026.12.17](https://github.com/sphildreth/millscale/releases/tag/v2026.12.17);
 no signed repository or registry package is published yet.
 
 The first launch opens the current directory on the left and `$HOME` on the right.
@@ -164,7 +164,7 @@ cargo run --release -- --left /path/to/media --no-session
 
 `--help` lists every user-facing option. `--no-cache` disables the persistent thumbnail cache;
 the cache is a Millscale-owned XDG directory and is safe to leave enabled. The
-latest tagged release is `v2026.12.16`; no signed package repository is published
+latest tagged release is `v2026.12.17`; no signed package repository is published
 yet, so build from source or use the unsigned release assets.
 
 ## Status and limits

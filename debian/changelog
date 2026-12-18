@@ -1,3 +1,12 @@
+millscale (2026.12.17-1) unstable; urgency=medium
+
+  * Package the 2026.12.17 CalVer release: on-demand D-Bus activation and
+    headless --service mode, per-user FileManager1 helper, virtual URI
+    locations and browseable Trash tab, Wayland activation tokens, X11
+    drag-out Move and Fedora 45 qualification tooling.
+
+ -- Steven Hildreth <sphildreth@gmail.com>  Thu, 17 Dec 2026 20:51:00 -0600
+
 millscale (2026.12.16-1) unstable; urgency=medium
 
   * Package the 2026.12.16 CalVer release: custom Open With items and
