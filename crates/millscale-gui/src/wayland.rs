@@ -21,6 +21,7 @@ use smithay_client_toolkit::reexports::protocols::wp::viewporter::client::{
     wp_viewport::WpViewport, wp_viewporter::WpViewporter,
 };
 use smithay_client_toolkit::{
+    activation::{ActivationHandler, ActivationState, RequestData},
     compositor::{CompositorHandler, CompositorState},
     data_device_manager::{
         DataDeviceManagerState, WritePipe,
@@ -190,6 +191,12 @@ fn buffer_dims(width: u16, height: u16, output_scale: f32, scale: f32) -> (u32, 
     (app_w, app_h, physical_w, physical_h)
 }
 
+/// A non-empty launcher token is the only input that may activate a Wayland
+/// surface; an absent protocol or token degrades to a no-op.
+fn activation_token(startup_id: Option<&str>) -> Option<&str> {
+    startup_id.filter(|token| !token.is_empty())
+}
+
 pub struct Wayland {
     conn: Connection,
     event_loop: smithay_client_toolkit::reexports::calloop::EventLoop<'static, State>,
@@ -232,6 +239,7 @@ impl Wayland {
         let xdg_shell = XdgShell::bind(&globals, &qh)?;
         let shm = Shm::bind(&globals, &qh)?;
         let data_device_manager = DataDeviceManagerState::bind(&globals, &qh).ok();
+        let activation = ActivationState::bind(&globals, &qh).ok();
         let viewporter = globals.bind::<WpViewporter, _, _>(&qh, 1..=1, ()).ok();
         let surface = compositor.create_surface(&qh);
         let window = xdg_shell.create_window(surface, WindowDecorations::RequestServer, &qh);
@@ -271,6 +279,7 @@ impl Wayland {
             keys: 0,
             pointer: (0, 0),
             data_device_manager,
+            activation,
             viewport,
             physical_w: width as u32,
             physical_h: height as u32,
@@ -534,7 +543,17 @@ impl Wayland {
     /// A Wayland client cannot raise or focus itself; activation requires the
     /// compositor to accept an xdg-activation token from the launcher. The
     /// forwarded request still opens the tab and the compositor decides focus.
-    pub fn raise(&self) {}
+    /// Without the protocol or a token this degrades to a no-op.
+    pub fn raise(&mut self, startup_id: Option<&str>) {
+        let Some(token) = activation_token(startup_id) else {
+            return;
+        };
+        let Some(activation) = self.state.activation.as_ref() else {
+            return;
+        };
+        activation.activate::<State>(self.state.window.wl_surface(), token.to_string());
+        self.conn.flush().ok();
+    }
 
     pub fn set_title(&self, title: &str) {
         self.state.window.set_title(title);
@@ -668,6 +687,7 @@ struct State {
     keys: u32,
     pointer: (i32, i32),
     data_device_manager: Option<DataDeviceManagerState>,
+    activation: Option<ActivationState>,
     viewport: Option<WpViewport>,
     physical_w: u32,
     physical_h: u32,
@@ -1469,6 +1489,12 @@ impl ProvidesRegistryState for State {
     registry_handlers![OutputState, SeatState,];
 }
 
+impl ActivationHandler for State {
+    type RequestUdata = ();
+
+    fn new_token(&mut self, _token: String, _data: &RequestData<()>) {}
+}
+
 delegate_registry!(State);
 smithay_client_toolkit::delegate_dispatch2!(State);
 
@@ -1549,5 +1575,12 @@ mod tests {
         }
         let (app_w, app_h, pw, ph) = buffer_dims(800, 600, 2.0, 1.0);
         assert_eq!((app_w, app_h, pw, ph), (1600, 1200, 1600, 1200));
+    }
+
+    #[test]
+    fn activation_token_requires_a_non_empty_launcher_value() {
+        assert_eq!(activation_token(None), None);
+        assert_eq!(activation_token(Some("")), None);
+        assert_eq!(activation_token(Some("xdg-token")), Some("xdg-token"));
     }
 }

@@ -1883,6 +1883,10 @@ pub struct ExternalDrag {
     pub target: u32,
     pub paths: Vec<PathBuf>,
     pub accepted: bool,
+    /// Last action proposed to the target.
+    pub requested_action: u32,
+    /// Action the target accepted in its most recent XdndStatus.
+    pub status_action: u32,
     pub last: (i16, i16),
     pub dropped: bool,
     pub deadline: Option<Instant>,
@@ -2042,6 +2046,8 @@ pub struct App {
     pending_props: Option<TabId>,
     /// Raise/focus the window once the first handler-launch paint is ready.
     pending_activate: bool,
+    /// Launch-supplied Wayland activation token for the pending raise.
+    pending_startup_id: Option<String>,
     /// The desktop activation service, when this process owns the name.
     pub ipc: Option<ipc::Ipc>,
     /// AT-SPI/AccessKit bridge for the custom-painted UI.
@@ -2088,6 +2094,9 @@ pub struct App {
     pub drag: Option<Drag>,
     pub xdnd_out: Option<ExternalDrag>,
     pub xdnd_in: Option<XdndIncoming>,
+    /// Current modifier intent for an outgoing X11 drag (ADR-0033).
+    drag_shift: bool,
+    drag_ctrl: bool,
     /// A compositor-managed Wayland drag is in progress for the row gesture.
     wayland_drag: bool,
     /// A mouse drag is extending the Quick Look/viewer line selection.
@@ -2370,6 +2379,7 @@ impl App {
             pending_reveal: None,
             pending_props: None,
             pending_activate: false,
+            pending_startup_id: None,
             ipc: None,
             a11y: None,
             a11y_actions: None,
@@ -2404,6 +2414,8 @@ impl App {
             drag: None,
             xdnd_out: None,
             xdnd_in: None,
+            drag_shift: false,
+            drag_ctrl: false,
             wayland_drag: false,
             quick_drag: false,
             msg: None,
@@ -2613,8 +2625,13 @@ impl App {
     /// The first target occupies the existing active tab; further targets are
     /// additional ephemeral tabs in the active pane.
     fn apply_cold_launch(&mut self, launch: Launch) {
+        let Launch {
+            entries,
+            startup_id,
+        } = launch;
+        self.pending_startup_id = (!startup_id.is_empty()).then_some(startup_id);
         let mut first = true;
-        for entry in launch.entries {
+        for entry in entries {
             match entry {
                 LaunchEntry::Trash => {
                     let kind = ipc::VirtualLocation::Trash;
@@ -2673,7 +2690,12 @@ impl App {
     /// Apply an open request forwarded by the desktop service. Each target
     /// opens in its own ephemeral tab; Properties waits for the parent scan.
     fn apply_running_launch(&mut self, launch: Launch) {
-        for entry in launch.entries {
+        let Launch {
+            entries,
+            startup_id,
+        } = launch;
+        self.pending_startup_id = (!startup_id.is_empty()).then_some(startup_id);
+        for entry in entries {
             match entry {
                 LaunchEntry::Trash => {
                     self.open_external_virtual_tab(ipc::VirtualLocation::Trash);
@@ -11408,18 +11430,21 @@ impl App {
                 let alt = st.contains(KeyButMask::MOD1);
                 let sup = st.contains(KeyButMask::MOD4);
                 let repeat = !self.pressed_keys.insert(k.detail);
+                self.update_drag_modifiers();
                 if let Some(sym) = self.x.keysym(k.detail, shift) {
                     self.key(sym, shift, ctrl, alt, sup, repeat);
                 }
             }
             Event::KeyRelease(k) => {
                 self.pressed_keys.remove(&k.detail);
+                self.update_drag_modifiers();
             }
             Event::FocusOut(_) => {
                 // A release can be lost when focus moves to another window.
                 // Clear the held-key set so a later press is not mistaken for
                 // auto-repeat and silently ignored.
                 self.pressed_keys.clear();
+                self.update_drag_modifiers();
             }
             Event::ButtonPress(b) => {
                 if let Some(action) = self.settings_ui.mouse_capture {
@@ -11429,6 +11454,8 @@ impl App {
                 let (x, y) = self.logical_point(b.event_x as i32, b.event_y as i32);
                 let ctrl = b.state.contains(KeyButMask::CONTROL);
                 let shift = b.state.contains(KeyButMask::SHIFT);
+                self.drag_shift = shift;
+                self.drag_ctrl = ctrl;
                 // Side-button history navigation. Unlike wheel buttons 4/5, the
                 // defaults 8/9 do not overlap scrolling. A deliberate remap to
                 // 4/5 takes precedence over wheel handling below.
@@ -11461,6 +11488,8 @@ impl App {
             }
             Event::MotionNotify(m) => {
                 let (x, y) = self.logical_point(m.event_x as i32, m.event_y as i32);
+                self.drag_shift = m.state.contains(KeyButMask::SHIFT);
+                self.drag_ctrl = m.state.contains(KeyButMask::CONTROL);
                 self.motion(x, y);
             }
             _ => {}
@@ -12671,12 +12700,63 @@ impl App {
             target,
             paths,
             accepted: false,
+            requested_action: self.x.xdnd.action_copy,
+            status_action: 0,
             last: (100, 100),
             dropped: false,
             deadline: None,
         });
         self.xdnd_end_drag(x11rb::CURRENT_TIME);
         self.set_msg("XDND harness: drop sent", false);
+    }
+
+    fn xdnd_proposed_action(&self) -> u32 {
+        if self.drag_ctrl {
+            self.x.xdnd.action_copy
+        } else if self.drag_shift {
+            self.x.xdnd.action_move
+        } else {
+            self.x.xdnd.action_copy
+        }
+    }
+
+    /// Send a fresh XdndPosition when the user changes the modifier intent
+    /// while still over the same target. The target can then renegotiate.
+    fn refresh_external_drag_action(&mut self) {
+        let action = self.xdnd_proposed_action();
+        let Some(state) = self.xdnd_out.as_ref() else {
+            return;
+        };
+        if state.dropped || state.requested_action == action {
+            return;
+        }
+        let target = state.target;
+        let (rx, ry) = state.last;
+        if let Some(state) = self.xdnd_out.as_mut() {
+            state.requested_action = action;
+            state.status_action = 0;
+        }
+        self.x
+            .xdnd_position(target, rx, ry, action, x11rb::CURRENT_TIME);
+    }
+
+    fn update_drag_modifiers(&mut self) {
+        let mut shift = false;
+        let mut ctrl = false;
+        for &code in &self.pressed_keys {
+            if let Some(sym) = self.x.keysym(code, false) {
+                match sym {
+                    0xffe1 | 0xffe2 => shift = true,
+                    0xffe3 | 0xffe4 => ctrl = true,
+                    _ => {}
+                }
+            }
+        }
+        if shift != self.drag_shift || ctrl != self.drag_ctrl {
+            self.drag_shift = shift;
+            self.drag_ctrl = ctrl;
+            self.refresh_external_drag_action();
+        }
     }
 
     /// Feed the pointer to the XDND source state machine. Only called after a
@@ -12689,6 +12769,7 @@ impl App {
         let target = self.x.find_xdnd_target();
         let current = self.xdnd_out.as_ref().map(|d| d.target);
         let offers = [self.x.clipboard_atoms.uri_list];
+        let action = self.xdnd_proposed_action();
         match (current, target) {
             (Some(old), Some(new)) if old == new => {
                 let moved = self
@@ -12696,12 +12777,19 @@ impl App {
                     .as_ref()
                     .map(|d| d.last != (rx, ry))
                     .unwrap_or(false);
-                if moved {
+                if moved
+                    || self
+                        .xdnd_out
+                        .as_ref()
+                        .is_some_and(|d| d.requested_action != action)
+                {
                     if let Some(d) = &mut self.xdnd_out {
                         d.last = (rx, ry);
+                        d.requested_action = action;
+                        d.status_action = 0;
                     }
                     self.x
-                        .xdnd_position(new, rx, ry, self.x.xdnd.action_copy, x11rb::CURRENT_TIME);
+                        .xdnd_position(new, rx, ry, action, x11rb::CURRENT_TIME);
                 }
             }
             (Some(old), Some(new)) => {
@@ -12709,11 +12797,13 @@ impl App {
                 self.x.own_xdnd_selection();
                 self.x.xdnd_enter(new, &offers);
                 self.x
-                    .xdnd_position(new, rx, ry, self.x.xdnd.action_copy, x11rb::CURRENT_TIME);
+                    .xdnd_position(new, rx, ry, action, x11rb::CURRENT_TIME);
                 self.xdnd_out = Some(ExternalDrag {
                     target: new,
                     paths: paths.to_vec(),
                     accepted: false,
+                    requested_action: action,
+                    status_action: 0,
                     last: (rx, ry),
                     dropped: false,
                     deadline: None,
@@ -12729,11 +12819,13 @@ impl App {
                 self.x.own_xdnd_selection();
                 self.x.xdnd_enter(new, &offers);
                 self.x
-                    .xdnd_position(new, rx, ry, self.x.xdnd.action_copy, x11rb::CURRENT_TIME);
+                    .xdnd_position(new, rx, ry, action, x11rb::CURRENT_TIME);
                 self.xdnd_out = Some(ExternalDrag {
                     target: new,
                     paths: paths.to_vec(),
                     accepted: false,
+                    requested_action: action,
+                    status_action: 0,
                     last: (rx, ry),
                     dropped: false,
                     deadline: None,
@@ -12890,9 +12982,30 @@ impl App {
             return;
         }
         if c.type_ == self.x.xdnd.finished {
-            // Only the current drop target may end the session.
+            // Only the current drop target may end the session. A source move
+            // is committed only when the target reports success with Move;
+            // Copy, failure, cancellation and timeout leave the originals
+            // untouched (ADR-0015, ADR-0033).
             if self.xdnd_out.as_ref().map(|s| s.target) == Some(d[0]) {
-                self.xdnd_out = None;
+                let state = self.xdnd_out.take();
+                let success = d[1] & 1 != 0;
+                let action = d[4];
+                if success
+                    && action == self.x.xdnd.action_move
+                    && let Some(state) = state
+                    && state.accepted
+                    && state.dropped
+                    && !state.paths.is_empty()
+                {
+                    let (plan, title, detail, label) =
+                        dnd_move_disposal(self.cfg.dnd_move_source, state.paths);
+                    self.request_confirm(plan, title, &detail, label);
+                } else if !success {
+                    self.set_msg(
+                        "The drop target did not finish the move; source files were kept",
+                        true,
+                    );
+                }
                 self.invalidate_all();
             }
             return;
@@ -12901,6 +13014,7 @@ impl App {
             && let Some(state) = &mut self.xdnd_out
         {
             state.accepted = d[1] & 1 != 0;
+            state.status_action = d[4];
         }
     }
 
@@ -18928,12 +19042,20 @@ impl App {
         }
     }
 
+    /// Apply a pending handler-launch activation, forwarding the launcher's
+    /// startup token to the platform raise operation.
+    fn activate_window(&mut self) {
+        if !self.pending_activate {
+            return;
+        }
+        self.pending_activate = false;
+        let startup_id = self.pending_startup_id.take();
+        self.x.raise(startup_id.as_deref());
+    }
+
     pub fn run(mut self) {
         while self.running {
-            if self.pending_activate {
-                self.pending_activate = false;
-                self.x.raise();
-            }
+            self.activate_window();
             self.update_accessibility();
             let launches: Vec<ipc::Launch> = self
                 .ipc
@@ -21083,6 +21205,228 @@ mod tests {
         assert!(d7.contains("7 item(s)"), "{d7}");
     }
 
+    fn xdnd_test_atoms(app: &mut App) -> (u32, u32, u32, u32) {
+        let copy = 1001;
+        let move_ = 1002;
+        let status = 1003;
+        let finished = 1004;
+        app.x.xdnd.enter = 1000;
+        app.x.xdnd.position = 1005;
+        app.x.xdnd.drop = 1006;
+        app.x.xdnd.leave = 1007;
+        app.x.xdnd.action_copy = copy;
+        app.x.xdnd.action_move = move_;
+        app.x.xdnd.status = status;
+        app.x.xdnd.finished = finished;
+        (copy, move_, status, finished)
+    }
+
+    fn xdnd_message(atom: u32, data: [u32; 5]) -> x11rb::protocol::xproto::ClientMessageEvent {
+        x11rb::protocol::xproto::ClientMessageEvent {
+            response_type: x11rb::protocol::xproto::CLIENT_MESSAGE_EVENT,
+            format: 32,
+            sequence: 0,
+            window: 0,
+            type_: atom,
+            data: data.into(),
+        }
+    }
+
+    fn arm_source_drag(
+        app: &mut App,
+        target: u32,
+        paths: Vec<PathBuf>,
+        action: u32,
+        accepted: bool,
+        dropped: bool,
+    ) {
+        app.xdnd_out = Some(ExternalDrag {
+            target,
+            paths,
+            accepted,
+            requested_action: action,
+            status_action: 0,
+            last: (1, 2),
+            dropped,
+            deadline: None,
+        });
+    }
+
+    #[test]
+    fn x11_source_move_finished_requires_success_and_a_sent_drop() {
+        let root = virtual_temp_dir("xdnd-move");
+        let a = root.join("a.txt");
+        let b = root.join("b.txt");
+        std::fs::write(&a, b"a").unwrap();
+        std::fs::write(&b, b"b").unwrap();
+        let mut app = test_app(800, 600);
+        app.cfg.confirm_operations = true;
+        let (copy, move_, status, finished) = xdnd_test_atoms(&mut app);
+        let target = 77;
+
+        // A target that accepted and finished Copy must never dispose.
+        arm_source_drag(
+            &mut app,
+            target,
+            vec![a.clone(), b.clone()],
+            copy,
+            true,
+            true,
+        );
+        app.handle_xdnd_message(&xdnd_message(status, [target, 1, 0, 0, copy]));
+        assert_eq!(app.xdnd_out.as_ref().unwrap().status_action, copy);
+        app.handle_xdnd_message(&xdnd_message(finished, [target, 1, 0, 0, copy]));
+        assert!(app.xdnd_out.is_none());
+        assert!(app.confirm.is_none(), "Copy must not queue a deletion plan");
+        assert!(a.exists() && b.exists());
+
+        // A successful Move with the default policy is recoverable Trash.
+        arm_source_drag(
+            &mut app,
+            target,
+            vec![a.clone(), b.clone()],
+            move_,
+            true,
+            true,
+        );
+        app.handle_xdnd_message(&xdnd_message(status, [target, 1, 0, 0, move_]));
+        app.handle_xdnd_message(&xdnd_message(finished, [target, 1, 0, 0, move_]));
+        let confirm = app.confirm.take().expect("Move must queue a disposal plan");
+        let plan = confirm.plan.as_ref().unwrap();
+        assert_eq!(plan.kind, crate::ops::Kind::Trash);
+        assert_eq!(plan.sources, vec![a.clone(), b.clone()]);
+        assert!(
+            a.exists() && b.exists(),
+            "nothing runs while the dialog is pending"
+        );
+        app.overlay = Overlay::None;
+
+        // A failed Move must leave the originals alone.
+        arm_source_drag(
+            &mut app,
+            target,
+            vec![a.clone(), b.clone()],
+            move_,
+            true,
+            true,
+        );
+        app.handle_xdnd_message(&xdnd_message(status, [target, 1, 0, 0, move_]));
+        app.handle_xdnd_message(&xdnd_message(finished, [target, 0, 0, 0, move_]));
+        assert!(app.xdnd_out.is_none());
+        assert!(
+            app.confirm.is_none(),
+            "a failed drop must not queue disposal"
+        );
+        assert!(a.exists() && b.exists());
+
+        // A source that never sent the drop must ignore a stray finished Move.
+        arm_source_drag(
+            &mut app,
+            target,
+            vec![a.clone(), b.clone()],
+            move_,
+            true,
+            false,
+        );
+        app.handle_xdnd_message(&xdnd_message(status, [target, 1, 0, 0, move_]));
+        app.handle_xdnd_message(&xdnd_message(finished, [target, 1, 0, 0, move_]));
+        assert!(app.xdnd_out.is_none());
+        assert!(app.confirm.is_none(), "no sent drop means no disposal");
+        assert!(a.exists() && b.exists());
+
+        // No drop or no finished message must not queue disposal either.
+        arm_source_drag(
+            &mut app,
+            target,
+            vec![a.clone(), b.clone()],
+            move_,
+            true,
+            true,
+        );
+        app.handle_xdnd_message(&xdnd_message(status, [target, 1, 0, 0, move_]));
+        app.xdnd_out.as_mut().unwrap().deadline =
+            Some(std::time::Instant::now() - std::time::Duration::from_secs(1));
+        app.xdnd_tick();
+        assert!(app.xdnd_out.is_none());
+        assert!(app.confirm.is_none(), "a timeout must not queue disposal");
+        assert!(a.exists() && b.exists());
+
+        // The explicit permanent policy is a separate, authorized plan.
+        app.cfg.dnd_move_source = crate::config::DndMoveSource::Permanent;
+        arm_source_drag(
+            &mut app,
+            target,
+            vec![a.clone(), b.clone()],
+            move_,
+            true,
+            true,
+        );
+        app.handle_xdnd_message(&xdnd_message(status, [target, 1, 0, 0, move_]));
+        app.handle_xdnd_message(&xdnd_message(finished, [target, 1, 0, 0, move_]));
+        let confirm = app
+            .confirm
+            .take()
+            .expect("Move with permanent opt-in must queue a plan");
+        assert_eq!(
+            confirm.plan.as_ref().unwrap().kind,
+            crate::ops::Kind::Delete
+        );
+        assert!(a.exists() && b.exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn x11_outgoing_drag_uses_modifier_action_and_renegotiates() {
+        let mut app = test_app(800, 600);
+        let (copy, move_, _status, _finished) = xdnd_test_atoms(&mut app);
+        app.xdnd_out = Some(ExternalDrag {
+            target: 77,
+            paths: Vec::new(),
+            accepted: false,
+            requested_action: copy,
+            status_action: 0,
+            last: (1, 2),
+            dropped: false,
+            deadline: None,
+        });
+        assert_eq!(app.xdnd_proposed_action(), copy);
+        app.drag_shift = true;
+        assert_eq!(app.xdnd_proposed_action(), move_);
+        app.refresh_external_drag_action();
+        assert_eq!(app.x.xdnd_positions.borrow().last(), Some(&move_));
+        app.drag_shift = false;
+        app.drag_ctrl = true;
+        assert_eq!(app.xdnd_proposed_action(), copy);
+        app.refresh_external_drag_action();
+        assert_eq!(app.x.xdnd_positions.borrow().last(), Some(&copy));
+        app.xdnd_out.as_mut().unwrap().dropped = true;
+        app.drag_shift = true;
+        app.drag_ctrl = false;
+        let before = app.x.xdnd_positions.borrow().len();
+        app.refresh_external_drag_action();
+        assert_eq!(
+            app.x.xdnd_positions.borrow().len(),
+            before,
+            "a dropped drag must not renegotiate"
+        );
+    }
+
+    #[test]
+    fn incoming_x11_drag_reply_stays_copy_even_when_the_source_requests_move() {
+        let mut app = test_app(800, 600);
+        let (copy, move_, _status, _finished) = xdnd_test_atoms(&mut app);
+        let source = 55;
+        app.handle_xdnd_message(&xdnd_message(app.x.xdnd.enter, [source, 0, 0, 0, 0]));
+        assert_eq!(app.xdnd_in.as_ref().unwrap().action, copy);
+        app.handle_xdnd_message(&xdnd_message(app.x.xdnd.position, [source, 0, 0, 0, move_]));
+        assert_eq!(app.xdnd_in.as_ref().unwrap().action, move_);
+        assert_eq!(
+            app.x.xdnd_statuses.borrow().last(),
+            Some(&(false, copy)),
+            "the target must answer Copy when the source requested Move"
+        );
+    }
+
     /// Minimal App state for headless routing tests: a display-free window,
     /// real worker channels (idle), and one pane whose tab is not scanned.
     /// Nothing reads or writes the operator's config, cache or home directory.
@@ -21202,6 +21546,7 @@ mod tests {
             pending_reveal: None,
             pending_props: None,
             pending_activate: false,
+            pending_startup_id: None,
             ipc: None,
             a11y: None,
             a11y_actions: None,
@@ -21236,6 +21581,8 @@ mod tests {
             drag: None,
             xdnd_out: None,
             xdnd_in: None,
+            drag_shift: false,
+            drag_ctrl: false,
             wayland_drag: false,
             quick_drag: false,
             msg: None,
@@ -22914,6 +23261,23 @@ mod tests {
         assert!(!trash.join("files/b.txt").exists());
         assert!(!trash.join("info/b.txt.trashinfo").exists());
         assert!(!root.join("restore/b.txt").exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn launch_startup_token_is_forwarded_to_window_activation() {
+        let root = virtual_temp_dir("activation-token");
+        std::fs::create_dir_all(&root).unwrap();
+        let mut app = test_app(800, 600);
+        app.apply_running_launch(Launch {
+            entries: vec![LaunchEntry::Dir(root.clone())],
+            startup_id: "xdg-token-42".into(),
+        });
+        assert_eq!(app.pending_startup_id.as_deref(), Some("xdg-token-42"));
+        assert!(app.pending_activate);
+        app.activate_window();
+        assert_eq!(app.x.raised.last(), Some(&Some("xdg-token-42".to_string())));
+        assert!(!app.pending_activate);
         let _ = std::fs::remove_dir_all(&root);
     }
 

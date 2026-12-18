@@ -228,3 +228,70 @@ Observed on 2026-12-17 for this workstream: `python3 scripts/do-precheck.py` →
 `check-packaging-rpm: PASS`; the DEB built by `scripts/build-deb.sh` carries the
 updated desktop entry with the accepted scheme handlers. The desktop entry's
 `desktop-file-validate` run exited 0.
+
+## 9. Workstream 3 implementation (2026-12-17)
+
+**Impact assessment.** Reviewed AGENTS.md and the repository contract, ADR-0006
+(worker isolation), ADR-0008 (window placement), ADR-0009 (Trash/deletion),
+ADR-0012 (network storage), ADR-0014 (confirmation), ADR-0015 (drag-move source
+disposal), ADR-0024 (search virtual rows), ADR-0027 (desktop file-manager
+integration) and ADR-0033 (X11 drag move). Affected crates: `millscale-gui` only
+(`wayland.rs`, `platform.rs`, `x11.rs`, `app.rs`). Boundaries: no worker,
+D-Bus, persistence, protocol or package format change. ADR-0027 already
+authorizes launch activation; ADR-0033 already authorizes outgoing X11 Move and
+the recoverable-by-default disposal policy. No new ADR or policy change was
+required, and no Accepted ADR was rewritten. The incoming target stays Copy-only.
+
+Implementation:
+
+- `wayland.rs` now binds `xdg-activation-v1` through SCTK 0.21
+  (`ActivationState`/`ActivationHandler`) and submits a non-empty startup token
+  to `activate` for the window surface. A missing protocol or token degrades to
+  a no-op; the launch still opens the target tab.
+- `platform.rs` and `x11.rs` thread `Option<&str>` through `Window::raise`.
+  `App` stores the launch `startup_id` and consumes it on the first activation
+  paint; X11 `_NET_ACTIVE_WINDOW`, stacking and input-focus behavior are
+  unchanged. The headless test window records activation tokens and outbound
+  XDND actions/answers so state-machine tests do not need a display server.
+- X11 source drag state records the proposed and status actions. Modifier intent
+  is read on X11 pointer/key events: no modifier or Ctrl proposes Copy, Shift
+  proposes Move. A changed target or action sends a fresh XdndPosition. A
+  disposal plan is queued only for an accepted, sent drop whose XdndFinished
+  reports success with Move. Copy, failure, cancellation, timeout or a stray
+  finished message leaves the originals untouched. Disposal uses
+  `dnd_move_disposal`: recoverable Trash by default, permanent only for the
+  explicit `Settings → Desktop → Drag-out move` opt-in. Incoming drags remain
+  Copy-only.
+- `docs/desktop-integration.md` now documents Cinnamon `nemo-desktop` ownership:
+  Preferred Applications changes the folder-opening association, while desktop
+  icons/context menus remain Cinnamon/Nemo-owned and can still open Nemo until
+  the user disables desktop icons in Cinnamon Settings → Desktop. User docs for
+  X11 Shift/Ctrl and the opt-in permanent policy were updated.
+
+Automated evidence added:
+
+- `wayland::tests::activation_token_requires_a_non_empty_launcher_value`
+- `platform::tests::headless_window_raise_records_startup_tokens_for_backend_propagation`
+- `app::tests::launch_startup_token_is_forwarded_to_window_activation`
+- `app::tests::{x11_source_move_finished_requires_success_and_a_sent_drop, x11_outgoing_drag_uses_modifier_action_and_renegotiates, incoming_x11_drag_reply_stays_copy_even_when_the_source_requests_move}`
+
+Manual check on 2026-12-17: a private-bus + headless Weston run started the
+release binary with an isolated HOME/XDG runtime and a temporary fixture.
+`GetConnectionUnixProcessID` for both `org.millscale.Millscale` and
+`org.freedesktop.FileManager1` returned the app PID, and
+`FileManager1.ShowFolders` succeeded. Weston advertised no
+`xdg_activation_v1` global, and `WAYLAND_DEBUG=1` contained zero
+`xdg_activation` requests, exercising the absent-protocol no-op path without a
+crash. A compositor that advertises `xdg-activation-v1` was not available, so
+token submission and the resulting focus change remain unverified.
+
+Not verified here: a live Wayland compositor issuing/accepting an activation
+token, focus changes under Cinnamon/Wayland, a live third-party X11 drag target,
+real X11 modifier key events, or a live Trash/permanent disposal from a drag.
+The drag tests inspect the queued plan and never touch the operator's Trash.
+
+Observed on 2026-12-17 for this workstream: `python3 scripts/do-precheck.py` →
+`PASS: Millscale pre-commit gate (11/11 gates)` with 971 tests passed;
+`bash scripts/test-desktop-integration.sh` → `4 passed; 0 failed`;
+`bash scripts/check-packaging-rpm.sh` in a disposable Fedora 45 container →
+`check-packaging-rpm: PASS`. No package, tag or release was published.

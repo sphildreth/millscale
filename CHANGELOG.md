@@ -39,6 +39,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 - **Desktop scheme handlers.** The installed desktop entry registers the
   accepted file-manager schemes so `xdg-open` and desktop Places can route them
   to Millscale. A user can still override any scheme association.
+- **Wayland activation tokens.** Forwarded desktop opens now submit the
+  launcher's `startup_id`/`XDG_ACTIVATION_TOKEN` through `xdg-activation-v1`
+  when the compositor advertises it. Without the protocol or a token the
+  request still opens the target tab and the compositor decides focus; X11
+  `_NET_ACTIVE_WINDOW` behavior is unchanged.
+- **X11 drag-out Move.** Outgoing X11 drags propose Copy by default and Move
+  while `Shift` is held (Ctrl forces Copy), renegotiating on target or modifier
+  changes. A successful finished Move disposes of Millscale's own originals
+  through recoverable Trash by default, or permanent `mv` only when
+  **Settings → Desktop → Drag-out move** is set to **Delete permanently**.
+  Copy, failed/cancelled drops and timeouts leave originals untouched; incoming
+  drags remain Copy-only.
 
 ### Changed
 
@@ -46,6 +58,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
   deferred operation pipeline as other file changes, and virtual tabs are not
   written to the saved session. Generic rename/copy/move/archive actions are
   disabled on virtual rows.
+- **Cinnamon desktop-icon ownership is documented.** Preferred Applications and
+  the optional FileManager1 switch do not replace Cinnamon's `nemo-desktop` icon
+  surface; desktop icons can still open Nemo. The desktop-integration guide now
+  explains how to keep icons or turn them off in Cinnamon Settings → Desktop.
 
 ## [2026.12.16] - 2026-12-16
 

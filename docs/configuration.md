@@ -110,8 +110,11 @@ it does not change the operation-report completion policy.
 to Millscale's own files when another application accepts an outgoing drag as a
 move. `trash` keeps the result recoverable; `permanent` is true `mv` semantics
 and must be chosen deliberately. An unrecognised value is reported and falls
-back to `trash` — it is never upgraded to the irreversible option. On X11
-outgoing drags negotiate Copy only, so this setting has no effect there.
+back to `trash` — it is never upgraded to the irreversible option. On X11,
+holding `Shift` proposes Move while no modifier or `Ctrl` proposes Copy; a
+successful finished Move is required before this setting can dispose of the
+originals. On Wayland the source offers both actions and the compositor/target
+selects the accepted one.
 `mouse_back_button` and `mouse_forward_button` are button numbers 2–255;
 defaults are 8 and 9. Wayland maps Linux `BTN_SIDE`/`BTN_EXTRA` (0x113/0x114) to
 the same 8/9 defaults, and Settings captures either backend's button numbers. A

@@ -31,8 +31,37 @@ done
 Each association can be changed back with the same command and another desktop
 file. The package does not rewrite these user defaults.
 
-Opening a folder from the desktop, GIO, `xdg-open` or the XDG portal now reaches
-Millscale:
+### Cinnamon desktop icons and `nemo-desktop`
+
+Cinnamon draws its desktop icons and desktop context menu through the
+`nemo-desktop` process. That is a separate Cinnamon component from the
+`inode/directory` file-manager association and from the optional FileManager1
+switch:
+
+- **Preferred Applications** changes what Cinnamon, `xdg-open`, GIO and most
+  applications use to open folders. It does not replace the desktop-icon
+  process.
+- **While `nemo-desktop` is running**, the desktop icons (Home, Trash, Computer,
+  mounted volumes) and their context menu remain Cinnamon/Nemo-owned. A
+  double-click on those desktop icons can open Nemo even when Millscale is the
+  Preferred Applications file manager. Millscale does not claim to be Cinnamon's
+  desktop shell or window manager.
+- **To disable desktop icons**, open **Cinnamon Settings → Desktop** and turn
+  off desktop icons (or choose the no-icon desktop layout). This removes the
+  `nemo-desktop` icon surface; it does not remove the Nemo package. With the
+  icon surface off, Millscale is the file-manager window path for Preferred
+  Applications, `xdg-open`, panel/Places shortcuts and the optional
+  `org.freedesktop.FileManager1` service.
+- **To keep desktop icons**, leave `nemo-desktop` running. Millscale and the
+  Cinnamon desktop can coexist; only the folder-opening association (and, when
+  explicitly enabled by the user, FileManager1) changes.
+
+The package never stops, masks or removes `nemo-desktop` or the Nemo package.
+Those are user choices in Cinnamon Settings and the distribution package
+manager.
+
+Opening a folder from a panel or menu shortcut, another application, GIO,
+`xdg-open` or the XDG portal now reaches Millscale:
 
 ```bash
 gio open /path/to/folder
@@ -195,9 +224,11 @@ implemented. The service files provide on-demand name activation, not a second
 desktop launch path.
 
 On X11, a forwarded request asks the window manager to activate the window
-through `_NET_ACTIVE_WINDOW`. On Wayland a client cannot raise itself without
-compositor cooperation; the compositor decides focus, and the launch still opens
-the requested tab.
+through `_NET_ACTIVE_WINDOW`. On Wayland, when the launcher supplies a startup
+or activation token (from `Launch.startup_id` or `XDG_ACTIVATION_TOKEN`) and the
+compositor advertises `xdg-activation-v1`, Millscale submits that token for its
+window surface. Without the protocol or a token it degrades to a no-op and the
+compositor still decides focus; the launch still opens the requested tab.
 
 ## Verification
 
@@ -226,9 +257,9 @@ bash scripts/test-desktop-integration.sh
 - Millscale is not Cinnamon's desktop-icon or panel window manager. Replacing
   Nemo in Preferred Applications changes the `inode/directory` association (and
   the registered file-manager schemes; FileManager1 once the per-user switch is
-  enabled), while Cinnamon's desktop icons remain managed by `nemo-desktop`. To
-  keep desktop icons, leave `nemo-desktop` running; to disable them, turn them
-  off in **Cinnamon Settings → Desktop**.
+  enabled), while Cinnamon's desktop icons remain managed by `nemo-desktop` and
+  can still open Nemo. Keep `nemo-desktop` for icons, or turn desktop icons off
+  in **Cinnamon Settings → Desktop**; see the section above.
 - Live GVFS/keyring prompts, per-mount Trash, physical MTP devices and the
   Cinnamon Places click-through remain manual Fedora 45 qualification checks.
 - The accessibility tree and IME/bidi support are separate backlog work.

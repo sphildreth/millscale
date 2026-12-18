@@ -134,6 +134,17 @@ pub struct Window {
     wake_fd: WakeFd,
     waker: Waker,
     backend: Backend,
+    /// Test-only record of activation tokens handed to `raise`.
+    #[cfg(test)]
+    pub raised: Vec<Option<String>>,
+    /// Test-only record of outbound XDND source actions, target answers and
+    /// finished results for the headless backend.
+    #[cfg(test)]
+    pub xdnd_positions: std::cell::RefCell<Vec<u32>>,
+    #[cfg(test)]
+    pub xdnd_statuses: std::cell::RefCell<Vec<(bool, u32)>>,
+    #[cfg(test)]
+    pub xdnd_finisheds: std::cell::RefCell<Vec<(bool, u32)>>,
 }
 
 impl Window {
@@ -175,6 +186,14 @@ impl Window {
             wake_fd,
             waker,
             backend: Backend::X11(Box::new(x)),
+            #[cfg(test)]
+            raised: Vec::new(),
+            #[cfg(test)]
+            xdnd_positions: std::cell::RefCell::new(Vec::new()),
+            #[cfg(test)]
+            xdnd_statuses: std::cell::RefCell::new(Vec::new()),
+            #[cfg(test)]
+            xdnd_finisheds: std::cell::RefCell::new(Vec::new()),
         })
     }
 
@@ -194,6 +213,14 @@ impl Window {
             wake_fd,
             waker,
             backend: Backend::Headless,
+            #[cfg(test)]
+            raised: Vec::new(),
+            #[cfg(test)]
+            xdnd_positions: std::cell::RefCell::new(Vec::new()),
+            #[cfg(test)]
+            xdnd_statuses: std::cell::RefCell::new(Vec::new()),
+            #[cfg(test)]
+            xdnd_finisheds: std::cell::RefCell::new(Vec::new()),
         }
     }
 
@@ -248,6 +275,14 @@ impl Window {
             wake_fd,
             waker,
             backend: Backend::Wayland(Box::new(wl)),
+            #[cfg(test)]
+            raised: Vec::new(),
+            #[cfg(test)]
+            xdnd_positions: std::cell::RefCell::new(Vec::new()),
+            #[cfg(test)]
+            xdnd_statuses: std::cell::RefCell::new(Vec::new()),
+            #[cfg(test)]
+            xdnd_finisheds: std::cell::RefCell::new(Vec::new()),
         })
     }
 
@@ -290,13 +325,19 @@ impl Window {
         }
     }
     /// Raise and focus the window for a forwarded desktop open. The X11
-    /// backend asks the window manager through `_NET_ACTIVE_WINDOW`; a
-    /// Wayland client cannot raise itself without a compositor activation
-    /// token, so the Wayland backend is a documented no-op.
-    pub fn raise(&mut self) {
+    /// backend asks the window manager through `_NET_ACTIVE_WINDOW`; the
+    /// Wayland backend submits the launcher's xdg-activation token when the
+    /// compositor advertises xdg-activation-v1. Without a token or protocol it
+    /// is a no-op and the compositor still decides focus.
+    pub fn raise(&mut self, startup_id: Option<&str>) {
+        #[cfg(test)]
+        if matches!(self.backend, Backend::Headless) {
+            self.raised.push(startup_id.map(str::to_string));
+            return;
+        }
         match &mut self.backend {
-            Backend::X11(x) => x.raise(),
-            Backend::Wayland(w) => w.raise(),
+            Backend::X11(x) => x.raise(startup_id),
+            Backend::Wayland(w) => w.raise(startup_id),
             #[cfg(test)]
             Backend::Headless => {}
         }
@@ -516,6 +557,11 @@ impl Window {
         }
     }
     pub fn xdnd_position(&self, target: u32, root_x: i16, root_y: i16, action: Atom, time: u32) {
+        #[cfg(test)]
+        if matches!(&self.backend, Backend::Headless) {
+            self.xdnd_positions.borrow_mut().push(action);
+            return;
+        }
         if let Backend::X11(x) = &self.backend {
             x.xdnd_position(target, root_x, root_y, action, time);
         }
@@ -531,11 +577,21 @@ impl Window {
         }
     }
     pub fn xdnd_status(&self, source: u32, accept: bool, action: Atom) {
+        #[cfg(test)]
+        if matches!(&self.backend, Backend::Headless) {
+            self.xdnd_statuses.borrow_mut().push((accept, action));
+            return;
+        }
         if let Backend::X11(x) = &self.backend {
             x.xdnd_status(source, accept, action);
         }
     }
     pub fn xdnd_finished(&self, source: u32, success: bool, action: Atom) {
+        #[cfg(test)]
+        if matches!(&self.backend, Backend::Headless) {
+            self.xdnd_finisheds.borrow_mut().push((success, action));
+            return;
+        }
         if let Backend::X11(x) = &self.backend {
             x.xdnd_finished(source, success, action);
         }
@@ -618,6 +674,18 @@ fn zero_xdnd_atoms() -> XdndAtoms {
 mod tests {
     use super::*;
     use millscale_sys::inotify::{PollFd, poll};
+
+    #[test]
+    fn headless_window_raise_records_startup_tokens_for_backend_propagation() {
+        let mut window = Window::headless(800, 600);
+        window.raise(Some("xdg-token-42"));
+        window.raise(None);
+        window.raise(Some(""));
+        assert_eq!(
+            window.raised,
+            vec![Some("xdg-token-42".to_string()), None, Some(String::new())]
+        );
+    }
 
     #[test]
     fn wake_pipe_wakes_poll_immediately_and_coalesces_bursts() {

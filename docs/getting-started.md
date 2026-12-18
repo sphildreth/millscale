@@ -214,7 +214,9 @@ accepted.
   on, you are asked first, with the item count and the exact disposition.
 - For true `mv` semantics, set **Settings → Desktop → Drag-out move** to
   **Delete permanently**. This is opt-in and sticky; the irreversible option is
-  never chosen implicitly.
+  never chosen implicitly. On X11, hold `Shift` while dragging to propose Move
+  (no modifier or `Ctrl` proposes Copy); a Copy, failed/cancelled drop or
+  timeout leaves the originals in place.
 - Drop files from another application onto a pane. The file manager negotiates
   the drop, requests the source's `text/uri-list`, and shows a confirmation with
   the item count and destination before copying. External *move* requests are

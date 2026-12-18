@@ -944,7 +944,7 @@ impl X11 {
     /// Ask the window manager to activate this window. `_NET_ACTIVE_WINDOW`
     /// is the EWMH request; the map/stack call is the fallback for a window
     /// manager that ignores it.
-    pub fn raise(&self) {
+    pub fn raise(&self, _startup_id: Option<&str>) {
         let active = self
             .conn
             .intern_atom(false, b"_NET_ACTIVE_WINDOW")

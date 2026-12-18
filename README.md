@@ -177,8 +177,8 @@ yet, so build from source or use the unsigned release assets.
   supports integer and fractional `--ui-scale` rendering through `wp_viewporter`,
   clipboard and compositor-mediated file drag-and-drop. XWayland is not used
   when a Wayland session is detected. Windows and macOS are not supported.
-- Release-candidate limitations: target-side Wayland Move is intentionally
-  disabled (copy-only target), viewer selection is line-granular, Markdown covers
+- Release-candidate limitations: target-side Move is intentionally disabled
+  (copy-only target on X11 and Wayland), viewer selection is line-granular, Markdown covers
   the core subset rather than every GFM construct, JSON trees are fully expanded,
   and forced-colours/high-contrast integration is untested. ARM64 binaries and
   COPR/AUR/crates.io publication remain external. The GitHub release is unsigned
@@ -208,12 +208,13 @@ yet, so build from source or use the unsigned release assets.
   extraction/read-only: `.tar.bz2` is browsable and a plain `.bz2` decompresses
   to its stripped filename through **Extract archive**; bzip2 creation is not
   offered.
-- Outgoing drag-and-drop negotiates **Copy only on X11**; move negotiation there
-  is not implemented. On Wayland the source offers Copy and Move. When a
-  destination accepts **Move**, Millscale moves its own originals to Trash rather
+- Outgoing drag-and-drop negotiates **Copy and Move** on both X11 (hold Shift;
+  Ctrl forces Copy) and Wayland. When a destination accepts **Move** and reports
+  a successful finished drop, Millscale moves its own originals to Trash rather
   than deleting them, because the trigger is a drag gesture rather than an
   explicit delete. True `mv` semantics are opt-in through
-  **Settings → Desktop → Drag-out move**. Incoming drags are always treated as
+  **Settings → Desktop → Drag-out move**. Copy, failed/cancelled drops and
+  timeouts leave the originals untouched. Incoming drags are always treated as
   copies; dropping into Millscale never removes the source's files.
 
 ## Screenshots

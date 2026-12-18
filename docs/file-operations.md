@@ -25,7 +25,7 @@ rename, copy, move, Trash move, archive operation or recursive delete.
 | Palette / Enter in Trash | Restore from Trash | Restores the selected Trash entries to their original paths, with the conflict workflow |
 | Palette | Restore Trash item to… | Restores the selected Trash item into a chosen directory |
 
-| Drag out → *Move* (Wayland) | Finish drag as move | Originals go to Trash by default; **Settings → Desktop → Drag-out move** can make this permanent |
+| Drag out → *Move* (accepted by target) | Finish drag as move | Originals go to Trash by default; **Settings → Desktop → Drag-out move** can make this permanent |
 
 Drag a row onto another pane to copy it; hold `Shift` while dropping to move it.
 Dragging a directory onto the Bookmarks section still adds a bookmark.
@@ -34,8 +34,10 @@ When another application accepts an outgoing drag as a **move**, Millscale has
 already handed over its copy, so finishing the gesture means getting rid of the
 originals. That disposal is an ordinary background file operation with progress,
 cancellation and undo — Trash by default, permanent only if you set
-**Settings → Desktop → Drag-out move** to **Delete permanently**. Outgoing drags
-on X11 negotiate Copy only, so this never fires there.
+**Settings → Desktop → Drag-out move** to **Delete permanently**. On X11, hold
+`Shift` while dragging to propose Move (no modifier or `Ctrl` proposes Copy);
+the target's successful `XdndFinished` action is authoritative. Copy, failed or
+cancelled drops and timeouts leave the originals untouched.
 
 The context menu and command palette expose the same commands. Settings → General
 controls whether the Delete key moves to Trash or deletes permanently, and whether
