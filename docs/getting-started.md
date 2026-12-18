@@ -296,9 +296,10 @@ Replace, Skip, Keep both or Cancel. Work runs in the background with progress an
 cancel; see [file-operations.md](file-operations.md).
 
 `F8`/`Delete` moves to Trash; `Shift+Delete` permanently deletes. The sidebar
-**Trash** view shows name, original location, deletion date and size, and offers
-Restore, Restore to…, Delete permanently and Empty Trash. `Ctrl+Z` reverses the
-last eligible rename/move/Trash/copy operation.
+**Trash** item and `trash://` open a browseable Trash tab showing name, original
+location, deletion date, size and type, with Restore (or just Enter on a row),
+Restore to…, Delete permanently and Empty Trash. `Ctrl+Z` reverses the last
+eligible rename/move/Trash/copy operation.
 
 **Compress to ZIP**, **tar.gz** and **tar.zst**, and **Extract archive** are in the
 context menu and palette. **Extract archive** also handles `.tar.bz2` archives and

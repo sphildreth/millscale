@@ -15,6 +15,8 @@ use crate::x11::uri_to_path;
 pub const MAX_BYTES: u64 = 1024 * 1024;
 /// Maximum recent entries returned to the sidebar.
 pub const MAX_ENTRIES: usize = 10;
+/// Maximum Recent-tab entries. The XBEL input is still bounded by MAX_BYTES.
+pub const TAB_ENTRIES: usize = 1000;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Recent {
@@ -32,7 +34,20 @@ pub fn load() -> Vec<Recent> {
     load_from(&path)
 }
 
+/// Read the bounded XBEL list for the browseable Recent tab. Kept separate
+/// from the sidebar's ten-entry convenience list.
+pub fn load_tab() -> Vec<Recent> {
+    let Some(path) = xbel_path() else {
+        return Vec::new();
+    };
+    load_from_capped(&path, TAB_ENTRIES)
+}
+
 pub fn load_from(path: &std::path::Path) -> Vec<Recent> {
+    load_from_capped(path, MAX_ENTRIES)
+}
+
+fn load_from_capped(path: &std::path::Path, cap: usize) -> Vec<Recent> {
     let Ok(file) = std::fs::File::open(path) else {
         return Vec::new();
     };
@@ -40,7 +55,11 @@ pub fn load_from(path: &std::path::Path) -> Vec<Recent> {
     if file.take(MAX_BYTES).read_to_string(&mut text).is_err() {
         return Vec::new();
     }
-    parse(&text)
+    if cap == MAX_ENTRIES {
+        parse(&text)
+    } else {
+        parse_capped(&text, cap)
+    }
 }
 
 fn xbel_path() -> Option<PathBuf> {
@@ -62,6 +81,10 @@ fn xbel_path() -> Option<PathBuf> {
 /// list is machine-generated; a small, bounded attribute scan handles it
 /// without adding an XML dependency and tolerates unknown elements.
 pub fn parse(text: &str) -> Vec<Recent> {
+    parse_capped(text, MAX_ENTRIES)
+}
+
+fn parse_capped(text: &str, cap: usize) -> Vec<Recent> {
     let mut out = Vec::new();
     let mut rest = text;
     while let Some(start) = rest.find("<bookmark") {
@@ -89,7 +112,7 @@ pub fn parse(text: &str) -> Vec<Recent> {
     }
     // XBEL appends the newest bookmark; show newest first, capped.
     out.reverse();
-    out.truncate(MAX_ENTRIES);
+    out.truncate(cap);
     out
 }
 
@@ -163,6 +186,31 @@ mod tests {
         assert_eq!(items[0].path, PathBuf::from("/tmp/a&b.txt"));
         assert_eq!(items[1].path, PathBuf::from("/tmp/café.txt"));
         assert_eq!(items[2].path, PathBuf::from("/tmp/one two.txt"));
+    }
+
+    #[test]
+    fn tab_reader_honours_its_explicit_cap_and_file_argument() {
+        let root = std::env::temp_dir().join(format!(
+            "ms-recents-tab-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("recently-used.xbel");
+        let mut text = String::from("<xbel>");
+        for i in 0..20 {
+            text.push_str(&format!("<bookmark href=\"file:///tmp/r{i}\"/>"));
+        }
+        text.push_str("</xbel>");
+        std::fs::write(&path, text).unwrap();
+        let items = load_from_capped(&path, 12);
+        assert_eq!(items.len(), 12);
+        assert_eq!(items[0].path, PathBuf::from("/tmp/r19"));
+        assert!(load_from_capped(&path, 0).is_empty());
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

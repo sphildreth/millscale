@@ -173,3 +173,58 @@ PASS`. The DEB built by `scripts/build-deb.sh` contains
 Not verified here: live Cinnamon Preferred Applications selection, a real Nemo
 coexistence session, a real user-bus activation, and the window-close lifecycle
 with a real display. Those remain on the Fedora 45 Cinnamon checklist.
+
+## 8. Workstream 2 implementation (2026-12-17)
+
+Approved by ADR-0032 and implemented as one cohesive change:
+
+- `ipc.rs` now classifies local `file://`, `trash:`, `recent://`, `computer://`,
+  `network://` and the validated GVFS/device schemes. Malformed, credential-
+  bearing and unsupported URIs are rejected without echoing the secret.
+  `Entry::Virtual` carries the typed location through the existing launch and
+  Open plumbing; FileManager1 item/property methods accept the same locations.
+- `Tab` has a typed virtual kind, typed `VirtualRow` identity/display fields,
+  virtual sorting and a dedicated detailed renderer showing name, type,
+  original/location, date and size. Virtual rows never enter generic
+  path-based operations; the command allowlist blocks file mutations and
+  generic drags. `Tab::begin_virtual` clears the previous local listing.
+- Recent uses the bounded XBEL reader (1 MiB input, 1,000-entry tab cap) on the
+  auxiliary pool. Computer/Network reuse the mount/device/gvfs worker readers.
+  Trash uses the existing freedesktop engine through a new explicit-root list
+  function; `.trashinfo` and file reads stay on workers. Trash listing keeps
+  the 10,000-entry bound and reports malformed records as diagnostics.
+- Trash is now a browseable tab: the sidebar item, `trash://` and `Open Trash`
+  open it. Restore (original and to...), Delete permanently and Empty Trash use
+  the existing operation pipeline; Enter restores selected rows and the Trash
+  delete keys require the ADR-0014 confirmation policy. Quick Look/Properties
+  read the trashed file's typed source path; generic rename/copy/move/archive
+  actions are unavailable on virtual rows. Trash tabs are not serialized.
+- Remote launches resolve/mount through the auxiliary pool and convert the
+  pending tab to the returned local GVFS directory; the URI grammar accepts
+  the device schemes only after validation and password rejection. The desktop
+  entry registers the accepted file-manager scheme handlers.
+- Docs and changelog updated: `docs/desktop-integration.md`,
+  `docs/installation.md`, `docs/file-operations.md`, `docs/getting-started.md`
+  and `CHANGELOG.md`.
+
+Automated evidence added in this workstream:
+
+- `ipc::tests::{supported_virtual_and_remote_schemes_classify,malformed_virtual_and_unsafe_uris_are_rejected}`
+- `gvfs::tests::remote_validation_accepts_device_locations_and_rejects_passwords`
+- `recents::tests::tab_reader_honours_its_explicit_cap_and_file_argument`
+- `ops::tests::trash_listing_reports_typed_rows_and_malformed_records_from_explicit_roots`
+- `app::tests::{virtual_launch_opens_typed_tabs_and_renders_rows,virtual_tabs_are_not_serialized_in_the_saved_session,trash_tab_restores_and_permanently_deletes_selected_entries,remote_launch_tab_becomes_local_after_worker_resolution}`
+
+The tests use explicit temporary XBEL and Trash roots where those readers are
+exercised; no test points them at the operator's home or Trash. The Trash tab
+paint test uses the headless window. Live GVFS/SMB/SFTP/MTP mounts, per-mount
+Trash and the Cinnamon Places/Preferred Applications click-through remain manual
+Fedora 45 checks and are not claimed here.
+
+Observed on 2026-12-17 for this workstream: `python3 scripts/do-precheck.py` →
+`PASS: Millscale pre-commit gate (11/11 gates)` with 959 tests passed;
+`bash scripts/test-desktop-integration.sh` → `4 passed; 0 failed`;
+`bash scripts/check-packaging-rpm.sh` in a disposable Fedora 45 container →
+`check-packaging-rpm: PASS`; the DEB built by `scripts/build-deb.sh` carries the
+updated desktop entry with the accepted scheme handlers. The desktop entry's
+`desktop-file-validate` run exited 0.

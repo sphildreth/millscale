@@ -411,13 +411,6 @@ pub fn parse_args() -> Args {
         match ipc::launch_from_args(&a.open_args, a.select_arg.as_ref(), false, startup_id) {
             Ok(l) => {
                 a.launch = l;
-                // A Trash-only launch still needs the overlay trigger.
-                if a.launch
-                    .as_ref()
-                    .is_some_and(|l| l.entries.iter().any(|e| matches!(e, LaunchEntry::Trash)))
-                {
-                    a.open_trash_once = true;
-                }
             }
             Err(e) => {
                 eprintln!("millscale: {e}");
@@ -2623,7 +2616,23 @@ impl App {
         let mut first = true;
         for entry in launch.entries {
             match entry {
-                LaunchEntry::Trash => self.args.open_trash_once = true,
+                LaunchEntry::Trash => {
+                    let kind = ipc::VirtualLocation::Trash;
+                    if first {
+                        self.set_active_tab_virtual(kind);
+                    } else {
+                        self.push_virtual_tab(kind, true);
+                    }
+                    first = false;
+                }
+                LaunchEntry::Virtual(kind) => {
+                    if first {
+                        self.set_active_tab_virtual(kind);
+                    } else {
+                        self.push_virtual_tab(kind, true);
+                    }
+                    first = false;
+                }
                 LaunchEntry::Dir(dir) => {
                     if first {
                         self.set_active_tab_dir(dir);
@@ -2666,7 +2675,12 @@ impl App {
     fn apply_running_launch(&mut self, launch: Launch) {
         for entry in launch.entries {
             match entry {
-                LaunchEntry::Trash => self.open_trash(),
+                LaunchEntry::Trash => {
+                    self.open_external_virtual_tab(ipc::VirtualLocation::Trash);
+                }
+                LaunchEntry::Virtual(kind) => {
+                    self.open_external_virtual_tab(kind);
+                }
                 LaunchEntry::Dir(dir) => {
                     self.open_external_tab(dir, None);
                 }
@@ -2691,6 +2705,8 @@ impl App {
             && let Some(tab) = self.tab_by_key_mut(key)
         {
             tab.cwd = dir;
+            tab.virtual_kind = None;
+            tab.virtual_rows.clear();
             tab.external = true;
         }
     }
@@ -2726,6 +2742,118 @@ impl App {
             self.scan_now(key, tab_gen, path);
         }
         Some(key)
+    }
+
+    /// Create a new virtual tab in the active pane without scheduling its
+    /// worker request. Callers either schedule it (running launches, user
+    /// commands) or let `navigate_all` schedule it during startup.
+    fn push_virtual_tab(&mut self, kind: ipc::VirtualLocation, external: bool) -> Option<TabId> {
+        let pane_id = self
+            .visible_panes()
+            .iter()
+            .copied()
+            .find(|&id| id == self.active)
+            .or_else(|| self.panes.first().map(|p| p.id))?;
+        let mut tab = self.new_tab(pane_id, PathBuf::new());
+        let key = tab.key;
+        tab.external = external;
+        tab.history.entries.clear();
+        tab.history.pos = 0;
+        tab.begin_virtual(kind);
+        if let Some(p) = self.pane_mut(pane_id) {
+            p.tabs.push(tab);
+            p.active = p.tabs.len() - 1;
+        }
+        Some(key)
+    }
+
+    /// Open a local directory in a new tab. Used by virtual-row Open/Reveal
+    /// actions so the virtual listing remains available. A tab opened from an
+    /// ephemeral handler tab inherits the ephemeral flag.
+    fn open_local_tab(&mut self, dir: PathBuf, select: Option<Vec<u8>>) -> Option<TabId> {
+        let pane_id = self
+            .visible_panes()
+            .iter()
+            .copied()
+            .find(|&id| id == self.active)
+            .or_else(|| self.panes.first().map(|p| p.id))?;
+        let external = self.active_tab().is_some_and(|t| t.external);
+        let mut tab = self.new_tab(pane_id, dir.clone());
+        let key = tab.key;
+        tab.external = external;
+        if let Some(p) = self.pane_mut(pane_id) {
+            p.tabs.push(tab);
+            p.active = p.tabs.len() - 1;
+        }
+        if let Some(name) = select {
+            self.pending_reveal = Some((key, dir.clone(), name));
+        }
+        let tab_gen = self.work.gens.bump(key);
+        if let Some(t) = self.tab_by_key_mut(key) {
+            t.generation = tab_gen;
+            t.scanning = true;
+        }
+        self.scan_now(key, tab_gen, dir);
+        Some(key)
+    }
+
+    fn open_external_virtual_tab(&mut self, kind: ipc::VirtualLocation) -> Option<TabId> {
+        let key = self.push_virtual_tab(kind.clone(), true)?;
+        self.schedule_virtual_tab(key, kind);
+        Some(key)
+    }
+
+    /// Schedule (or reschedule) the worker read for one virtual tab. Bumps the
+    /// tab generation so an older result can never populate a replacement.
+    fn schedule_virtual_tab(&mut self, key: TabId, kind: ipc::VirtualLocation) {
+        let tab_gen = self.work.gens.bump(key);
+        if let Some(t) = self.tab_by_key_mut(key) {
+            t.generation = tab_gen;
+            t.begin_virtual(kind.clone());
+        }
+        let ok = match &kind {
+            ipc::VirtualLocation::Remote(uri) => {
+                self.work.virtual_remote(key, tab_gen, uri.clone())
+            }
+            _ => self
+                .work
+                .virtual_list(key, tab_gen, kind.clone(), self.cfg.network_paths.clone()),
+        };
+        if !ok {
+            if let Some(t) = self.tab_by_key_mut(key) {
+                t.scanning = false;
+                t.err = Some("background worker queue is busy; press Ctrl+R to retry".to_string());
+            }
+            self.set_msg("Background worker queue is busy; try again", true);
+        }
+        self.invalidate_all();
+    }
+
+    fn reload_active_virtual(&mut self) {
+        if let Some(tab) = self.active_tab()
+            && let Some(kind) = tab.virtual_kind.clone()
+        {
+            let key = tab.key;
+            self.schedule_virtual_tab(key, kind);
+        }
+    }
+
+    /// Open a virtual location as a new browseable tab (sidebar, command and
+    /// path-bar actions). External launches use the cold/running launch paths.
+    pub fn open_virtual_location(&mut self, kind: ipc::VirtualLocation) {
+        let Some(key) = self.push_virtual_tab(kind.clone(), false) else {
+            return;
+        };
+        self.schedule_virtual_tab(key, kind);
+    }
+
+    fn set_active_tab_virtual(&mut self, kind: ipc::VirtualLocation) {
+        if let Some(key) = self.active_tab_key()
+            && let Some(t) = self.tab_by_key_mut(key)
+        {
+            t.external = true;
+            t.begin_virtual(kind);
+        }
     }
 
     // ------------------------------------------------------------ session
@@ -2859,11 +2987,16 @@ impl App {
         t
     }
 
-    /// Start (or restart) the initial scan for every open tab.
+    /// Start (or restart) the initial read for every open tab.
     fn navigate_all(&mut self) {
         let mut reqs = Vec::new();
+        let mut virtuals = Vec::new();
         for p in &mut self.panes {
             for t in &mut p.tabs {
+                if let Some(kind) = t.virtual_kind.clone() {
+                    virtuals.push((t.key, kind));
+                    continue;
+                }
                 t.generation = self.work.gens.bump(t.key);
                 t.scanning = true;
                 reqs.push((t.key, t.generation, t.cwd.clone()));
@@ -2871,6 +3004,9 @@ impl App {
         }
         for (key, tab_gen, path) in reqs {
             self.scan_now(key, tab_gen, path);
+        }
+        for (key, kind) in virtuals {
+            self.schedule_virtual_tab(key, kind);
         }
     }
 
@@ -2936,7 +3072,103 @@ impl App {
         None
     }
 
+    /// Commands that are safe on a typed virtual listing. File mutations,
+    /// drag/clipboard payloads, path editing, archive/admin actions and mode
+    /// switches are excluded so no generic path operation can see a virtual row.
+    fn virtual_command_allowed(cmd: Cmd) -> bool {
+        matches!(
+            cmd,
+            Cmd::Help
+                | Cmd::About
+                | Cmd::Open
+                | Cmd::Back
+                | Cmd::Forward
+                | Cmd::Home
+                | Cmd::NextPane
+                | Cmd::PrevPane
+                | Cmd::Filter
+                | Cmd::Refresh
+                | Cmd::OpenTrash
+                | Cmd::RestoreTrash
+                | Cmd::RestoreTrashTo
+                | Cmd::EmptyTrash
+                | Cmd::ConnectServer
+                | Cmd::MountDevice
+                | Cmd::UnmountDevice
+                | Cmd::EjectDevice
+                | Cmd::DiscoverShares
+                | Cmd::Trash
+                | Cmd::PermanentDelete
+                | Cmd::Undo
+                | Cmd::Redo
+                | Cmd::QuickLook
+                | Cmd::Viewer
+                | Cmd::Properties
+                | Cmd::OpenExternal
+                | Cmd::SelectAll
+                | Cmd::ToggleSelection
+                | Cmd::InvertSelection
+                | Cmd::ViewList
+                | Cmd::ToggleHidden
+                | Cmd::ToggleSidebar
+                | Cmd::ZoomIn
+                | Cmd::ZoomOut
+                | Cmd::ZoomReset
+                | Cmd::SortName
+                | Cmd::SortSize
+                | Cmd::SortDate
+                | Cmd::SortType
+                | Cmd::ToggleSortDirection
+                | Cmd::ToggleFoldersFirst
+                | Cmd::ToggleFkeys
+                | Cmd::CycleLanguage
+                | Cmd::LayoutSingle
+                | Cmd::LayoutDualH
+                | Cmd::LayoutDualV
+                | Cmd::LayoutTriple
+                | Cmd::LayoutQuad
+                | Cmd::WorkspaceSave
+                | Cmd::WorkspaceRestore
+                | Cmd::WorkspaceRename
+                | Cmd::WorkspaceDelete
+                | Cmd::SwapPanes
+                | Cmd::NextDestination
+                | Cmd::NewTab
+                | Cmd::CloseTab
+                | Cmd::NextTab
+                | Cmd::PrevTab
+                | Cmd::ReopenTab
+                | Cmd::NewWindow
+                | Cmd::Palette
+                | Cmd::Settings
+                | Cmd::Menu
+                | Cmd::ContextMenu
+                | Cmd::ToggleDiagnostics
+                | Cmd::Quit
+                | Cmd::Dismiss
+        )
+    }
+
     pub fn command_reason(&self, cmd: Cmd) -> Option<&'static str> {
+        if let Some(tab) = self.active_tab()
+            && tab.is_virtual()
+        {
+            if !Self::virtual_command_allowed(cmd) {
+                return Some("This action is not available in a virtual location");
+            }
+            let trash_tab = tab.virtual_kind == Some(ipc::VirtualLocation::Trash);
+            if matches!(
+                cmd,
+                Cmd::Trash
+                    | Cmd::PermanentDelete
+                    | Cmd::RestoreTrash
+                    | Cmd::RestoreTrashTo
+                    | Cmd::EmptyTrash
+            ) && !trash_tab
+            {
+                return Some("Open Trash and select an item first");
+            }
+        }
         match cmd {
             // Commands report an honest reason when they cannot run (nothing
             // selected, a busy operation, no destination pane) instead of
@@ -2990,15 +3222,20 @@ impl App {
                 }
             }
             Cmd::PasteFiles => None,
-            Cmd::RestoreTrashTo => {
-                if self.trash.as_ref().is_some_and(|t| !t.entries.is_empty()) {
-                    None
-                } else {
+            Cmd::RestoreTrash | Cmd::RestoreTrashTo => {
+                if self.selected_trash_entries().is_empty() {
                     Some("Open Trash and select an item first")
+                } else {
+                    None
                 }
             }
             Cmd::EmptyTrash => {
-                if self.trash.is_some() || self.trash_loading {
+                if self.trash.is_some()
+                    || self.trash_loading
+                    || self
+                        .active_tab()
+                        .is_some_and(|t| t.virtual_kind == Some(ipc::VirtualLocation::Trash))
+                {
                     None
                 } else {
                     Some("Open Trash first")
@@ -3050,44 +3287,32 @@ impl App {
                 }
             }
             Cmd::MountDevice => {
+                let sel = self.active_device_selection();
                 if self.device_busy {
                     Some("A device operation is already running")
-                } else if self
-                    .device_sel
-                    .as_ref()
-                    .and_then(|d| d.device.as_ref())
-                    .is_none()
-                {
-                    Some("Select a removable device in the sidebar first")
-                } else if self
-                    .device_sel
-                    .as_ref()
-                    .and_then(|d| d.device_mount.as_ref())
-                    .is_some()
-                {
+                } else if sel.as_ref().and_then(|d| d.device.as_ref()).is_none() {
+                    Some("Select a removable device in the sidebar or Computer")
+                } else if sel.as_ref().and_then(|d| d.device_mount.as_ref()).is_some() {
                     Some("The selected device is already mounted")
                 } else {
                     None
                 }
             }
             Cmd::UnmountDevice => {
+                let sel = self.active_device_selection();
                 if self.device_busy {
                     Some("A device operation is already running")
-                } else if self
-                    .device_sel
-                    .as_ref()
-                    .and_then(|d| d.device_mount.as_ref())
-                    .is_none()
-                {
+                } else if sel.as_ref().and_then(|d| d.device_mount.as_ref()).is_none() {
                     Some("Select a mounted removable device first")
                 } else {
                     None
                 }
             }
             Cmd::EjectDevice => {
+                let sel = self.active_device_selection();
                 if self.device_busy {
                     Some("A device operation is already running")
-                } else if self.device_sel.as_ref().is_none_or(|d| !d.device_eject) {
+                } else if sel.as_ref().is_none_or(|d| !d.device_eject) {
                     Some("Select an ejectable device first")
                 } else {
                     None
@@ -3347,6 +3572,14 @@ impl App {
             self.set_msg(reason, false);
             return;
         }
+        if self
+            .active_tab()
+            .is_some_and(|t| t.virtual_kind == Some(ipc::VirtualLocation::Trash))
+            && matches!(cmd, Cmd::Trash | Cmd::PermanentDelete)
+        {
+            self.confirm_delete_trash();
+            return;
+        }
         match cmd {
             Cmd::Help => self.open_help(),
             Cmd::About => self.open_about(),
@@ -3522,6 +3755,7 @@ impl App {
             Cmd::UnmountDevice => self.device_op(crate::devices::Op::Unmount),
             Cmd::EjectDevice => self.device_op(crate::devices::Op::Eject),
             Cmd::RemoveNetworkLocation => self.remove_network_location(),
+            Cmd::RestoreTrash => self.restore_trash_selected(),
             Cmd::RestoreTrashTo => self.prompt_restore_to(),
             Cmd::EmptyTrash => self.empty_trash(),
             Cmd::BookmarkSelection => self.add_selected_bookmarks(),
@@ -3633,6 +3867,9 @@ impl App {
         let Some(t) = self.active_tab() else {
             return Vec::new();
         };
+        if t.is_virtual() {
+            return Vec::new();
+        }
         if t.len() == 0 {
             return vec![t.cwd.clone()];
         }
@@ -4038,23 +4275,29 @@ impl App {
     }
 
     fn open_quick(&mut self, viewer: bool) {
-        let (key, entry, ext, is_dir, is_link, path, tab_gen) = {
-            let Some(t) = self.active_tab() else { return };
-            if t.len() == 0 {
-                self.set_msg("Nothing is selected", false);
-                return;
-            }
-            let item = t.sel.min(t.len() - 1);
-            (
-                t.key,
-                t.entry(item),
-                t.ext(item).to_ascii_lowercase(),
-                t.is_dir(item),
-                t.dtype(item) == millscale_io::DT_LNK,
-                t.path(item),
-                t.generation,
-            )
+        let Some(t) = self.active_tab() else { return };
+        if t.len() == 0 {
+            self.set_msg("Nothing is selected", false);
+            return;
+        }
+        let item = t.sel.min(t.len() - 1);
+        let path = if t.is_virtual() {
+            t.preview_path(item)
+        } else {
+            Some(t.path(item))
         };
+        let Some(path) = path else {
+            self.set_msg("This virtual location has no previewable path", true);
+            return;
+        };
+        let (key, entry, ext, is_dir, is_link, tab_gen) = (
+            t.key,
+            t.entry(item),
+            t.ext(item).to_ascii_lowercase(),
+            t.is_dir(item),
+            t.dtype(item) == millscale_io::DT_LNK,
+            t.generation,
+        );
         let nonce = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_nanos() as u64)
@@ -4118,10 +4361,18 @@ impl App {
             return;
         }
         let item = t.sel.min(t.len() - 1);
+        let path = if t.is_virtual() {
+            t.preview_path(item)
+        } else {
+            Some(t.path(item))
+        };
+        let Some(path) = path else {
+            self.set_msg("This virtual location has no properties target", true);
+            return;
+        };
         let key = t.key;
         let entry = t.entry(item);
         let entry_is_dir = t.is_dir(item);
-        let path = t.path(item);
         let identity = t
             .meta
             .get(item)
@@ -4434,10 +4685,13 @@ impl App {
         {
             return;
         }
+        let Some(path) = tab.source_path(pos) else {
+            return;
+        };
         let req = ContentRequest {
             id: content_id(ps.tab_key, ps.entry as u64, false),
             generation: self.content.generation(),
-            path: tab.path(pos),
+            path,
             src_size: meta.size,
             src_mtime: meta.mtime,
             src_dev: meta.dev,
@@ -4594,10 +4848,9 @@ impl App {
                 format!("{stem}{suffix}")
             }
             EditTarget::TrashRestoreTo => self
-                .trash
-                .as_ref()
-                .and_then(|t| t.entries.get(t.sel))
-                .and_then(|e| e.original.parent())
+                .selected_trash_entries()
+                .first()
+                .and_then(|e| e.original.parent().map(|p| p.to_path_buf()))
                 .map(|p| p.display().to_string())
                 .unwrap_or_default(),
             EditTarget::ExtractSelectedName => String::new(),
@@ -5205,16 +5458,12 @@ impl App {
                 );
             }
             EditTarget::TrashRestoreTo => {
-                let Some(entry) = self
-                    .trash
-                    .as_ref()
-                    .and_then(|t| t.entries.get(t.sel))
-                    .cloned()
-                else {
+                let entries = self.selected_trash_entries();
+                if entries.is_empty() {
                     self.set_msg("No Trash item selected", true);
                     self.invalidate_all();
                     return;
-                };
+                }
                 let text = edit.text.trim();
                 if text.is_empty() {
                     self.set_msg("Enter a destination directory", true);
@@ -5222,16 +5471,24 @@ impl App {
                     return;
                 }
                 let mut dir = PathBuf::from(text);
-                if !dir.is_absolute()
-                    && let Some(cwd) = self.active_tab().map(|t| t.cwd.clone())
-                {
-                    dir = cwd.join(dir);
+                if !dir.is_absolute() {
+                    let cwd = self
+                        .active_tab()
+                        .map(|t| t.cwd.clone())
+                        .filter(|p| !p.as_os_str().is_empty());
+                    if let Some(cwd) = cwd {
+                        dir = cwd.join(dir);
+                    } else {
+                        self.set_msg("Enter an absolute destination directory", true);
+                        self.invalidate_all();
+                        return;
+                    }
                 }
-                let handle =
-                    crate::ops::start_trash_restore_to(vec![entry], dir, self.op_tx.clone());
+                let total = entries.len() as u32;
+                let handle = crate::ops::start_trash_restore_to(entries, dir, self.op_tx.clone());
                 self.progress = Some(OpProgress {
                     done: 0,
-                    total: 1,
+                    total,
                     current: "Restoring…".into(),
                     handle,
                 });
@@ -5416,12 +5673,54 @@ impl App {
         }
     }
 
+    fn virtual_device_selection(&self) -> Option<SidebarItem> {
+        let tab = self.active_tab()?;
+        if tab.virtual_kind.as_ref() != Some(&ipc::VirtualLocation::Computer) {
+            return None;
+        }
+        let row = tab.virtual_row(tab.sel.min(tab.len().saturating_sub(1)))?;
+        match &row.item {
+            VirtualItem::Computer {
+                path,
+                device,
+                ejectable,
+            } => {
+                let device = device.clone()?;
+                Some(SidebarItem {
+                    label: row.name.clone(),
+                    path: path.clone().unwrap_or_default(),
+                    icon: Icon::Drive,
+                    header: false,
+                    exists: row.is_dir,
+                    bookmark: None,
+                    action: None,
+                    network: None,
+                    reveal: false,
+                    device: Some(device),
+                    device_mount: path.clone(),
+                    device_eject: *ejectable,
+                })
+            }
+            _ => None,
+        }
+    }
+
+    fn active_device_selection(&self) -> Option<SidebarItem> {
+        self.virtual_device_selection()
+            .or_else(|| self.device_sel.clone())
+    }
+
     fn device_op(&mut self, op: crate::devices::Op) {
+        let sel = self.active_device_selection();
+        self.device_op_for(sel, op);
+    }
+
+    fn device_op_for(&mut self, sel: Option<SidebarItem>, op: crate::devices::Op) {
         if self.device_busy {
             self.set_msg("A device operation is already running", true);
             return;
         }
-        let Some(sel) = self.device_sel.clone() else {
+        let Some(sel) = sel else {
             self.set_msg("Select a removable device in the sidebar first", true);
             return;
         };
@@ -5490,6 +5789,20 @@ impl App {
         if let Some(text) = path.to_str()
             && text.contains("://")
         {
+            if let Ok(entry) = ipc::LaunchArg::from_text(text).classify_open() {
+                match entry {
+                    ipc::Entry::Virtual(ipc::VirtualLocation::Remote(_)) => {}
+                    ipc::Entry::Virtual(kind) => {
+                        self.open_virtual_location(kind);
+                        return;
+                    }
+                    ipc::Entry::Trash => {
+                        self.open_virtual_location(ipc::VirtualLocation::Trash);
+                        return;
+                    }
+                    _ => {}
+                }
+            }
             self.connect_server(text);
             return;
         }
@@ -5535,6 +5848,8 @@ impl App {
             tab.history.push(path.clone());
         }
         tab.cwd = path.clone();
+        tab.virtual_kind = None;
+        tab.virtual_rows.clear();
         tab.generation = tab_gen;
         tab.scanning = true;
         tab.scroll = 0;
@@ -5585,6 +5900,9 @@ impl App {
             (p, Some(t.pos))
         };
         if let (Some(path), Some(pos)) = target {
+            if path.as_os_str().is_empty() {
+                return;
+            }
             if let Some(tab) = self.tab_by_key_mut(key) {
                 tab.history.pos = pos;
             }
@@ -5594,6 +5912,10 @@ impl App {
 
     fn up(&mut self) {
         let Some(tab) = self.active_tab() else { return };
+        if tab.is_virtual() {
+            self.set_msg("A virtual location has no parent directory", false);
+            return;
+        }
         let mut p = tab.cwd.clone();
         if !p.pop() {
             self.set_msg("Already at the filesystem root", false);
@@ -5603,6 +5925,56 @@ impl App {
     }
 
     fn activate_selection(&mut self) {
+        if let Some(tab) = self.active_tab()
+            && tab.is_virtual()
+        {
+            if tab.len() == 0 {
+                return;
+            }
+            let Some(row) = tab.virtual_row(tab.sel.min(tab.len() - 1)).cloned() else {
+                return;
+            };
+            match row.item {
+                VirtualItem::Recent { path, exists } => {
+                    if !exists {
+                        self.set_msg(
+                            &format!("The recent item no longer exists: {}", path.display()),
+                            true,
+                        );
+                        return;
+                    }
+                    if row.is_dir {
+                        self.open_local_tab(path, None);
+                    } else {
+                        let (parent, name) = App::split_entry(&path);
+                        self.open_local_tab(parent, Some(name));
+                    }
+                }
+                VirtualItem::Computer { path, device, .. } => {
+                    if let Some(path) = path
+                        && path.is_dir()
+                    {
+                        self.open_local_tab(path, None);
+                    } else if device.is_some() {
+                        self.device_op(crate::devices::Op::Mount);
+                    } else {
+                        self.set_msg("The mount is not available", true);
+                    }
+                }
+                VirtualItem::Network { path, .. } => {
+                    if let Some(path) = path {
+                        self.open_local_tab(path, None);
+                    } else {
+                        self.set_msg("The network location is not mounted", true);
+                    }
+                }
+                VirtualItem::Trash(_) => self.restore_trash_selected(),
+                VirtualItem::ConnectServer => {
+                    self.start_edit_with_text(EditTarget::Path, "smb://".to_string());
+                }
+            }
+            return;
+        }
         let Some(tab) = self.active_tab() else { return };
         if tab.len() == 0 {
             return;
@@ -5661,6 +6033,13 @@ impl App {
     }
 
     fn set_mode(&mut self, mode: Mode) {
+        if self
+            .active_tab()
+            .is_some_and(|t| t.is_virtual() && mode != Mode::Detailed)
+        {
+            self.set_msg("Virtual locations use the detailed list", false);
+            return;
+        }
         let Some(tab) = self.active_tab_mut() else {
             return;
         };
@@ -5775,9 +6154,24 @@ impl App {
     fn refresh(&mut self) {
         let Some(tab) = self.active_tab() else { return };
         let key = tab.key;
+        if let Some(kind) = tab.virtual_kind.clone() {
+            self.schedule_virtual_tab(key, kind);
+            self.set_msg("Refreshed", false);
+            return;
+        }
         let path = tab.cwd.clone();
         self.load_tab(key, path, false);
         self.set_msg("Refreshed", false);
+    }
+
+    /// A real local directory for actions that need one while a virtual tab is
+    /// active (New Tab, adding a pane). Never returns the empty virtual cwd.
+    fn local_start_dir(&self) -> PathBuf {
+        self.active_tab()
+            .filter(|t| !t.is_virtual() && !t.cwd.as_os_str().is_empty())
+            .map(|t| t.cwd.clone())
+            .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
+            .unwrap_or_else(|| PathBuf::from("/"))
     }
 
     fn new_tab_here(&mut self) {
@@ -5789,10 +6183,7 @@ impl App {
         else {
             return;
         };
-        let cwd = self
-            .active_tab()
-            .map(|t| t.cwd.clone())
-            .unwrap_or_else(|| PathBuf::from("/"));
+        let cwd = self.local_start_dir();
         let tab = self.new_tab(pane_id, cwd);
         let key = tab.key;
         if let Some(p) = self.pane_mut(pane_id) {
@@ -6053,16 +6444,7 @@ impl App {
     }
 
     fn open_trash(&mut self) {
-        self.overlay = Overlay::Trash;
-        self.trash_loading = true;
-        self.trash = Some(TrashState {
-            entries: Vec::new(),
-            sel: 0,
-            scroll: 0,
-            error: None,
-        });
-        crate::ops::start_trash_list(self.op_tx.clone());
-        self.invalidate_all();
+        self.open_virtual_location(ipc::VirtualLocation::Trash);
     }
 
     fn reload_trash(&mut self) {
@@ -6111,27 +6493,53 @@ impl App {
         }
     }
 
+    /// Selected Trash entries from the active browseable Trash tab, with the
+    /// old modal state as a compatibility fallback.
+    fn selected_trash_entries(&self) -> Vec<crate::ops::TrashEntry> {
+        if let Some(tab) = self.active_tab()
+            && tab.virtual_kind == Some(ipc::VirtualLocation::Trash)
+            && tab.len() > 0
+        {
+            let mut entries: Vec<u32> = tab.selected.iter().copied().collect();
+            if entries.is_empty() {
+                entries.push(tab.entry(tab.sel.min(tab.len() - 1)));
+            }
+            entries.sort_unstable();
+            entries.dedup();
+            return entries
+                .into_iter()
+                .filter_map(|e| match &tab.virtual_rows.get(e as usize)?.item {
+                    VirtualItem::Trash(entry) => Some(entry.clone()),
+                    _ => None,
+                })
+                .collect();
+        }
+        self.trash
+            .as_ref()
+            .and_then(|state| state.entries.get(state.sel).cloned())
+            .into_iter()
+            .collect()
+    }
+
     fn prompt_restore_to(&mut self) {
-        let Some(t) = &self.trash else {
-            self.set_msg("Open Trash first", false);
-            return;
-        };
-        if t.entries.is_empty() {
-            self.set_msg("Trash is empty", false);
+        if self.selected_trash_entries().is_empty() {
+            self.set_msg("Open Trash and select an item first", false);
             return;
         }
         self.start_edit(EditTarget::TrashRestoreTo);
     }
 
     fn restore_trash_selected(&mut self) {
-        let Some(state) = &self.trash else { return };
-        let Some(entry) = state.entries.get(state.sel).cloned() else {
+        let entries = self.selected_trash_entries();
+        if entries.is_empty() {
+            self.set_msg("No Trash item selected", true);
             return;
-        };
-        let handle = crate::ops::start_trash_restore(vec![entry], self.op_tx.clone());
+        }
+        let total = entries.len() as u32;
+        let handle = crate::ops::start_trash_restore(entries, self.op_tx.clone());
         self.progress = Some(OpProgress {
             done: 0,
-            total: 1,
+            total,
             current: "Restoring…".into(),
             handle,
         });
@@ -6140,14 +6548,16 @@ impl App {
     }
 
     fn delete_trash_selected(&mut self) {
-        let Some(state) = &self.trash else { return };
-        let Some(entry) = state.entries.get(state.sel).cloned() else {
+        let entries = self.selected_trash_entries();
+        if entries.is_empty() {
+            self.set_msg("No Trash item selected", true);
             return;
-        };
-        let handle = crate::ops::start_trash_delete(vec![entry], self.op_tx.clone());
+        }
+        let total = entries.len() as u32;
+        let handle = crate::ops::start_trash_delete(entries, self.op_tx.clone());
         self.progress = Some(OpProgress {
             done: 0,
-            total: 1,
+            total,
             current: "Deleting…".into(),
             handle,
         });
@@ -6159,7 +6569,7 @@ impl App {
         let Some(t) = self.active_tab() else {
             return Vec::new();
         };
-        if t.len() == 0 {
+        if t.is_virtual() || t.len() == 0 {
             return Vec::new();
         }
         let mut entries: Vec<u32> = t.selected.iter().copied().collect();
@@ -7058,8 +7468,13 @@ impl App {
 
     fn refresh_all(&mut self) {
         let mut reqs = Vec::new();
+        let mut virtuals = Vec::new();
         for pane in &mut self.panes {
             for tab in &mut pane.tabs {
+                if let Some(kind) = tab.virtual_kind.clone() {
+                    virtuals.push((tab.key, kind));
+                    continue;
+                }
                 tab.generation = self.work.gens.bump(tab.key);
                 tab.scanning = true;
                 reqs.push((tab.key, tab.generation, tab.cwd.clone()));
@@ -7067,6 +7482,9 @@ impl App {
         }
         for (key, generation, path) in reqs {
             self.scan_now(key, generation, path);
+        }
+        for (key, kind) in virtuals {
+            self.schedule_virtual_tab(key, kind);
         }
         self.content.bump_generation();
         self.invalidate_all();
@@ -8395,7 +8813,7 @@ impl App {
         let Some(t) = self.active_tab() else {
             return Vec::new();
         };
-        if t.len() == 0 {
+        if t.is_virtual() || t.len() == 0 {
             return Vec::new();
         }
         let mut entries: Vec<u32> = t.selected.iter().copied().collect();
@@ -9996,7 +10414,17 @@ impl App {
             self.set_msg("Open externally is available for files only", false);
             return;
         }
-        let path = tab.path(item);
+        let path = if tab.is_virtual() {
+            match tab.preview_path(item) {
+                Some(path) => path,
+                None => {
+                    self.set_msg("This virtual location has no openable path", true);
+                    return;
+                }
+            }
+        } else {
+            tab.path(item)
+        };
         match std::process::Command::new("xdg-open")
             .arg(&path)
             .stdin(std::process::Stdio::null())
@@ -10028,10 +10456,7 @@ impl App {
         }
         while ids.len() < n {
             let id = self.alloc_pane_id();
-            let cwd = self
-                .active_tab()
-                .map(|t| t.cwd.clone())
-                .unwrap_or_else(|| PathBuf::from("/"));
+            let cwd = self.local_start_dir();
             let mut tab = self.new_tab(id, cwd);
             let tab_gen = self.work.gens.bump(tab.key);
             tab.generation = tab_gen;
@@ -11986,6 +12411,11 @@ impl App {
         let Some(t) = self.pane(id).map(|p| p.tab()) else {
             return;
         };
+        // Virtual rows are not local paths; dragging one out would fabricate a
+        // path or a file operation on a row that has only typed actions.
+        if t.is_virtual() {
+            return;
+        }
         let mut entries: Vec<u32> = t.selected.iter().copied().collect();
         if entries.is_empty() {
             entries.push(t.entry(item));
@@ -12751,12 +13181,18 @@ impl App {
         let show_sort = crumb.w >= 220;
         if show_views && (view_list.contains(x, y) || view_grid.contains(x, y)) {
             self.focus_pane(id);
-            if let Some(t) = self.pane_mut(id).map(|p| p.tab_mut()) {
-                t.mode = if view_list.contains(x, y) {
-                    Mode::Detailed
-                } else {
-                    Mode::Thumbs
-                };
+            let wanted = if view_list.contains(x, y) {
+                Mode::Detailed
+            } else {
+                Mode::Thumbs
+            };
+            if self
+                .pane(id)
+                .is_some_and(|p| p.tab().is_virtual() && wanted != Mode::Detailed)
+            {
+                self.set_msg("Virtual locations use the detailed list", false);
+            } else if let Some(t) = self.pane_mut(id).map(|p| p.tab_mut()) {
+                t.mode = wanted;
             }
             self.invalidate_all();
             return;
@@ -12788,6 +13224,9 @@ impl App {
                 self.focus_pane(id);
                 if let Some(p) = self.pane(id) {
                     let t = p.tab();
+                    if t.is_virtual() {
+                        return;
+                    }
                     if i == usize::MAX {
                         self.start_edit(EditTarget::Path);
                     } else {
@@ -14574,7 +15013,9 @@ impl App {
         {
             return;
         }
-        let path = tab.path(pos);
+        let Some(path) = tab.source_path(pos) else {
+            return;
+        };
         let tab_gen = tab.generation;
         let ok = self.work.text(TextReq {
             key,
@@ -14607,7 +15048,9 @@ impl App {
         if tab.is_dir(pos) {
             return;
         }
-        let path = tab.path(pos);
+        let Some(path) = tab.source_path(pos) else {
+            return;
+        };
         let tab_gen = tab.generation;
         let ok = self.work.text(TextReq {
             key,
@@ -16354,7 +16797,9 @@ impl App {
                 {
                     continue;
                 }
-                let path = t.path(item);
+                let Some(path) = t.source_path(item) else {
+                    continue;
+                };
                 requests.push((
                     t.key,
                     e,
@@ -16409,7 +16854,9 @@ impl App {
                     if tab.last_preview != id || tab.preview_entry != Some(entry as usize) {
                         let pos = tab.view.iter().position(|&e| e == entry);
                         if let Some(pos) = pos {
-                            let path = tab.path(pos);
+                            let Some(path) = tab.source_path(pos) else {
+                                return did;
+                            };
                             let src_size =
                                 tab.meta.get(entry as usize).map(|m| m.size).unwrap_or(0);
                             let src_mtime =
@@ -16983,6 +17430,7 @@ impl App {
                     }
                     Err(e) => self.set_msg(&e, true),
                 }
+                self.reload_active_virtual();
             }
             Msg::Gvfs { id, op, result } => {
                 if self.gvfs_pending.as_ref().map(|p| p.0) != Some(id) {
@@ -17019,6 +17467,7 @@ impl App {
                     }
                     Err(e) => self.set_msg(&e, true),
                 }
+                self.reload_active_virtual();
             }
             Msg::Sidebar {
                 generation,
@@ -17032,6 +17481,58 @@ impl App {
                     self.devices = devices;
                     self.networks = networks;
                     self.invalidate_all();
+                }
+            }
+            Msg::VirtualList {
+                key,
+                generation,
+                kind,
+                rows,
+                error,
+            } => {
+                let mut message = None;
+                let mut handled = false;
+                if let Some(tab) = self.tab_by_key_mut(key) {
+                    if tab.generation != generation || tab.virtual_kind.as_ref() != Some(&kind) {
+                        return;
+                    }
+                    if rows.is_empty() && error.is_some() {
+                        tab.scanning = false;
+                        tab.err = error;
+                    } else {
+                        message = error;
+                        tab.install_virtual(kind, rows);
+                    }
+                    handled = true;
+                }
+                if let Some(message) = message {
+                    self.set_msg(&message, true);
+                }
+                if handled {
+                    self.invalidate_all();
+                }
+            }
+            Msg::VirtualRemote {
+                key,
+                generation,
+                result,
+            } => {
+                if let Some(tab) = self.tab_by_key_mut(key) {
+                    if tab.generation != generation {
+                        return;
+                    }
+                } else {
+                    return;
+                }
+                match result {
+                    Ok(path) => self.load_tab(key, path, false),
+                    Err(e) => {
+                        if let Some(tab) = self.tab_by_key_mut(key) {
+                            tab.scanning = false;
+                            tab.err = Some(e);
+                        }
+                        self.invalidate_all();
+                    }
                 }
             }
             Msg::WorkerFailed { pool, detail } => {
@@ -18341,8 +18842,9 @@ impl App {
             let mut active_tab = 0;
             for (idx, t) in p.tabs.iter().enumerate() {
                 // Desktop-opened tabs are ephemeral; saving one would let an
-                // external "open folder" overwrite the user's layout.
-                if t.external {
+                // external "open folder" overwrite the user's layout. Virtual
+                // locations are typed state and have no durable local path.
+                if t.external || t.is_virtual() {
                     continue;
                 }
                 if idx == p.active {
@@ -22101,6 +22603,320 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    fn virtual_temp_dir(tag: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!(
+            "ms-virtual-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    fn install_virtual_rows(
+        app: &mut App,
+        key: TabId,
+        kind: ipc::VirtualLocation,
+        rows: Vec<VirtualRow>,
+    ) {
+        let generation = app.work.gens.bump(key);
+        if let Some(tab) = app.tab_by_key_mut(key) {
+            tab.generation = generation;
+        }
+        app.handle_msg(crate::work::Msg::VirtualList {
+            key,
+            generation,
+            kind,
+            rows,
+            error: None,
+        });
+    }
+
+    fn wait_for_op(app: &mut App) -> crate::ops::Msg {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            match app
+                .op_rx
+                .recv_timeout(std::time::Duration::from_millis(100))
+            {
+                Ok(msg @ crate::ops::Msg::Done { .. }) => return msg,
+                Ok(crate::ops::Msg::Failed { error, .. })
+                | Ok(crate::ops::Msg::Refused { error, .. }) => {
+                    panic!("trash operation failed: {error}")
+                }
+                Ok(crate::ops::Msg::NeedPolicy { .. }) => panic!("unexpected conflict policy"),
+                Ok(_) => {}
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                    assert!(
+                        std::time::Instant::now() < deadline,
+                        "trash operation timed out"
+                    );
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                    panic!("trash operation worker disconnected")
+                }
+            }
+        }
+    }
+
+    fn trash_fixture(root: &Path) -> (PathBuf, Vec<crate::ops::TrashEntry>) {
+        let trash = root.join("Trash");
+        std::fs::create_dir_all(trash.join("files")).unwrap();
+        std::fs::create_dir_all(trash.join("info")).unwrap();
+        for (name, date) in [
+            ("a.txt", "2026-12-17T12:34:56"),
+            ("b.txt", "2026-12-16T01:02:03"),
+        ] {
+            std::fs::write(trash.join("files").join(name), name.as_bytes()).unwrap();
+            std::fs::write(
+                trash.join("info").join(format!("{name}.trashinfo")),
+                format!(
+                    "[Trash Info]\nPath={}\nDeletionDate={date}\n",
+                    root.join("restore").join(name).display()
+                ),
+            )
+            .unwrap();
+        }
+        let (entries, malformed) =
+            crate::ops::trash_entries_from_roots(std::slice::from_ref(&trash));
+        assert_eq!(malformed, 0);
+        (trash, entries)
+    }
+
+    #[test]
+    fn virtual_launch_opens_typed_tabs_and_renders_rows() {
+        let root = virtual_temp_dir("open");
+        let recent_dir = root.join("recent");
+        std::fs::create_dir_all(&recent_dir).unwrap();
+        let recent_file = recent_dir.join("note.txt");
+        std::fs::write(&recent_file, b"recent").unwrap();
+        let xbel = root.join("recently-used.xbel");
+        std::fs::write(
+            &xbel,
+            format!(
+                "<xbel><bookmark href=\"{}\"/></xbel>",
+                crate::x11::path_to_uri(&recent_file)
+            ),
+        )
+        .unwrap();
+        let recent_rows: Vec<VirtualRow> = crate::recents::load_from(&xbel)
+            .into_iter()
+            .map(recent_virtual_row)
+            .collect();
+        assert_eq!(recent_rows.len(), 1);
+        assert_eq!(recent_rows[0].detail, recent_file.display().to_string());
+
+        let mount = root.join("mount");
+        std::fs::create_dir_all(&mount).unwrap();
+        let computer = SidebarItem {
+            label: "USB".into(),
+            path: mount.clone(),
+            icon: Icon::Drive,
+            header: false,
+            exists: true,
+            bookmark: None,
+            action: None,
+            network: None,
+            reveal: false,
+            device: Some("mtp://device".into()),
+            device_mount: Some(mount.clone()),
+            device_eject: true,
+        };
+        let network = SidebarItem {
+            label: "NAS".into(),
+            path: mount.clone(),
+            icon: Icon::Drive,
+            header: false,
+            exists: true,
+            bookmark: None,
+            action: None,
+            network: None,
+            reveal: false,
+            device: None,
+            device_mount: None,
+            device_eject: false,
+        };
+        let (trash, entries) = trash_fixture(&root);
+
+        let mut app = test_app(1200, 800);
+        app.apply_cold_launch(Launch {
+            entries: vec![
+                LaunchEntry::Virtual(ipc::VirtualLocation::Recent),
+                LaunchEntry::Virtual(ipc::VirtualLocation::Computer),
+                LaunchEntry::Virtual(ipc::VirtualLocation::Network),
+                LaunchEntry::Trash,
+            ],
+            startup_id: String::new(),
+        });
+        let keys: Vec<TabId> = app.pane(1).unwrap().tabs.iter().map(|t| t.key).collect();
+        assert_eq!(keys.len(), 4);
+        assert_eq!(
+            app.tab_by_key(keys[0]).unwrap().virtual_kind,
+            Some(ipc::VirtualLocation::Recent)
+        );
+        assert_eq!(
+            app.tab_by_key(keys[1]).unwrap().virtual_kind,
+            Some(ipc::VirtualLocation::Computer)
+        );
+        assert_eq!(
+            app.tab_by_key(keys[2]).unwrap().virtual_kind,
+            Some(ipc::VirtualLocation::Network)
+        );
+        assert_eq!(
+            app.tab_by_key(keys[3]).unwrap().virtual_kind,
+            Some(ipc::VirtualLocation::Trash)
+        );
+        assert_eq!(tab_title(app.tab_by_key(keys[3]).unwrap()), "Trash");
+
+        install_virtual_rows(&mut app, keys[0], ipc::VirtualLocation::Recent, recent_rows);
+        install_virtual_rows(
+            &mut app,
+            keys[1],
+            ipc::VirtualLocation::Computer,
+            vec![computer_virtual_row(&computer)],
+        );
+        install_virtual_rows(
+            &mut app,
+            keys[2],
+            ipc::VirtualLocation::Network,
+            vec![network_virtual_row(&network), connect_server_row()],
+        );
+        install_virtual_rows(
+            &mut app,
+            keys[3],
+            ipc::VirtualLocation::Trash,
+            entries.into_iter().map(trash_virtual_row).collect(),
+        );
+        assert_eq!(app.tab_by_key(keys[0]).unwrap().virtual_rows.len(), 1);
+        assert_eq!(app.tab_by_key(keys[1]).unwrap().virtual_rows.len(), 1);
+        assert_eq!(app.tab_by_key(keys[2]).unwrap().virtual_rows.len(), 2);
+        let trash_rows = app.tab_by_key(keys[3]).unwrap().virtual_rows.clone();
+        assert_eq!(trash_rows.len(), 2);
+        assert!(
+            trash_rows
+                .iter()
+                .all(|r| r.detail.starts_with(root.to_str().unwrap()))
+        );
+        assert!(
+            painted_pixels(&mut app) > 0,
+            "the virtual Trash tab must paint"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = trash;
+    }
+
+    #[test]
+    fn remote_launch_tab_becomes_local_after_worker_resolution() {
+        let root = virtual_temp_dir("remote");
+        let mounted = root.join("mounted");
+        std::fs::create_dir_all(&mounted).unwrap();
+        std::fs::write(mounted.join("file.txt"), b"x").unwrap();
+        let mut app = test_app(800, 600);
+        app.apply_cold_launch(Launch {
+            entries: vec![LaunchEntry::Virtual(ipc::VirtualLocation::Remote(
+                "sftp://host/".into(),
+            ))],
+            startup_id: String::new(),
+        });
+        let key = app.active_tab_key().unwrap();
+        assert_eq!(
+            app.active_tab().unwrap().virtual_kind,
+            Some(ipc::VirtualLocation::Remote("sftp://host/".into()))
+        );
+        let generation = app.work.gens.bump(key);
+        if let Some(tab) = app.tab_by_key_mut(key) {
+            tab.generation = generation;
+        }
+        app.handle_msg(crate::work::Msg::VirtualRemote {
+            key,
+            generation,
+            result: Ok(mounted.clone()),
+        });
+        let tab = app.tab_by_key(key).unwrap();
+        assert!(tab.virtual_kind.is_none());
+        assert_eq!(tab.cwd, mounted);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn virtual_tabs_are_not_serialized_in_the_saved_session() {
+        let mut app = test_app(800, 600);
+        let local = app.active_tab().unwrap().cwd.clone();
+        let _ = app
+            .push_virtual_tab(ipc::VirtualLocation::Trash, false)
+            .unwrap();
+        let session = app.current_session();
+        assert_eq!(session.panes.len(), 1);
+        assert_eq!(session.panes[0].tabs.len(), 1);
+        assert_eq!(session.panes[0].tabs[0].path, local);
+    }
+
+    #[test]
+    fn trash_tab_restores_and_permanently_deletes_selected_entries() {
+        let root = virtual_temp_dir("actions");
+        let restore_dir = root.join("restore");
+        std::fs::create_dir_all(&restore_dir).unwrap();
+        let (trash, entries) = trash_fixture(&root);
+        let rows: Vec<VirtualRow> = entries.into_iter().map(trash_virtual_row).collect();
+        let mut app = test_app(1200, 800);
+        let key = app
+            .push_virtual_tab(ipc::VirtualLocation::Trash, false)
+            .unwrap();
+        install_virtual_rows(&mut app, key, ipc::VirtualLocation::Trash, rows.clone());
+        let select_by_name = |app: &mut App, name: &str| {
+            let tab = app.active_tab_mut().unwrap();
+            let pos = tab
+                .view
+                .iter()
+                .position(|&e| {
+                    matches!(
+                        &tab.virtual_rows[e as usize].item,
+                        VirtualItem::Trash(entry) if entry.name == name
+                    )
+                })
+                .unwrap();
+            tab.sel = pos;
+            tab.selected.clear();
+            let e = tab.entry(pos);
+            tab.selected.insert(e);
+        };
+        select_by_name(&mut app, "a.txt");
+        app.run_command(Cmd::RestoreTrash);
+        let _ = wait_for_op(&mut app);
+        assert_eq!(std::fs::read(root.join("restore/a.txt")).unwrap(), b"a.txt");
+        assert!(!trash.join("files/a.txt").exists());
+        assert!(!trash.join("info/a.txt.trashinfo").exists());
+
+        let (remaining, _) = crate::ops::trash_entries_from_roots(std::slice::from_ref(&trash));
+        install_virtual_rows(
+            &mut app,
+            key,
+            ipc::VirtualLocation::Trash,
+            remaining.into_iter().map(trash_virtual_row).collect(),
+        );
+        select_by_name(&mut app, "b.txt");
+        app.cfg.confirm_operations = true;
+        app.run_command(Cmd::PermanentDelete);
+        assert!(
+            app.confirm.is_some(),
+            "permanent deletion must be confirmed"
+        );
+        assert!(
+            trash.join("files/b.txt").exists(),
+            "nothing is deleted before confirmation"
+        );
+        let state = app.confirm.take().unwrap();
+        app.run_confirmed(state);
+        let _ = wait_for_op(&mut app);
+        assert!(!trash.join("files/b.txt").exists());
+        assert!(!trash.join("info/b.txt.trashinfo").exists());
+        assert!(!root.join("restore/b.txt").exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn sanitize_edit_input_strips_newlines_tabs_and_control_bytes() {
         assert_eq!(sanitize_edit_input("foo\nbar\r\nbaz\x07\n"), "foo bar baz");
@@ -22175,6 +22991,9 @@ fn expand_batch_pattern(
 }
 
 pub fn tab_title(t: &Tab) -> String {
+    if let Some(kind) = &t.virtual_kind {
+        return kind.label();
+    }
     let home = std::env::var_os("HOME").map(PathBuf::from);
     if home.as_ref() == Some(&t.cwd) {
         return "Home".into();
@@ -22186,6 +23005,9 @@ pub fn tab_title(t: &Tab) -> String {
 }
 
 pub fn crumbs(t: &Tab) -> Vec<(String, PathBuf)> {
+    if let Some(kind) = &t.virtual_kind {
+        return vec![(kind.label(), PathBuf::new())];
+    }
     let mut segs = Vec::new();
     let mut acc = PathBuf::new();
     for c in t.cwd.components() {
@@ -22375,6 +23197,206 @@ pub struct Chrome {
 
 /// Build every sidebar section off the UI thread. This is the only caller of
 /// the mount-table parser and the mount-path probes on the startup path.
+fn path_type_label(path: &Path, is_dir: bool) -> String {
+    if is_dir {
+        return "dir".into();
+    }
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+    crate::gfx::type_label(millscale_io::DT_REG, ext)
+}
+
+fn recent_virtual_row(recent: crate::recents::Recent) -> VirtualRow {
+    let meta = std::fs::metadata(&recent.path).ok();
+    let exists = meta.is_some();
+    let is_dir = meta.as_ref().is_some_and(|m| m.is_dir());
+    let size = meta
+        .as_ref()
+        .map(|m| if m.is_dir() { 0 } else { m.len() })
+        .unwrap_or(0);
+    let mtime = meta
+        .as_ref()
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let date = if exists {
+        crate::gfx::fmt_time(mtime)
+    } else {
+        "missing".into()
+    };
+    VirtualRow {
+        name: recent.label,
+        detail: recent.path.display().to_string(),
+        date,
+        date_key: mtime,
+        size,
+        kind_label: path_type_label(&recent.path, is_dir),
+        is_dir,
+        item: VirtualItem::Recent {
+            path: recent.path,
+            exists,
+        },
+    }
+}
+
+fn computer_virtual_row(item: &SidebarItem) -> VirtualRow {
+    let path = if item.path.as_os_str().is_empty() {
+        item.device_mount.clone()
+    } else {
+        Some(item.path.clone())
+    };
+    let detail = path
+        .as_ref()
+        .map(|p| p.display().to_string())
+        .or_else(|| item.device.clone())
+        .unwrap_or_default();
+    VirtualRow {
+        name: item.label.clone(),
+        detail,
+        date: String::new(),
+        date_key: 0,
+        size: 0,
+        kind_label: if item.device.is_some() {
+            "device".into()
+        } else {
+            "mount".into()
+        },
+        is_dir: item.exists,
+        item: VirtualItem::Computer {
+            path,
+            device: item.device.clone(),
+            ejectable: item.device_eject,
+        },
+    }
+}
+
+fn network_virtual_row(item: &SidebarItem) -> VirtualRow {
+    let path = if item.path.as_os_str().is_empty() {
+        None
+    } else {
+        Some(item.path.clone())
+    };
+    VirtualRow {
+        name: item.label.clone(),
+        detail: path
+            .as_ref()
+            .map(|p| p.display().to_string())
+            .unwrap_or_default(),
+        date: String::new(),
+        date_key: 0,
+        size: 0,
+        kind_label: "network".into(),
+        is_dir: item.exists,
+        item: VirtualItem::Network { path },
+    }
+}
+
+fn connect_server_row() -> VirtualRow {
+    VirtualRow {
+        name: "Connect to Server…".into(),
+        detail: "Mount an SMB, SFTP, WebDAV or FTP location through GVFS".into(),
+        date: String::new(),
+        date_key: 0,
+        size: 0,
+        kind_label: "action".into(),
+        is_dir: false,
+        item: VirtualItem::ConnectServer,
+    }
+}
+
+fn trash_virtual_row(entry: crate::ops::TrashEntry) -> VirtualRow {
+    let kind_label = path_type_label(&entry.original, entry.is_dir);
+    let date_key = crate::ops::trash_date_seconds(&entry.date);
+    VirtualRow {
+        name: entry.name.clone(),
+        detail: entry.original.display().to_string(),
+        date: entry.date.clone(),
+        date_key,
+        size: entry.size,
+        kind_label,
+        is_dir: entry.is_dir,
+        item: VirtualItem::Trash(entry),
+    }
+}
+
+/// Build one virtual-location listing on a worker. Recent, Computer, Network and
+/// Trash reuse the bounded readers used by the sidebar and Trash engine; no
+/// filesystem or device probe runs on the UI thread.
+pub fn build_virtual_rows(
+    kind: &ipc::VirtualLocation,
+    network_paths: &[String],
+) -> (Vec<VirtualRow>, Option<String>) {
+    match kind {
+        ipc::VirtualLocation::Recent => {
+            let rows = crate::recents::load_tab()
+                .into_iter()
+                .map(recent_virtual_row)
+                .collect();
+            (rows, None)
+        }
+        ipc::VirtualLocation::Computer => {
+            let (_, devices, _) = build_sidebar(network_paths.to_vec());
+            (devices.iter().map(computer_virtual_row).collect(), None)
+        }
+        ipc::VirtualLocation::Network => {
+            let (_, _, networks) = build_sidebar(network_paths.to_vec());
+            let mut rows: Vec<VirtualRow> = networks.iter().map(network_virtual_row).collect();
+            rows.push(connect_server_row());
+            (rows, None)
+        }
+        ipc::VirtualLocation::Trash => {
+            let (entries, error) = crate::ops::list_trash();
+            (entries.into_iter().map(trash_virtual_row).collect(), error)
+        }
+        ipc::VirtualLocation::Remote(_) => (
+            Vec::new(),
+            Some("remote locations are resolved on a separate worker request".into()),
+        ),
+    }
+}
+
+/// Resolve or mount one validated remote URI on a worker (ADR-0032). GVFS and
+/// the device stack own credentials; no password appears in argv or logs.
+pub fn resolve_remote_launch(uri: &str) -> Result<PathBuf, String> {
+    let scheme = uri.split("://").next().unwrap_or("");
+    if scheme.eq_ignore_ascii_case("mtp") || scheme.eq_ignore_ascii_case("gphoto2") {
+        let trim = |s: &str| s.trim_end_matches('/').to_string();
+        let wanted = trim(uri);
+        let devices = crate::devices::list();
+        let Some(device) = devices.iter().find(|d| {
+            let root = trim(&d.device);
+            root == wanted
+                || wanted.starts_with(&format!("{root}/"))
+                || d.mount_point
+                    .as_ref()
+                    .is_some_and(|p| crate::x11::path_to_uri(p) == uri)
+        }) else {
+            return Err(
+                "The device location is not currently listed by GVFS or udisks; connect the device and try again"
+                    .into(),
+            );
+        };
+        if let Some(path) = &device.mount_point
+            && path.is_dir()
+        {
+            return Ok(path.clone());
+        }
+        let outcome = crate::devices::run(crate::devices::Op::Mount, &device.device, None)?;
+        return outcome.mount_point.ok_or_else(|| {
+            "The device mounted, but its local mount path could not be resolved".into()
+        });
+    }
+    if let Some(path) = crate::gvfs::path_for_uri(uri)
+        && path.is_dir()
+    {
+        return Ok(path);
+    }
+    let outcome = crate::gvfs::run(crate::gvfs::Op::Mount, uri)?;
+    outcome.path.ok_or_else(|| {
+        "The remote location mounted, but its local GVFS path could not be resolved".into()
+    })
+}
+
 pub(crate) fn build_sidebar(
     network_paths: Vec<String>,
 ) -> (Vec<SidebarItem>, Vec<SidebarItem>, Vec<SidebarItem>) {

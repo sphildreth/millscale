@@ -24,6 +24,28 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
   `org.freedesktop.FileManager1` service and masks Nemo's service file;
   `millscale --uninstall-filemanager1` removes only the files the helper created.
   Nothing in a package install or scriptlet changes the FileManager1 ownership.
+- **Virtual file-manager locations.** `recent://`, `computer://`, `network://`,
+  `trash://`, and the GVFS remote locations `smb://`, `sftp://`, `dav://`,
+  `davs://`, `ftp://`, `mtp://` and `gphoto2://` are accepted as typed virtual
+  tabs. Remote launches mount on a worker and open the resulting local GVFS
+  directory in an ephemeral tab; embedded passwords are rejected without being
+  echoed. `http://`, `https://`, `javascript:`, `data:` and remote `file://`
+  authorities are still rejected.
+- **Browseable Trash tab.** The sidebar Trash item and `trash://` open a tab
+  showing original location, deletion date, size and type with sorting,
+  filtering, selection, Quick Look/Properties, Enter/**Restore from Trash**,
+  Restore to…, Delete permanently and Empty Trash. Empty Trash still clears the
+  home Trash only; mounted Trash entries are deleted individually.
+- **Desktop scheme handlers.** The installed desktop entry registers the
+  accepted file-manager schemes so `xdg-open` and desktop Places can route them
+  to Millscale. A user can still override any scheme association.
+
+### Changed
+
+- **Trash is a browseable tab, not a modal overlay.** Trash actions use the same
+  deferred operation pipeline as other file changes, and virtual tabs are not
+  written to the saved session. Generic rename/copy/move/archive actions are
+  disabled on virtual rows.
 
 ## [2026.12.16] - 2026-12-16
 

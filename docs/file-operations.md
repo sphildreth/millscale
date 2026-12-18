@@ -22,6 +22,7 @@ rename, copy, move, Trash move, archive operation or recursive delete.
 | `Shift+Delete` | Delete permanently | Explicit irreversible action |
 | `Ctrl+C` / `Ctrl+X` / `Ctrl+V` | Copy / cut / paste | Internal files or a foreign `text/uri-list`; paste targets the active pane |
 | `Ctrl+Z` | Undo | Reverses the last eligible rename/move/Trash/copy operation |
+| Palette / Enter in Trash | Restore from Trash | Restores the selected Trash entries to their original paths, with the conflict workflow |
 | Palette | Restore Trash item to… | Restores the selected Trash item into a chosen directory |
 
 | Drag out → *Move* (Wayland) | Finish drag as move | Originals go to Trash by default; **Settings → Desktop → Drag-out move** can make this permanent |

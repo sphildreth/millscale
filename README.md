@@ -65,6 +65,11 @@ qualification evidence and remaining gaps are tracked in
   clipboard cut/copy/paste, recoverable Trash, permanent delete, conflict
   decisions, progress/cancel, operation-scoped undo and redo for
   rename/move/Trash/new-folder, and reversible rename/move/trash where safe.
+- **Desktop file-manager locations.** `recent://`, `computer://`, `network://`
+  and a browseable `trash://` tab share sorting, filtering, selection and
+  previews; remote GVFS/device launches mount on a worker and open the local
+  mount. The Trash tab supports restore, restore-to, permanent delete and Empty
+  Trash with the existing deletion policy.
 - **Archives.** ZIP, TAR and tar.gz creation/extraction plus tar.zst and bzip2
   extraction, with traversal/symlink/size guards and atomic extraction. A
   read-only archive browser navigates folders, previews bounded text/images and

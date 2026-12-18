@@ -1,8 +1,9 @@
 # Desktop integration and the default file manager
 
-Millscale registers itself for `inode/directory` and `x-scheme-handler/file`.
-This page covers choosing it as the desktop file manager, what a launch
-does, how the single running instance is reused, and the known limits.
+Millscale registers itself for `inode/directory`, `x-scheme-handler/file` and
+the accepted file-manager URI schemes. This page covers choosing it as the
+desktop file manager, the launch contract, virtual and Trash locations, D-Bus
+activation, the single running instance and the known limits.
 
 ## Choose Millscale as the File Manager
 
@@ -16,6 +17,19 @@ From a terminal, the equivalent is:
 xdg-mime default millscale.desktop inode/directory
 xdg-mime query default inode/directory    # prints millscale.desktop
 ```
+
+Preferred Applications changes only the `inode/directory` association. The
+desktop entry also registers the file-manager URI schemes; to make Millscale
+the default for a scheme as well, set it explicitly for that scheme:
+
+```bash
+for scheme in trash recent computer network smb sftp dav davs ftp mtp gphoto2; do
+  xdg-mime default millscale.desktop "x-scheme-handler/$scheme"
+done
+```
+
+Each association can be changed back with the same command and another desktop
+file. The package does not rewrite these user defaults.
 
 Opening a folder from the desktop, GIO, `xdg-open` or the XDG portal now reaches
 Millscale:
@@ -39,7 +53,11 @@ millscale /path/to/folder                 # open the folder
 millscale file:///path/to/folder          # same, URI form
 millscale /path/to/file.txt               # open its parent and select it
 millscale --select /path/to/file.txt      # explicit reveal
-millscale trash://                        # open the Trash overlay
+millscale trash://                        # open the browseable Trash tab
+millscale recent://                       # recent files
+millscale computer://                     # mounts and removable/MTP devices
+millscale network://                      # mounted network locations
+millscale smb://server/share              # mount/connect through GVFS, then open
 millscale /one /two                       # open one tab per target
 millscale --new-window /path              # new process and window
 millscale --new-tab /path                 # reuse the running instance (default)
@@ -51,6 +69,49 @@ target as an additional tab. `file://` URIs must be local (`file:///...` or
 `file://localhost/...`); a remote authority, an unsupported scheme or a missing
 path exits 2 with a message. Unknown options are errors instead of being
 silently ignored.
+
+The accepted file-manager schemes are `trash:`, `recent://`, `computer://`,
+`network://`, and the GVFS remote locations `smb://`, `sftp://`, `dav://`,
+`davs://`, `ftp://`, `mtp://` and `gphoto2://`. The remote schemes must not
+contain an embedded password (`user:password@host`); a rejected password is not
+echoed. `http://`, `https://`, `javascript:`, `data:` and every other scheme are
+rejected with exit code 2. A remote launch is an explicit request: Millscale asks
+GVFS/the device stack to mount it on a worker, shows a connecting tab while it
+waits, and opens the resulting local GVFS directory in an ephemeral tab. No
+location is mounted or probed at startup. The installed desktop entry registers
+these schemes as `x-scheme-handler` handlers; a user can still override a scheme
+association with normal desktop tools.
+
+### Virtual locations and the Trash tab
+
+`recent://`, `computer://`, `network://` and `trash://` open as typed virtual
+tabs, not synthetic local directories. They share sorting, filtering, selection,
+Quick Look and Properties:
+
+- **Recent** reads the bounded XBEL recent-files list (1 MiB input; up to 1,000
+  entries in the tab, while the sidebar keeps its ten-entry shortcut list).
+  Enter reveals a recent file in its parent; a missing target is reported.
+- **Computer** lists local mounts and removable/MTP devices from the mount table
+  and device stack on the auxiliary worker. Enter opens a mounted row; the
+  Mount/Unmount/Eject commands act on the selected device row. Fixed mounts are
+  shown without fabricated device handles.
+- **Network** lists already-mounted network locations and offers **Connect to
+  Server…**. It does not scan the network; discovery remains the explicit
+  `Discover network shares` command.
+- **Trash** shows original location, deletion date, size and type. Enter or
+  **Restore from Trash** restores the selected entry (or selection) to its
+  original location; **Restore Trash item to…** chooses another destination;
+  **Delete permanently** and **Empty Trash** are explicit commands. ADR-0014's
+  **Confirm operations** setting still controls whether the extra confirmation
+  dialog is shown; when shown, it states that the action cannot be undone.
+  **Empty Trash** keeps its documented scope: it clears the home Trash, while
+  mounted Trash entries are deleted individually. Quick Look/Properties read the
+  trashed file through the worker; generic rename/copy/move/archive operations
+  are disabled on virtual rows.
+
+Virtual tabs are not written to the saved session or workspaces. Handler-launched
+tabs remain ephemeral under ADR-0027, and reopening a virtual location reads its
+current state rather than restoring a cached listing.
 
 ## Session behaviour
 
@@ -145,6 +206,10 @@ desktop-file-validate contrib/millscale.desktop
 appstreamcli validate --no-net contrib/org.millscale.Millscale.metainfo.xml
 xdg-mime query default inode/directory
 gio open /tmp
+millscale recent://
+millscale computer://
+millscale network://
+millscale trash://
 ```
 
 The desktop-integration script builds the headless binary and runs the
@@ -158,11 +223,13 @@ bash scripts/test-desktop-integration.sh
 
 ## Limits
 
-- No `computer://`, `recent://`, `network://` or cloud URI model yet; mount the
-  location and open its path.
-- `trash://` opens the existing Trash overlay, not a browseable Trash directory
-  model.
-- Millscale is not Cinnamon's desktop-icon or panel window manager; only the
-  `inode/directory` association changes.
+- Millscale is not Cinnamon's desktop-icon or panel window manager. Replacing
+  Nemo in Preferred Applications changes the `inode/directory` association (and
+  the registered file-manager schemes; FileManager1 once the per-user switch is
+  enabled), while Cinnamon's desktop icons remain managed by `nemo-desktop`. To
+  keep desktop icons, leave `nemo-desktop` running; to disable them, turn them
+  off in **Cinnamon Settings → Desktop**.
+- Live GVFS/keyring prompts, per-mount Trash, physical MTP devices and the
+  Cinnamon Places click-through remain manual Fedora 45 qualification checks.
 - The accessibility tree and IME/bidi support are separate backlog work.
 - Publishing, signing and uploading packages remain maintainer release actions.

@@ -433,6 +433,9 @@ pub struct TrashEntry {
     pub original: PathBuf,
     pub date: String,
     pub size: u64,
+    /// The trashed object is a directory (size is the non-recursive entry size
+    /// and is reported as zero).
+    pub is_dir: bool,
     /// The recorded original path is not valid UTF-8 and other file managers
     /// may not be able to decode it (MS-206 interoperability note).
     pub raw_original: bool,
@@ -2707,72 +2710,90 @@ fn percent_encode_path(path: &Path) -> String {
     out
 }
 
+/// List home and per-mount Trash entries from an explicit set of roots. Pure
+/// filesystem reads; callers run this on a worker. Bounded at 10,000 entries.
+pub(crate) fn trash_entries_from_roots(roots: &[PathBuf]) -> (Vec<TrashEntry>, usize) {
+    let mut out = Vec::new();
+    let mut malformed = 0usize;
+    for root in roots {
+        let files = root.join("files");
+        let info = root.join("info");
+        let Ok(rd) = fs::read_dir(&files) else {
+            continue;
+        };
+        for entry in rd.flatten() {
+            if out.len() >= 10_000 {
+                break;
+            }
+            let name = entry.file_name().to_string_lossy().to_string();
+            let info_path = info.join(format!("{name}.trashinfo"));
+            let Some(original) = read_trash_original(&info_path) else {
+                malformed += 1;
+                continue;
+            };
+            let date = read_info_limited(&info_path)
+                .and_then(|t| {
+                    t.lines()
+                        .find(|l| l.starts_with("DeletionDate="))
+                        .map(|l| normalize_trash_date(&l[13..]))
+                })
+                .unwrap_or_default();
+            let metadata = fs::symlink_metadata(entry.path());
+            let is_dir = metadata.as_ref().map(|m| m.is_dir()).unwrap_or(false);
+            let size = metadata
+                .map(|m| if m.is_dir() { 0 } else { m.len() })
+                .unwrap_or(0);
+            out.push(TrashEntry {
+                name,
+                path: entry.path(),
+                info: info_path,
+                raw_original: original.to_str().is_none(),
+                original,
+                date,
+                size,
+                is_dir,
+                restore_prefix: restore_prefix_for(root),
+            });
+        }
+    }
+    out.sort_by(|a, b| {
+        trash_date_key(&b.date)
+            .cmp(&trash_date_key(&a.date))
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    (out, malformed)
+}
+
+/// Production Trash listing for the virtual Trash tab. Returns the entries and
+/// a bounded diagnostic for malformed records, without touching `.trashinfo`
+/// on the UI thread.
+pub fn list_trash() -> (Vec<TrashEntry>, Option<String>) {
+    let (entries, malformed) = trash_entries_from_roots(&trash_roots());
+    let error = (malformed > 0).then(|| {
+        format!("{malformed} malformed .trashinfo record(s) skipped; their items stay untouched")
+    });
+    (entries, error)
+}
+
 /// List home trash entries on a worker. The UI never reads `.trashinfo` or stats
 /// a trashed file.
 pub fn start_trash_list(tx: Sender<Msg>) -> Handle {
     let cancel = Arc::new(AtomicBool::new(false));
     let fail = tx.clone();
     spawn_op("ms-trash-list", fail, None, move || {
-        let result: Result<(Vec<TrashEntry>, usize), String> = {
-            let mut out = Vec::new();
-            let mut malformed = 0usize;
-            for root in trash_roots() {
-                let files = root.join("files");
-                let info = root.join("info");
-                let Ok(rd) = fs::read_dir(&files) else {
-                    continue;
-                };
-                for entry in rd.flatten() {
-                    if out.len() >= 10_000 {
-                        break;
-                    }
-                    let name = entry.file_name().to_string_lossy().to_string();
-                    let info_path = info.join(format!("{name}.trashinfo"));
-                    let Some(original) = read_trash_original(&info_path) else {
-                        malformed += 1;
-                        continue;
-                    };
-                    let date = read_info_limited(&info_path)
-                        .and_then(|t| {
-                            t.lines()
-                                .find(|l| l.starts_with("DeletionDate="))
-                                .map(|l| normalize_trash_date(&l[13..]))
-                        })
-                        .unwrap_or_default();
-                    let size = fs::symlink_metadata(entry.path())
-                        .map(|m| if m.is_dir() { 0 } else { m.len() })
-                        .unwrap_or(0);
-                    out.push(TrashEntry {
-                        name,
-                        path: entry.path(),
-                        info: info_path,
-                        raw_original: original.to_str().is_none(),
-                        original,
-                        date,
-                        size,
-                        restore_prefix: restore_prefix_for(&root),
-                    });
-                }
-            }
-            out.sort_by(|a, b| {
-                trash_date_key(&b.date)
-                    .cmp(&trash_date_key(&a.date))
-                    .then_with(|| a.name.cmp(&b.name))
-            });
-            Ok((out, malformed))
-        };
-        let (entries, error) = match result {
-                Ok((v, malformed)) => (
-                    v,
-                    (malformed > 0).then(|| {
-                        format!("{malformed} malformed .trashinfo record(s) skipped; their items stay untouched")
-                    }),
-                ),
-                Err(e) => (Vec::new(), Some(e)),
-            };
+        let (entries, error) = list_trash();
         let _ = tx.send(Msg::TrashEntries { entries, error });
     });
     Handle { cancel }
+}
+
+/// Comparable key for a normalized display date. Only ordering is used.
+pub(crate) fn trash_date_seconds(date: &str) -> i64 {
+    let Some((y, m, d, h, mi, s)) = trash_date_key(date) else {
+        return 0;
+    };
+    (((((y as i64 * 12 + m as i64) * 31 + d as i64) * 24 + h as i64) * 60 + mi as i64) * 60)
+        + s as i64
 }
 
 /// Derive the filesystem root that may contain a recorded original path.
@@ -4496,6 +4517,40 @@ mod tests {
         let partial = format!("/dev/w {} ext4 rw\n", root.join("d").display());
         fs::create_dir_all(root.join("d/.Trash-1000/files")).unwrap();
         assert!(mount_trash_roots(&partial, "1000").is_empty());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn trash_listing_reports_typed_rows_and_malformed_records_from_explicit_roots() {
+        let root = temp("trash-list");
+        fs::create_dir_all(root.join("files")).unwrap();
+        fs::create_dir_all(root.join("info")).unwrap();
+        fs::write(root.join("files/a.txt"), b"hello").unwrap();
+        fs::write(
+            root.join("info/a.txt.trashinfo"),
+            b"[Trash Info]\nPath=/tmp/a.txt\nDeletionDate=2026-12-17T12:34:56\n",
+        )
+        .unwrap();
+        fs::create_dir_all(root.join("files/dir")).unwrap();
+        fs::write(
+            root.join("info/dir.trashinfo"),
+            b"[Trash Info]\nPath=/tmp/dir\nDeletionDate=2026-12-16T01:02:03\n",
+        )
+        .unwrap();
+        fs::write(root.join("files/bad.txt"), b"no record").unwrap();
+        let (entries, malformed) = trash_entries_from_roots(std::slice::from_ref(&root));
+        assert_eq!(malformed, 1);
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].name, "a.txt");
+        assert_eq!(entries[0].original, PathBuf::from("/tmp/a.txt"));
+        assert_eq!(entries[0].date, "2026-12-17 12:34:56");
+        assert_eq!(entries[0].size, 5);
+        assert!(!entries[0].is_dir);
+        assert!(
+            entries
+                .iter()
+                .any(|e| e.name == "dir" && e.is_dir && e.size == 0)
+        );
         let _ = fs::remove_dir_all(&root);
     }
 

@@ -14,6 +14,7 @@ use millscale_io::NameTable;
 use crate::config::LayoutPreset;
 use crate::geom::Rect;
 use crate::gfx::Px;
+use crate::ipc::VirtualLocation;
 use crate::theme::ThumbSize;
 
 pub type PaneId = u64;
@@ -95,6 +96,56 @@ pub struct Meta {
     /// Device and inode identity from `statx`; 0 when unknown.
     pub dev: u64,
     pub ino: u64,
+}
+
+/// Identity and action payload for one row of a non-local listing
+/// (ADR-0032). Virtual rows never masquerade as paths under a synthetic cwd.
+#[derive(Clone, Debug)]
+pub enum VirtualItem {
+    Recent {
+        path: PathBuf,
+        exists: bool,
+    },
+    Computer {
+        path: Option<PathBuf>,
+        device: Option<String>,
+        ejectable: bool,
+    },
+    Network {
+        path: Option<PathBuf>,
+    },
+    Trash(crate::ops::TrashEntry),
+    ConnectServer,
+}
+
+/// One typed row in a virtual-location tab. `name`, `detail`, `date`, `size`
+/// and `kind_label` are the display fields; `item` carries the identity and
+/// action target. The table arena still owns the raw name identity.
+#[derive(Clone, Debug)]
+pub struct VirtualRow {
+    pub item: VirtualItem,
+    pub name: String,
+    pub detail: String,
+    pub date: String,
+    pub date_key: i64,
+    pub size: u64,
+    pub kind_label: String,
+    pub is_dir: bool,
+}
+
+impl VirtualRow {
+    /// A local file or directory this virtual row can reveal or open, when one
+    /// exists. Trash rows expose the trashed file; remote/mount rows expose
+    /// their local mount directory.
+    pub fn local_path(&self) -> Option<&PathBuf> {
+        match &self.item {
+            VirtualItem::Recent { path, .. } => Some(path),
+            VirtualItem::Computer { path, .. } => path.as_ref(),
+            VirtualItem::Network { path, .. } => path.as_ref(),
+            VirtualItem::Trash(entry) => Some(&entry.path),
+            VirtualItem::ConnectServer => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -318,6 +369,10 @@ pub struct Tab {
     /// Opened by a desktop/activation request. Ephemeral tabs are not written
     /// to the saved session (ADR-0027).
     pub external: bool,
+    /// A non-local location, or `None` for an ordinary directory (ADR-0032).
+    pub virtual_kind: Option<VirtualLocation>,
+    /// Typed rows aligned with the name table's entry indices.
+    pub virtual_rows: Vec<VirtualRow>,
 }
 
 impl Tab {
@@ -376,6 +431,8 @@ impl Tab {
             last_thumb_w: 0,
             fresh_load: false,
             external: false,
+            virtual_kind: None,
+            virtual_rows: Vec::new(),
         }
     }
 
@@ -486,6 +543,8 @@ impl Tab {
         let n = table.len();
         self.table = table;
         self.order = order;
+        self.virtual_kind = None;
+        self.virtual_rows.clear();
         // A rescan reuses this Tab; stale "all metadata loaded" state would
         // make the scheduler request only visible rows and a metadata-dependent
         // sort could wait forever for entries it never asks about.
@@ -527,6 +586,107 @@ impl Tab {
         self.invalidate_selected_bytes();
     }
 
+    /// Install a virtual-location listing. The table and view machinery is the
+    /// same as a local scan, but rows carry typed identity/display fields and
+    /// the tab no longer pretends to be a directory under `cwd`.
+    pub fn install_virtual(&mut self, kind: VirtualLocation, rows: Vec<VirtualRow>) {
+        let mut table = NameTable::with_capacity(rows.len());
+        for row in &rows {
+            let start = table.names.len();
+            let name = row.name.as_bytes();
+            table.names.extend_from_slice(name);
+            table.names.push(0);
+            table.ents.push(millscale_io::Ent {
+                off: start as u32,
+                len: name.len() as u32,
+                dtype: if row.is_dir {
+                    millscale_io::DT_DIR
+                } else {
+                    millscale_io::DT_REG
+                },
+            });
+        }
+        let order: Vec<u32> = (0..rows.len() as u32).collect();
+        self.install(table, order);
+        self.virtual_kind = Some(kind);
+        self.virtual_rows = rows;
+        let n = self.virtual_rows.len();
+        for (i, row) in self.virtual_rows.iter().enumerate() {
+            if let Some(meta) = self.meta.get_mut(i) {
+                meta.loaded = true;
+                meta.size = row.size;
+                meta.mtime = row.date_key;
+            }
+        }
+        self.loaded_meta_count = n;
+        self.meta_cursor = n;
+        self.full_meta = true;
+        self.scanning = false;
+        self.err = None;
+        self.sort_pending = false;
+        self.resort();
+    }
+
+    /// Reset a tab for a virtual location that is waiting for its worker
+    /// listing. The previous local listing is discarded; the caller bumps the
+    /// generation so an in-flight scan cannot repopulate this tab.
+    pub fn begin_virtual(&mut self, kind: VirtualLocation) {
+        self.cwd = PathBuf::new();
+        self.virtual_kind = Some(kind);
+        self.virtual_rows.clear();
+        self.table = NameTable::default();
+        self.order.clear();
+        self.view.clear();
+        self.meta.clear();
+        self.thumbs.clear();
+        self.media.clear();
+        self.preview_img = None;
+        self.preview_entry = None;
+        self.meta_cursor = 0;
+        self.loaded_meta_count = 0;
+        self.full_meta = false;
+        self.sort_pending = false;
+        self.scanning = true;
+        self.err = None;
+        self.fresh_load = true;
+        self.sel = 0;
+        self.selected.clear();
+        self.anchor = None;
+        self.scroll = 0;
+        self.mode = Mode::Detailed;
+        self.group_by = GroupBy::None;
+        self.parent_rows = None;
+        self.ancestors.clear();
+        self.tree_children.clear();
+        self.tree_rows.clear();
+        self.invalidate_selected_bytes();
+    }
+
+    pub fn is_virtual(&self) -> bool {
+        self.virtual_kind.is_some()
+    }
+
+    /// The typed row behind a visible item, if this is a virtual listing.
+    pub fn virtual_row(&self, item: usize) -> Option<&VirtualRow> {
+        let e = *self.view.get(item)? as usize;
+        self.virtual_rows.get(e)
+    }
+
+    /// Local file that Quick Look/Properties may inspect for a virtual row.
+    pub fn preview_path(&self, item: usize) -> Option<PathBuf> {
+        self.virtual_row(item)?.local_path().cloned()
+    }
+
+    /// The local path a read-only preview may inspect: the virtual row's typed
+    /// target for a virtual tab, or the ordinary entry path for a local one.
+    pub fn source_path(&self, item: usize) -> Option<PathBuf> {
+        if self.is_virtual() {
+            self.preview_path(item)
+        } else {
+            Some(self.path(item))
+        }
+    }
+
     /// Apply the tab sort immediately after a scan. The worker's index is
     /// already name-ascending; for the default name/folders-first state a
     /// stable partition is enough and avoids a full comparison sort of large
@@ -565,6 +725,30 @@ impl Tab {
         let n = self.order.len();
         if n == 0 {
             self.view.clear();
+            return;
+        }
+        if self.virtual_kind.is_some() && self.virtual_rows.len() == n {
+            let rows = &self.virtual_rows;
+            let key = self.sort;
+            let desc = self.desc;
+            let folders_first = self.folders_first;
+            let order = &mut self.order;
+            order.sort_unstable_by(|&a, &b| {
+                let ra = &rows[a as usize];
+                let rb = &rows[b as usize];
+                if folders_first && ra.is_dir != rb.is_dir {
+                    return rb.is_dir.cmp(&ra.is_dir);
+                }
+                let ord = match key {
+                    SortKey::Name => cmp_ci(ra.name.as_bytes(), rb.name.as_bytes()),
+                    SortKey::Size => ra.size.cmp(&rb.size),
+                    SortKey::Mtime => ra.date_key.cmp(&rb.date_key),
+                    SortKey::Type => cmp_ci(ra.kind_label.as_bytes(), rb.kind_label.as_bytes()),
+                };
+                let ord = ord.then_with(|| cmp_ci(ra.name.as_bytes(), rb.name.as_bytes()));
+                if desc { ord.reverse() } else { ord }
+            });
+            self.rebuild_view();
             return;
         }
         let dirs: Vec<bool> = self

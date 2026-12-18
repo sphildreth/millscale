@@ -168,6 +168,22 @@ pub enum Msg {
         op: crate::gvfs::Op,
         result: Result<crate::gvfs::Outcome, String>,
     },
+    /// One virtual-location listing (Recent, Computer, Network or Trash)
+    /// resolved on the auxiliary pool (ADR-0032).
+    VirtualList {
+        key: u64,
+        generation: u64,
+        kind: crate::ipc::VirtualLocation,
+        rows: Vec<crate::model::VirtualRow>,
+        error: Option<String>,
+    },
+    /// Resolution or mount of one validated remote location. The result is a
+    /// local GVFS/mount directory, never a fabricated path.
+    VirtualRemote {
+        key: u64,
+        generation: u64,
+        result: Result<PathBuf, String>,
+    },
     /// Rebuilt sidebar sections. Building them reads `/proc/self/mounts` and
     /// probes mount paths, so it runs here rather than in `App::new`.
     Sidebar {
@@ -204,6 +220,17 @@ enum AuxReq {
         op: crate::devices::Op,
         device: String,
         mount_point: Option<PathBuf>,
+    },
+    VirtualList {
+        key: u64,
+        generation: u64,
+        kind: crate::ipc::VirtualLocation,
+        network_paths: Vec<String>,
+    },
+    VirtualRemote {
+        key: u64,
+        generation: u64,
+        uri: String,
     },
     Admin {
         id: u64,
@@ -813,6 +840,44 @@ impl Work {
                                         return;
                                     }
                                 }
+                                AuxReq::VirtualList {
+                                    key,
+                                    generation,
+                                    kind,
+                                    network_paths,
+                                } => {
+                                    let (rows, error) =
+                                        crate::app::build_virtual_rows(&kind, &network_paths);
+                                    if tx
+                                        .send(Msg::VirtualList {
+                                            key,
+                                            generation,
+                                            kind,
+                                            rows,
+                                            error,
+                                        })
+                                        .is_err()
+                                    {
+                                        return;
+                                    }
+                                }
+                                AuxReq::VirtualRemote {
+                                    key,
+                                    generation,
+                                    uri,
+                                } => {
+                                    let result = crate::app::resolve_remote_launch(&uri);
+                                    if tx
+                                        .send(Msg::VirtualRemote {
+                                            key,
+                                            generation,
+                                            result,
+                                        })
+                                        .is_err()
+                                    {
+                                        return;
+                                    }
+                                }
                             }
                         }
                     }));
@@ -964,6 +1029,36 @@ impl Work {
     /// Submit one GVFS operation. The caller enforces one-at-a-time.
     pub fn gvfs(&self, id: u64, op: crate::gvfs::Op, target: String) -> bool {
         self.aux_tx.send(AuxReq::Gvfs { id, op, target }).is_ok()
+    }
+
+    /// Submit one virtual-location listing. The caller checks the tab
+    /// generation when the result arrives.
+    pub fn virtual_list(
+        &self,
+        key: u64,
+        generation: u64,
+        kind: crate::ipc::VirtualLocation,
+        network_paths: Vec<String>,
+    ) -> bool {
+        self.aux_tx
+            .send(AuxReq::VirtualList {
+                key,
+                generation,
+                kind,
+                network_paths,
+            })
+            .is_ok()
+    }
+
+    /// Submit resolution/mount of one remote URI.
+    pub fn virtual_remote(&self, key: u64, generation: u64, uri: String) -> bool {
+        self.aux_tx
+            .send(AuxReq::VirtualRemote {
+                key,
+                generation,
+                uri,
+            })
+            .is_ok()
     }
 
     pub fn build_sidebar(&self, generation: u64, network_paths: Vec<String>) -> bool {

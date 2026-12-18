@@ -77,6 +77,50 @@ pub fn validate_target(target: &str) -> Result<String, String> {
     Ok(format!("{scheme}://{rest}"))
 }
 
+/// Validate any remote location a desktop launch may pass. GVFS-backed file
+/// managers use the same bounded rules for server locations; `mtp://` and
+/// `gphoto2://` are device locations and may use a device path instead of a
+/// host. Credentials are never accepted and the raw target is never echoed.
+pub fn validate_remote(target: &str) -> Result<String, String> {
+    let target = target.trim();
+    if target.is_empty() {
+        return Err("Enter a server location, for example smb://server/share".into());
+    }
+    if target.len() > MAX_TARGET {
+        return Err("The server location is too long".into());
+    }
+    if target.chars().any(|c| c.is_control() || c == ' ') {
+        return Err("The server location contains a space or control character".into());
+    }
+    let Some((scheme, rest)) = target.split_once("://") else {
+        return Err(
+            "Use a remote location such as smb://server/share, sftp://host/, mtp://[usb:...]/"
+                .into(),
+        );
+    };
+    match scheme {
+        "smb" | "sftp" | "dav" | "davs" | "ftp" => validate_target(target),
+        "mtp" | "gphoto2" => {
+            if rest.is_empty() || rest.starts_with('/') {
+                return Err("The device location needs a GVFS device path".into());
+            }
+            let authority = rest.split('/').next().unwrap_or(rest);
+            if let Some((userinfo, _host)) = authority.rsplit_once('@')
+                && userinfo.contains(':')
+            {
+                return Err(
+                    "Passwords in the location are not accepted; GVFS will ask through the desktop keyring"
+                        .into(),
+                );
+            }
+            Ok(format!("{scheme}://{rest}"))
+        }
+        _ => Err(format!(
+            "Unsupported remote location scheme “{scheme}”; use smb, sftp, dav, davs, ftp, mtp or gphoto2"
+        )),
+    }
+}
+
 /// GVFS root for the current user.
 pub fn root() -> Option<PathBuf> {
     if let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR") {
@@ -301,6 +345,20 @@ mod tests {
             }
         }
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn remote_validation_accepts_device_locations_and_rejects_passwords() {
+        assert_eq!(
+            validate_remote("mtp://[usb:001,002]/").unwrap(),
+            "mtp://[usb:001,002]/"
+        );
+        assert!(validate_remote("gphoto2://camera/").is_ok());
+        let err = validate_remote("mtp://user:secret@device/").unwrap_err();
+        assert!(!err.contains("secret"));
+        assert!(validate_remote("http://server/x").is_err());
+        assert!(validate_remote("smb://user:secret@server/share").is_err());
+        assert!(validate_remote("smb://server/share").is_ok());
     }
 
     #[test]

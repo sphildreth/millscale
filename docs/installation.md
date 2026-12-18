@@ -95,7 +95,7 @@ per-user FileManager1 switch and the Nemo coexistence rules.
 `~/.local/share/applications/` and adjust `Exec` if the binary is not on `PATH`.
 `contrib/millscale.spec` builds a source RPM with
 `cargo build --locked --release --bins` and installs the binary, the desktop
-entry and the bundled icon.
+entry, the own-name D-Bus activation file and the bundled icons.
 
 Local packaging is verified and reproducible:
 
@@ -123,7 +123,7 @@ Icon=/absolute/path/to/assets/icons/png/06-app-orange/millscale-256.png
 StartupWMClass=Millscale
 Terminal=false
 Categories=System;FileManager;
-MimeType=inode/directory;x-scheme-handler/file;
+MimeType=inode/directory;x-scheme-handler/file;x-scheme-handler/trash;x-scheme-handler/recent;x-scheme-handler/computer;x-scheme-handler/network;x-scheme-handler/smb;x-scheme-handler/sftp;x-scheme-handler/dav;x-scheme-handler/davs;x-scheme-handler/ftp;x-scheme-handler/mtp;x-scheme-handler/gphoto2;
 ```
 
 Prefer a tagged release or an installed package over copying the repository into

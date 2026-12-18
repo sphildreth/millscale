@@ -24,16 +24,32 @@ can start
 .B millscale --service
 on demand. The service creates the window only when the first request arrives
 and exits when that window closes.
+.PP
+.B trash://
+opens a browseable Trash tab with restore, restore-to, permanent delete and
+Empty Trash. Virtual locations are not written to the saved session.
 .SH OPTIONS
 .TP
 .BI "PATH " or " URI"
 Open a directory, or open the parent and select a file. Local
 .B file://
-URIs and
-.B trash://
-are accepted; a remote
+URIs,
+.BR trash:// ,
+.BR recent:// ,
+.BR computer:// ,
+.B network://
+and the validated GVFS remote schemes
+.BR smb:// ,
+.BR sftp:// ,
+.BR dav:// ,
+.BR davs:// ,
+.BR ftp:// ,
+.BR mtp://
+and
+.B gphoto2://
+are accepted. A remote
 .B file://
-host is rejected.
+authority and an embedded password are rejected.
 .TP
 .B \-\-select " " PATH
 Open the parent of

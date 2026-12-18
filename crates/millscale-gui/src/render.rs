@@ -1631,32 +1631,58 @@ fn draw_pane(app: &App, p: &mut Pen, id: PaneId, pr: Rect) {
                 th::TEXT_DIM,
             );
         } else if tab.len() == 0 {
-            let (icon, title, sub) = if !tab.filter.is_empty() {
-                (
-                    Icon::Filter,
-                    "No items match the filter",
-                    "Clear the filter with Escape".to_string(),
-                )
-            } else if !tab.show_hidden {
-                let sc = app.shortcut_text(commands::Cmd::ToggleHidden);
-                (
-                    Icon::FolderOpen,
-                    "This folder is empty",
-                    if sc.is_empty() {
-                        "Hidden files may be filtered; assign a shortcut or use the menu"
-                            .to_string()
-                    } else {
-                        format!("Hidden files may be filtered — press {sc}")
-                    },
-                )
+            if let Some(kind) = &tab.virtual_kind {
+                let (title, sub) = match kind {
+                    crate::ipc::VirtualLocation::Trash => (
+                        "Trash is empty",
+                        "Deleted items appear here; Empty Trash clears the home Trash",
+                    ),
+                    crate::ipc::VirtualLocation::Recent => {
+                        ("No recent files", "The desktop recent-files list is empty")
+                    }
+                    crate::ipc::VirtualLocation::Computer => (
+                        "No mounts or devices",
+                        "Mounted filesystems and removable devices appear here",
+                    ),
+                    crate::ipc::VirtualLocation::Network => (
+                        "No network locations",
+                        "Use Connect to Server to mount a network location",
+                    ),
+                    crate::ipc::VirtualLocation::Remote(_) => {
+                        ("Not connected", "The remote location is not available")
+                    }
+                };
+                draw_state_message(p, lr, Icon::Info, title, sub, th::TEXT_DIM);
             } else {
-                (
-                    Icon::FolderOpen,
-                    "This folder is empty",
-                    "There is nothing here".to_string(),
-                )
-            };
-            draw_state_message(p, lr, icon, title, &sub, th::TEXT_DIM);
+                let (icon, title, sub) = if !tab.filter.is_empty() {
+                    (
+                        Icon::Filter,
+                        "No items match the filter",
+                        "Clear the filter with Escape".to_string(),
+                    )
+                } else if !tab.show_hidden {
+                    let sc = app.shortcut_text(commands::Cmd::ToggleHidden);
+                    (
+                        Icon::FolderOpen,
+                        "This folder is empty",
+                        if sc.is_empty() {
+                            "Hidden files may be filtered; assign a shortcut or use the menu"
+                                .to_string()
+                        } else {
+                            format!("Hidden files may be filtered — press {sc}")
+                        },
+                    )
+                } else {
+                    (
+                        Icon::FolderOpen,
+                        "This folder is empty",
+                        "There is nothing here".to_string(),
+                    )
+                };
+                draw_state_message(p, lr, icon, title, &sub, th::TEXT_DIM);
+            }
+        } else if tab.is_virtual() {
+            draw_virtual_detailed(app, p, id, lr);
         } else {
             match tab.mode {
                 Mode::Detailed => draw_detailed(app, p, id, lr),
@@ -1857,6 +1883,263 @@ fn draw_name(
         } else {
             p.text_fit(size, bold, x, base, &visual, max_w, color);
         }
+    }
+}
+
+fn draw_virtual_detailed(app: &App, p: &mut Pen, id: PaneId, lr: Rect) {
+    let Some(tab) = app.pane(id).map(|pane| pane.tab()) else {
+        return;
+    };
+    let hdr_h = th::COLHDR_H;
+    let hdr = Rect::new(lr.x, lr.y, lr.w, hdr_h);
+    let body = Rect::new(lr.x, lr.y + hdr_h, lr.w, lr.h - hdr_h);
+    let pane_active = id == app.active;
+    let row_h = p.m.row_h;
+    let first = (tab.scroll / row_h.max(1) as i64).max(0) as i32;
+    let rows = (body.h / row_h.max(1)) + 2;
+    p.rect(body, th::PANE);
+
+    // Name | Type | Original/Location | Date | Size. The right-hand columns
+    // disappear on narrow panes rather than shrinking into slivers.
+    let w = lr.w;
+    let size_w = if w >= 440 { 88 } else { 0 };
+    let date_w = if w >= 600 { 150 } else { 0 };
+    let type_w = if w >= 400 { 82 } else { 0 };
+    let name_w = ((w - size_w - date_w - type_w) * 2 / 5).clamp(120, 420);
+    let detail_w = (w - size_w - date_w - type_w - name_w).max(0);
+    let x0 = lr.x;
+    let x1 = x0 + name_w;
+    let x2 = x1 + type_w;
+    let x3 = x2 + detail_w;
+    let x4 = x3 + date_w;
+    let cols = [
+        Rect::new(x0, lr.y, name_w, lr.h),
+        Rect::new(x1, lr.y, type_w, lr.h),
+        Rect::new(x2, lr.y, detail_w, lr.h),
+        Rect::new(x3, lr.y, date_w, lr.h),
+        Rect::new(x4, lr.y, size_w, lr.h),
+    ];
+    let detail_label = match &tab.virtual_kind {
+        Some(crate::ipc::VirtualLocation::Trash) => "Original location",
+        Some(crate::ipc::VirtualLocation::Computer) => "Mount",
+        Some(crate::ipc::VirtualLocation::Network) => "Location",
+        Some(crate::ipc::VirtualLocation::Recent) => "Path",
+        Some(crate::ipc::VirtualLocation::Remote(_)) => "Location",
+        None => "Location",
+    };
+    let date_label = match &tab.virtual_kind {
+        Some(crate::ipc::VirtualLocation::Trash) => "Deleted",
+        Some(crate::ipc::VirtualLocation::Recent) => "Modified",
+        _ => "Date",
+    };
+
+    for row in first..first + rows {
+        let y = body.y + row * row_h - tab.scroll as i32;
+        if y + row_h <= body.y || y >= body.bottom() {
+            continue;
+        }
+        let item = row as usize;
+        if item >= tab.len() {
+            break;
+        }
+        let Some(row_data) = tab.virtual_row(item) else {
+            continue;
+        };
+        let e = tab.entry(item);
+        let selected = tab.selected.contains(&e);
+        let cursor = item == tab.sel;
+        let hovered = app.hover == Hover::Row(tab.key, item);
+        let rr = Rect::new(body.x, y, body.w, row_h);
+        if cursor {
+            p.rect(
+                rr,
+                if pane_active {
+                    th::SEL_ROW
+                } else {
+                    th::SEL_MUTED
+                },
+            );
+            p.fill(body.x, y, 3, row_h, th::ORANGE);
+        } else if selected {
+            p.rect(rr, th::ORANGE_SOFT);
+            p.fill(body.x, y, 2, row_h, th::ORANGE);
+        } else if hovered {
+            p.rect(rr, th::HOVER);
+        } else if row % 2 == 1 {
+            p.rect(rr, th::PANE_ALT);
+        }
+        let sel_fg = if pane_active {
+            th::SEL_TEXT
+        } else {
+            th::SEL_MUTED_TEXT
+        };
+        let fg = if cursor {
+            sel_fg
+        } else if row_data.is_dir {
+            th::C_DIR
+        } else {
+            th::TEXT
+        };
+        let dim = if cursor && selected {
+            sel_fg
+        } else {
+            th::TEXT_DIM
+        };
+        let drive = matches!(
+            row_data.item,
+            VirtualItem::Computer { .. } | VirtualItem::Network { .. }
+        );
+        let (icon, icon_col) = if drive {
+            (Icon::Drive, th::TEXT_DIM)
+        } else {
+            ic::kind_icon(row_data.is_dir, false, tab.ext(item))
+        };
+        let icon_col = if cursor && selected { sel_fg } else { icon_col };
+        let ib = y + (row_h - 18) / 2;
+        p.icon(icon, body.x + 10, ib, 18, icon_col);
+        let base = p.base(rr, p.m.type_.body);
+        draw_name(
+            p,
+            p.m.type_.body,
+            cursor,
+            cols[0].x + 38,
+            base,
+            &tab.display_name(item),
+            (cols[0].w - 48).max(1),
+            fg,
+            app.rtl_layout(),
+        );
+        if cols[1].w > 0 {
+            p.text_fit(
+                p.m.type_.small,
+                false,
+                cols[1].x + 8,
+                base,
+                &row_data.kind_label,
+                (cols[1].w - 14).max(1),
+                dim,
+            );
+        }
+        if cols[2].w > 0 {
+            p.text_fit(
+                p.m.type_.small,
+                false,
+                cols[2].x + 8,
+                base,
+                &row_data.detail,
+                (cols[2].w - 14).max(1),
+                dim,
+            );
+        }
+        if cols[3].w > 0 {
+            p.text_right_fit(
+                p.m.type_.small,
+                false,
+                cols[3].right() - 10,
+                base,
+                &row_data.date,
+                (cols[3].w - 16).max(1),
+                dim,
+            );
+        }
+        if cols[4].w > 0 {
+            let size = if row_data.size == 0 {
+                "—".to_string()
+            } else {
+                fmt_size(row_data.size)
+            };
+            p.text_right_fit(
+                p.m.type_.small,
+                false,
+                cols[4].right() - 10,
+                base,
+                &size,
+                (cols[4].w - 16).max(1),
+                dim,
+            );
+        }
+    }
+
+    p.rect(hdr, th::PANE_ALT);
+    p.hline(hdr.x, hdr.bottom() - 1, hdr.w, th::BORDER);
+    let sort = tab.sort;
+    let arrow = if tab.desc { "↓" } else { "↑" };
+    let base = p.base(hdr, p.m.type_.small);
+    let label = |name: &str, key: SortKey| -> String {
+        if sort == key {
+            format!("{name} {arrow}")
+        } else {
+            name.to_string()
+        }
+    };
+    p.text_fit(
+        p.m.type_.small,
+        sort == SortKey::Name,
+        cols[0].x + 38,
+        base,
+        &label("Name", SortKey::Name),
+        (cols[0].w - 48).max(1),
+        if sort == SortKey::Name {
+            th::TEXT
+        } else {
+            th::TEXT_DIM
+        },
+    );
+    if cols[1].w > 0 {
+        p.text_fit(
+            p.m.type_.small,
+            sort == SortKey::Type,
+            cols[1].x + 8,
+            base,
+            &label("Type", SortKey::Type),
+            (cols[1].w - 14).max(1),
+            if sort == SortKey::Type {
+                th::TEXT
+            } else {
+                th::TEXT_DIM
+            },
+        );
+    }
+    if cols[2].w > 0 {
+        p.text_fit(
+            p.m.type_.small,
+            false,
+            cols[2].x + 8,
+            base,
+            detail_label,
+            (cols[2].w - 14).max(1),
+            th::TEXT_DIM,
+        );
+    }
+    if cols[3].w > 0 {
+        p.text_right_fit(
+            p.m.type_.small,
+            sort == SortKey::Mtime,
+            cols[3].right() - 10,
+            base,
+            &label(date_label, SortKey::Mtime),
+            (cols[3].w - 16).max(1),
+            if sort == SortKey::Mtime {
+                th::TEXT
+            } else {
+                th::TEXT_DIM
+            },
+        );
+    }
+    if cols[4].w > 0 {
+        p.text_right_fit(
+            p.m.type_.small,
+            sort == SortKey::Size,
+            cols[4].right() - 10,
+            base,
+            &label("Size", SortKey::Size),
+            (cols[4].w - 16).max(1),
+            if sort == SortKey::Size {
+                th::TEXT
+            } else {
+                th::TEXT_DIM
+            },
+        );
     }
 }
 
@@ -2451,7 +2734,10 @@ fn draw_preview_pane(app: &App, p: &mut Pen, id: PaneId, r: Rect) {
         false,
         r.x + 10,
         r.bottom() - 22,
-        &tab.path(pos).display().to_string(),
+        &tab.source_path(pos)
+            .unwrap_or_default()
+            .display()
+            .to_string(),
         r.w - 20,
         th::TEXT_FAINT,
     );
@@ -2827,7 +3113,7 @@ fn command_icon(cmd: commands::Cmd) -> Icon {
         Copy | CopyPath => Icon::Copy,
         Move | ManageOpenWith => Icon::Move,
         NewFolder => Icon::Plus,
-        Trash | OpenTrash | RestoreTrashTo | EmptyTrash => Icon::Trash,
+        Trash | OpenTrash | RestoreTrash | RestoreTrashTo | EmptyTrash => Icon::Trash,
         AddNetworkLocation
         | ConnectServer
         | DisconnectServer
@@ -3958,16 +4244,42 @@ fn draw_quick(app: &App, p: &mut Pen) {
         );
         let mut y = meta.y + 72;
         let dims = tab.src_dims(e);
-        let mut rows: Vec<(&str, String)> = vec![
-            ("Type", type_label(tab.dtype(pos), tab.ext(pos))),
-            (
-                "Size",
+        let virtual_row = tab.virtual_row(pos);
+        let type_text = virtual_row
+            .map(|row| row.kind_label.clone())
+            .unwrap_or_else(|| type_label(tab.dtype(pos), tab.ext(pos)));
+        let size_text = virtual_row
+            .map(|row| {
+                if row.size == 0 {
+                    "—".into()
+                } else {
+                    fmt_size(row.size)
+                }
+            })
+            .unwrap_or_else(|| {
                 if m.loaded {
                     fmt_size(m.size)
                 } else {
                     "…".into()
-                },
-            ),
+                }
+            });
+        let date_label = match &tab.virtual_kind {
+            Some(crate::ipc::VirtualLocation::Trash) => "Deleted",
+            _ => "Modified",
+        };
+        let date_text = virtual_row
+            .map(|row| row.date.clone())
+            .filter(|text| !text.is_empty())
+            .unwrap_or_else(|| {
+                if m.loaded {
+                    fmt_time(m.mtime)
+                } else {
+                    "…".into()
+                }
+            });
+        let mut rows: Vec<(&str, String)> = vec![
+            ("Type", type_text),
+            ("Size", size_text),
             (
                 "Dimensions",
                 if dims.0 > 0 {
@@ -3976,16 +4288,10 @@ fn draw_quick(app: &App, p: &mut Pen) {
                     "—".into()
                 },
             ),
-            (
-                "Modified",
-                if m.loaded {
-                    fmt_time(m.mtime)
-                } else {
-                    "…".into()
-                },
-            ),
+            (date_label, date_text),
         ];
-        if millscale_content::audio::is_audio_extension(&tab.path(pos))
+        let source_path = tab.source_path(pos).unwrap_or_default();
+        if millscale_content::audio::is_audio_extension(&source_path)
             && let Some(Ok((text, _))) = q.text.as_ref()
         {
             for line in text.lines().take(5) {
@@ -4029,14 +4335,21 @@ fn draw_quick(app: &App, p: &mut Pen) {
             );
             y += 25;
         }
-        let path = tab.path(pos);
+        let path = tab.source_path(pos).unwrap_or_default();
+        let (path_label, path_text) = match tab.virtual_row(pos) {
+            Some(row) if matches!(tab.virtual_kind, Some(crate::ipc::VirtualLocation::Trash)) => {
+                ("Original location", row.detail.clone())
+            }
+            Some(row) => ("Location", row.detail.clone()),
+            None => ("Path", path.display().to_string()),
+        };
         let pr = Rect::new(meta.x + 12, meta.bottom() - 64, meta.w - 24, 44);
         p.text(
             p.m.type_.tiny,
             false,
             pr.x,
             pr.y - 6,
-            "Path",
+            path_label,
             th::TEXT_FAINT,
         );
         p.round(pr, th::RADIUS_SMALL, th::BORDER);
@@ -4045,7 +4358,7 @@ fn draw_quick(app: &App, p: &mut Pen) {
             false,
             pr.x + 8,
             pr.y + 22,
-            &path.display().to_string(),
+            &path_text,
             pr.w - 16,
             th::TEXT_DIM,
         );
@@ -4112,6 +4425,102 @@ fn draw_quick(app: &App, p: &mut Pen) {
     }
 }
 
+fn draw_virtual_props(p: &mut Pen, r: Rect, row: &VirtualRow) {
+    let mut y = r.y + 66;
+    p.text_fit(
+        p.m.type_.title,
+        true,
+        r.x + 16,
+        y + 18,
+        &row.name,
+        r.w - 32,
+        th::TEXT,
+    );
+    p.text_fit(
+        p.m.type_.tiny,
+        false,
+        r.x + 16,
+        y + 38,
+        &row.kind_label,
+        r.w - 32,
+        th::TEXT_DIM,
+    );
+    y += 64;
+    let mut rows: Vec<(&str, String)> = Vec::new();
+    match &row.item {
+        VirtualItem::Trash(entry) => {
+            rows.push(("Original location", row.detail.clone()));
+            rows.push(("Deleted", entry.date.clone()));
+            rows.push((
+                "Size",
+                if row.size == 0 {
+                    "—".into()
+                } else {
+                    fmt_size(row.size)
+                },
+            ));
+            rows.push(("Type", row.kind_label.clone()));
+            rows.push(("Trash entry", entry.path.display().to_string()));
+        }
+        VirtualItem::Recent { path, .. } => {
+            rows.push(("Path", path.display().to_string()));
+            rows.push(("Type", row.kind_label.clone()));
+            rows.push((
+                "Size",
+                if row.size == 0 {
+                    "—".into()
+                } else {
+                    fmt_size(row.size)
+                },
+            ));
+            rows.push(("Modified", row.date.clone()));
+        }
+        VirtualItem::Computer { path, .. } => {
+            rows.push(("Mount", row.detail.clone()));
+            rows.push(("Type", row.kind_label.clone()));
+            rows.push((
+                "State",
+                if path.is_some() {
+                    "mounted".into()
+                } else {
+                    "not mounted".into()
+                },
+            ));
+        }
+        VirtualItem::Network { path } => {
+            rows.push(("Location", row.detail.clone()));
+            rows.push(("Type", row.kind_label.clone()));
+            rows.push((
+                "State",
+                if path.is_some() {
+                    "available".into()
+                } else {
+                    "not mounted".into()
+                },
+            ));
+        }
+        VirtualItem::ConnectServer => {
+            rows.push(("Action", "Connect to Server…".into()));
+        }
+    }
+    for (key, value) in rows {
+        if y > r.bottom() - 32 {
+            break;
+        }
+        p.text(p.m.type_.tiny, false, r.x + 16, y, key, th::TEXT_FAINT);
+        p.text_fit(
+            p.m.type_.small,
+            false,
+            r.x + 150,
+            y,
+            &value,
+            r.w - 166,
+            th::TEXT,
+        );
+        y += 26;
+    }
+}
+
 fn draw_props(app: &App, p: &mut Pen) {
     let w = app.x.w as i32;
     let h = app.x.h as i32;
@@ -4127,15 +4536,27 @@ fn draw_props(app: &App, p: &mut Pen) {
         return;
     }
     let Some(pos) = tab.view.iter().position(|&x| x as usize == e) else {
-        // The entry may be filtered out; resolve by name for the dialog.
-        let name = tab.table.ents[e].name(&tab.table);
-        use std::os::unix::ffi::OsStrExt;
-        let path = tab.cwd.join(std::ffi::OsStr::from_bytes(name));
-        draw_props_generic(p, r, &path, None);
+        // The entry may be filtered out; resolve from its typed row or by name.
+        if let Some(row) = tab.virtual_rows.get(e) {
+            if let Some(path) = row.local_path() {
+                draw_props_generic(p, r, path, None);
+            } else {
+                draw_props_generic(p, r, std::path::Path::new(""), None);
+            }
+        } else {
+            let name = tab.table.ents[e].name(&tab.table);
+            use std::os::unix::ffi::OsStrExt;
+            let path = tab.cwd.join(std::ffi::OsStr::from_bytes(name));
+            draw_props_generic(p, r, &path, None);
+        }
         return;
     };
+    if let Some(row) = tab.virtual_row(pos) {
+        draw_virtual_props(p, r, row);
+        return;
+    }
     let name = tab.display_name(pos).to_string();
-    let path = tab.path(pos);
+    let path = tab.source_path(pos).unwrap_or_default();
     let m = tab.meta.get(e).copied().unwrap_or_default();
     let dims = tab.src_dims(e);
     let thumb = tab.thumb_px(e);

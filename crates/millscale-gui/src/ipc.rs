@@ -58,10 +58,17 @@ impl LaunchArg {
     /// a reveal request, so a missing file is not rejected before the parent
     /// can be scanned and the absence reported.
     pub fn classify_select(&self) -> Result<Entry, String> {
-        if let Self::Uri(uri) = self
-            && (uri == "trash://" || uri == "trash:")
-        {
-            return Ok(Entry::Trash);
+        if let Self::Uri(uri) = self {
+            if uri == "trash://" || uri == "trash:" {
+                return Ok(Entry::Trash);
+            }
+            // A virtual or remote `--select` target is a location request, not
+            // a reveal inside a local parent.
+            if let Some((scheme, _)) = uri.split_once(':')
+                && !scheme.eq_ignore_ascii_case("file")
+            {
+                return classify_uri(uri);
+            }
         }
         let path = match self {
             Self::Uri(uri) => uri_to_path_checked(uri)?,
@@ -115,10 +122,51 @@ pub enum Entry {
     Dir(PathBuf),
     /// Open the parent directory and select this item.
     File(PathBuf),
-    /// Open the existing Trash overlay.
+    /// Open the Trash location.
     Trash,
     /// Open the parent, select the item and show Properties.
     Properties(PathBuf),
+    /// Open a non-local file-manager location (ADR-0032).
+    Virtual(VirtualLocation),
+}
+
+/// A file-manager location that is not a local directory path.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum VirtualLocation {
+    Recent,
+    Computer,
+    Network,
+    Trash,
+    /// A validated remote location; the URI never contains a password.
+    Remote(String),
+}
+
+impl VirtualLocation {
+    /// Canonical URI used when forwarding this location over D-Bus.
+    pub fn uri(&self) -> String {
+        match self {
+            Self::Recent => "recent:///".into(),
+            Self::Computer => "computer:///".into(),
+            Self::Network => "network:///".into(),
+            Self::Trash => "trash:///".into(),
+            Self::Remote(uri) => uri.clone(),
+        }
+    }
+
+    /// Short label for a tab, pane breadcrumb and status message.
+    pub fn label(&self) -> String {
+        match self {
+            Self::Recent => "Recent".into(),
+            Self::Computer => "Computer".into(),
+            Self::Network => "Network".into(),
+            Self::Trash => "Trash".into(),
+            Self::Remote(uri) => uri
+                .split("://")
+                .next()
+                .map(|scheme| format!("{scheme}…"))
+                .unwrap_or_else(|| "Remote".into()),
+        }
+    }
 }
 
 /// A decoded desktop launch. The service thread performs the metadata
@@ -180,6 +228,10 @@ impl Launch {
                 Entry::Dir(p) | Entry::File(p) => open.push(path_to_uri(p)),
                 Entry::Trash => trash = true,
                 Entry::Properties(p) => properties.push(path_to_uri(p)),
+                Entry::Virtual(location) => match location {
+                    VirtualLocation::Trash => trash = true,
+                    location => open.push(location.uri()),
+                },
             }
         }
         (open, select, properties, trash, self.startup_id.clone())
@@ -741,8 +793,7 @@ impl FileManager1 {
     fn show_folders(&self, uris: Vec<String>, startup_id: String) {
         let entries = uris
             .iter()
-            .filter_map(|uri| uri_to_path_checked(uri).ok())
-            .map(Entry::Dir)
+            .filter_map(|uri| classify_uri(uri).ok())
             .collect::<Vec<_>>();
         if !entries.is_empty() {
             post(
@@ -759,8 +810,7 @@ impl FileManager1 {
     fn show_items(&self, uris: Vec<String>, startup_id: String) {
         let entries = uris
             .iter()
-            .filter_map(|uri| uri_to_path_checked(uri).ok())
-            .map(Entry::File)
+            .filter_map(|uri| classify_item_uri(uri))
             .collect::<Vec<_>>();
         if !entries.is_empty() {
             post(
@@ -777,8 +827,7 @@ impl FileManager1 {
     fn show_item_properties(&self, uris: Vec<String>, startup_id: String) {
         let entries = uris
             .iter()
-            .filter_map(|uri| uri_to_path_checked(uri).ok())
-            .map(Entry::Properties)
+            .filter_map(|uri| classify_property_uri(uri))
             .collect::<Vec<_>>();
         if !entries.is_empty() {
             post(
@@ -797,29 +846,94 @@ fn uri_to_path_checked(uri: &str) -> Result<PathBuf, String> {
     if uri == "trash://" || uri == "trash:" {
         return Err("trash is a separate request".into());
     }
-    if uri.starts_with("file://") {
-        return uri_to_path(uri).ok_or_else(|| format!("unsupported or malformed file URI: {uri}"));
-    }
-    if uri.contains("://") {
+    if let Some((scheme, _rest)) = uri.split_once("://") {
+        if scheme.eq_ignore_ascii_case("file") {
+            return uri_to_path(uri)
+                .ok_or_else(|| "unsupported or malformed local file URI".to_string());
+        }
         return Err(format!(
-            "unsupported URI scheme: {uri}; mount the location first or pass an absolute path"
+            "unsupported URI scheme “{scheme}”; only local file:// paths are valid here"
         ));
+    }
+    if uri.contains(':') {
+        return Err("unsupported or malformed URI".into());
     }
     Ok(PathBuf::from(uri))
 }
 
 /// Classify one `open` argument. This is the only metadata read in the launch
-/// path; the caller is the bus thread or `main` before the window exists.
+/// path for local paths; virtual and remote locations are validated without
+/// filesystem or network I/O. The caller is the bus thread or `main` before the
+/// window exists.
 fn classify_uri(uri: &str) -> Result<Entry, String> {
     if uri == "trash://" || uri == "trash:" {
         return Ok(Entry::Trash);
     }
-    let path = uri_to_path_checked(uri)?;
+    let Some((scheme, rest)) = uri.split_once(':') else {
+        return classify_local_path(PathBuf::from(uri));
+    };
+    let scheme = scheme.to_ascii_lowercase();
+    match scheme.as_str() {
+        "file" => {
+            let normalized = format!("file:{rest}");
+            let path = uri_to_path(&normalized)
+                .ok_or_else(|| "unsupported or malformed local file URI".to_string())?;
+            classify_local_path(path)
+        }
+        "trash" => {
+            let root_only = rest.is_empty()
+                || rest
+                    .strip_prefix("//")
+                    .is_some_and(|tail| tail.is_empty() || tail.starts_with('/'));
+            if root_only {
+                Ok(Entry::Trash)
+            } else {
+                Err("unsupported or malformed trash URI".into())
+            }
+        }
+        "recent" | "computer" | "network" => {
+            if !(rest.is_empty() || rest == "//" || rest == "///") {
+                return Err(format!(
+                    "the {scheme} location takes no authority or subpath"
+                ));
+            }
+            Ok(Entry::Virtual(match scheme.as_str() {
+                "recent" => VirtualLocation::Recent,
+                "computer" => VirtualLocation::Computer,
+                _ => VirtualLocation::Network,
+            }))
+        }
+        "smb" | "sftp" | "dav" | "davs" | "ftp" | "mtp" | "gphoto2" => {
+            let target = format!("{scheme}:{rest}");
+            let uri = crate::gvfs::validate_remote(&target)?;
+            Ok(Entry::Virtual(VirtualLocation::Remote(uri)))
+        }
+        _ => Err(format!(
+            "unsupported URI scheme “{scheme}”; local file://, trash://, recent://, computer://, network:// and GVFS remote locations are accepted"
+        )),
+    }
+}
+
+fn classify_local_path(path: PathBuf) -> Result<Entry, String> {
     let path = std::path::absolute(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     match std::fs::metadata(&path) {
         Ok(m) if m.is_dir() => Ok(Entry::Dir(path)),
         Ok(_) => Ok(Entry::File(path)),
         Err(e) => Err(format!("{}: {e}", path.display())),
+    }
+}
+
+fn classify_item_uri(uri: &str) -> Option<Entry> {
+    match uri_to_path_checked(uri) {
+        Ok(path) => Some(Entry::File(path)),
+        Err(_) => classify_uri(uri).ok(),
+    }
+}
+
+fn classify_property_uri(uri: &str) -> Option<Entry> {
+    match uri_to_path_checked(uri) {
+        Ok(path) => Some(Entry::Properties(path)),
+        Err(_) => classify_uri(uri).ok(),
     }
 }
 
@@ -830,7 +944,7 @@ mod tests {
     fn path_entry(entries: &[Entry], i: usize) -> &PathBuf {
         match &entries[i] {
             Entry::Dir(p) | Entry::File(p) | Entry::Properties(p) => p,
-            Entry::Trash => panic!("expected a path"),
+            Entry::Trash | Entry::Virtual(_) => panic!("expected a path"),
         }
     }
 
@@ -856,27 +970,88 @@ mod tests {
     }
 
     #[test]
-    fn remote_and_unknown_schemes_are_rejected() {
-        assert!(
-            Launch::from_payload(
-                vec!["file://host/a".into()],
-                vec![],
-                vec![],
-                false,
-                String::new()
-            )
-            .is_err()
+    fn supported_virtual_and_remote_schemes_classify() {
+        assert_eq!(
+            classify_uri("recent://").unwrap(),
+            Entry::Virtual(VirtualLocation::Recent)
         );
-        assert!(
-            Launch::from_payload(
-                vec!["sftp://host/a".into()],
-                vec![],
-                vec![],
-                false,
-                String::new()
-            )
-            .is_err()
+        assert_eq!(
+            classify_uri("recent:///").unwrap(),
+            Entry::Virtual(VirtualLocation::Recent)
         );
+        assert_eq!(
+            classify_uri("computer://").unwrap(),
+            Entry::Virtual(VirtualLocation::Computer)
+        );
+        assert_eq!(
+            classify_uri("network:///").unwrap(),
+            Entry::Virtual(VirtualLocation::Network)
+        );
+        assert_eq!(classify_uri("trash://").unwrap(), Entry::Trash);
+        assert_eq!(classify_uri("trash:///").unwrap(), Entry::Trash);
+        for uri in [
+            "smb://server/share",
+            "sftp://user@host/",
+            "dav://host/",
+            "davs://host/",
+            "ftp://host/",
+            "mtp://[usb:001,002]/",
+            "gphoto2://camera/",
+        ] {
+            assert!(
+                matches!(
+                    classify_uri(uri),
+                    Ok(Entry::Virtual(VirtualLocation::Remote(_)))
+                ),
+                "{uri}"
+            );
+        }
+        let launch = Launch {
+            entries: vec![
+                Entry::Virtual(VirtualLocation::Recent),
+                Entry::Virtual(VirtualLocation::Remote("sftp://host/".into())),
+                Entry::Trash,
+            ],
+            startup_id: "startup-9".into(),
+        };
+        let (open, select, properties, trash, startup) = launch.to_payload();
+        assert_eq!(open, vec!["recent:///", "sftp://host/"]);
+        assert!(select.is_empty() && properties.is_empty());
+        assert!(trash);
+        assert_eq!(startup, "startup-9");
+        assert_eq!(
+            Launch::from_payload(open, select, properties, trash, startup).unwrap(),
+            launch
+        );
+    }
+
+    #[test]
+    fn malformed_virtual_and_unsafe_uris_are_rejected() {
+        for uri in [
+            "file://host/a",
+            "http://example.invalid/a",
+            "https://example.invalid/a",
+            "javascript:alert(1)",
+            "data:text/plain,x",
+            "recent://host/x",
+            "computer:///x",
+            "network:///x",
+            "trash://host/x",
+            "smb://",
+            "smb:///share",
+            "mtp:///",
+            "gphoto2:///",
+        ] {
+            assert!(classify_uri(uri).is_err(), "{uri}");
+        }
+        for uri in [
+            "smb://user:secret@server/share",
+            "mtp://user:secret@device/",
+            "gphoto2://user:secret@camera/",
+        ] {
+            let err = classify_uri(uri).unwrap_err();
+            assert!(!err.contains("secret"), "secret leaked for {uri}: {err}");
+        }
         assert!(Launch::from_payload(vec![], vec![], vec![], false, String::new()).is_err());
     }
 
