@@ -207,6 +207,78 @@ maintainer accounts, a signing key and explicit authorization
 scripts. Flatpak manifest: `contrib/flatpak/org.millscale.Millscale.json`;
 COPR/PPA notes: `contrib/copr/README.md`, `contrib/ppa/README.md`.
 
+### Deploying to multiple Fedora 45 workstations
+
+Build one reproducible RPM on a build host, then distribute that same artifact:
+
+```bash
+bash scripts/repro-rpm.sh
+(cd dist/repro && sha256sum -c SHA256SUMS)
+rpm -qip dist/repro/millscale-*-1.fc45.x86_64.rpm
+```
+
+The main package is
+`dist/repro/millscale-<version>-1.fc45.x86_64.rpm`; the debuginfo/debugsource
+companions are for debugging and do not need to be installed. Direct install on
+each workstation:
+
+```bash
+sudo dnf install ./millscale-<version>-1.fc45.x86_64.rpm
+rpm -q millscale
+millscale --help >/dev/null
+bash scripts/verify-fedora-cinnamon.sh    # from a source checkout on that host
+```
+
+The verification script needs the source checkout plus `cargo`/`rust`,
+`dbus-run-session`, `desktop-file-validate`, `appstreamcli`, `findutils`, `rpm`
+and `util-linux`. On Fedora these are provided by `cargo`, `rust`,
+`dbus-tools`/`dbus-daemon`, `desktop-file-utils`, `appstream`, `findutils`,
+`rpm` and `util-linux`. Its virtual-URI launches need a graphical session; for
+an automated headless run use `xvfb-run -a` (packages
+`xorg-x11-server-Xvfb` and `xauth`). Minimal container images often enable
+`tsflags=nodocs`; install with `dnf --setopt=tsflags= install <rpm>` there so the
+man page is present for the payload check.
+
+For a self-hosted local/private repository, sign and index that same RPM with a
+maintainer key:
+
+```bash
+GPG_KEY_ID=<key-id> bash scripts/make-dnf-repo.sh
+# dist/channels/dnf/{x86_64,RPM-GPG-KEY-millscale,SHA256SUMS}
+# Verify in a disposable Fedora container with that directory mounted at /repo:
+# REPO=/repo bash scripts/check-dnf-repo.sh
+```
+
+Serve `dist/channels/dnf/` from an HTTPS host you control (or use a
+`file://` path for a mirror on the workstation). A workstation repository file
+is:
+
+```ini
+[millscale]
+name=Millscale
+baseurl=https://<host>/millscale/x86_64
+enabled=1
+gpgcheck=1
+repo_gpgcheck=1
+gpgkey=https://<host>/millscale/RPM-GPG-KEY-millscale
+```
+
+Then `sudo rpm --import https://<host>/millscale/RPM-GPG-KEY-millscale`,
+install that `.repo` file under `/etc/yum.repos.d/millscale.repo`, and run
+`sudo dnf install millscale`. The repository key and any hosted URL are
+maintainer-controlled; the scripts create local artifacts and do not upload or
+publish them. COPR/PPA/Flathub and public signed channels remain a separate,
+maintainer-only release action.
+
+After the package is installed, **each user** chooses Millscale in
+**Preferred Applications** and, if they want FileManager1 when Millscale is
+closed, runs `millscale --install-filemanager1` once. Package installation does
+not change either association or mask Nemo. Cinnamon desktop icons remain
+`nemo-desktop`-owned until the user changes **Cinnamon Settings → Desktop**; see
+[`desktop-integration.md`](desktop-integration.md). The full manual-qualification
+steps are in
+[`design/development/FEDORA-45-CINNAMON-CHECKLIST.md`](../design/development/FEDORA-45-CINNAMON-CHECKLIST.md).
+
 ### Distribution source packages
 
 Build one offline source tarball with the vendored crates and a

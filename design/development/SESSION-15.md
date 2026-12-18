@@ -35,8 +35,8 @@ Source reviewed for the assessment: `crates/millscale-gui/src/{main,app,ipc,mode
 |---|---|---|---|---|---|---|
 | 1. D-Bus activation and headless service | `main` startup, `ipc` service, `App` window/worker construction; packaging service files; `docs/` | MS-23b/MS-23c; ADR-0027 (accepted), ADR-0004, ADR-0006, ADR-0008, ADR-0013, ADR-0019 | `new` — service lifecycle and a per-user FileManager1 opt-in are not authorized by ADR-0027 | Yes, ADR-0031 | Accepted 2026-12-17; ADR-0027-C04 (`DoNotQueue`) preserved, no package-wide FileManager1 name, no `%post` action | Private-bus cold activation, idle worker/window check, `DoNotQueue` conflict, helper round-trip, lifecycle re-activation, full gate |
 | 2. Virtual URI schemes and browseable Trash | `ipc` classification, tab model, worker requests, Trash engine calls, sidebar/rendering, desktop entry, packaging | MS-23, R23, R24; ADR-0027 (accepted), ADR-0012 (accepted), ADR-0009, ADR-0014, ADR-0024, ADR-0008, ADR-0004/0006, ADR-0019 | `new` — the accepted launch grammar rejects non-local schemes and ADR-0012 requires an approval gate for the unmounted-URI helper; ADR-0027 documents the Trash overlay | Yes, ADR-0032; amends ADR-0027 and ADR-0012 | Accepted 2026-12-17; credential policy, ADR-0009 deletion policy and ADR-0014 confirmation stay unchanged | URI/secret/unsupported-scheme unit tests, headless virtual-tab tests with temporary roots, Trash restore/delete/empty tests, worker timeout/argv tests, desktop validation |
-| 3. Window-system and desktop interaction parity | X11 source state machine, platform event interface, shared disposal plan; Wayland `xdg-activation-v1` implementation; docs | ADR-0027 (Wayland activation token/raise), ADR-0015 (accepted; X11 provision 5 says Copy-only), ADR-0009, ADR-0014, ADR-0004, ADR-0019 | Wayland raise: `none` (implementation of ADR-0027's accepted token/raise intent). X11 Move: `new`/`amending` ADR-0015 | Yes for X11 Move, ADR-0033; no ADR for the Wayland raise and the Cinnamon desktop-icon documentation | Accepted 2026-12-17; default Trash and explicit permanent opt-in preserved; incoming drags remain Copy-only | Wayland activation token/fallback tests; X11 XDND state-machine tests and independent-peer harness for Copy/Move/failure/cancel; live Cinnamon drag in the manual checklist |
-| 4. Fedora 45 verification, packaging ergonomics and matrix hygiene | `scripts/`, `design/development/` checklist, packaging docs; no new product architecture | ADR-0019, ADR-0026, Fedora 45 Cinnamon requirements | `none` for the verification harness/checklist/deployment docs; IME follow-up is a separate decision requiring its own ADR if implemented | No ADR for scripts/docs; IME scope recorded as MS-213 follow-up | Pending workstream 1–3 implementation before the end-to-end script can exercise them | Script under a private bus/temp XDG roots; manual checklist; `repro-rpm`/`check-packaging-rpm`; IME remains explicitly unimplemented |
+| 3. Window-system and desktop interaction parity | X11 source state machine, platform event interface, shared disposal plan; Wayland `xdg-activation-v1` implementation; docs | ADR-0027 (Wayland activation token/raise), ADR-0015 (accepted; X11 provision 5 says Copy-only), ADR-0009, ADR-0014, ADR-0004, ADR-0019 | Wayland raise: `none` (implementation of ADR-0027's accepted token/raise intent). X11 Move: `new`/`amending` ADR-0015 | Yes for X11 Move, ADR-0033; no ADR for the Wayland raise and the Cinnamon desktop-icon documentation | Accepted 2026-12-17; default Trash and explicit permanent opt-in preserved; incoming drags remain Copy-only | Wayland activation token/fallback tests; X11 XDND state-machine tests; live peer drag in the manual checklist |
+| 4. Fedora 45 verification, packaging ergonomics and matrix hygiene | `scripts/`, `design/development/` checklist, packaging docs; no new product architecture | ADR-0019, ADR-0026, Fedora 45 Cinnamon requirements | `none` for the verification harness/checklist/deployment docs; IME follow-up is a separate decision requiring its own ADR if implemented | No ADR for scripts/docs; IME scope recorded as MS-213 follow-up | Accepted; all four workstreams implemented; live manual checklist pending | Script under private bus/temp XDG roots; manual checklist; `repro-rpm`/`check-packaging-rpm`; IME remains explicitly unimplemented |
 
 ## 3. Proposed decisions
 
@@ -295,3 +295,77 @@ Observed on 2026-12-17 for this workstream: `python3 scripts/do-precheck.py` →
 `bash scripts/test-desktop-integration.sh` → `4 passed; 0 failed`;
 `bash scripts/check-packaging-rpm.sh` in a disposable Fedora 45 container →
 `check-packaging-rpm: PASS`. No package, tag or release was published.
+
+## 10. Workstream 4 implementation (2026-12-17)
+
+**Impact assessment.** Reviewed AGENTS.md, the acceptance matrix, ADR-0019
+(packaging/deployment) and the MS-213 scope in this session. This workstream
+changes scripts, tests and documentation only: no product architecture,
+runtime dependency, worker, D-Bus or protocol change. No new ADR was required.
+IME remains the already-recorded, explicitly unimplemented MS-213 follow-up
+(pure-Rust X11 IBus/XIM or XWayland-free input context and Wayland
+`zwp_text_input_manager_v3`/`zwp_text_input_v3`; separate ADR before
+implementation). No matrix row for IME is promoted.
+
+Implementation:
+
+- `scripts/verify-fedora-cinnamon.sh` validates the installed payload (binary,
+  desktop entry, AppStream metadata, own-name service file, man page and all
+  nine hicolor icon sizes), runs `desktop-file-validate` and
+  `appstreamcli validate --no-net`, invokes the isolated private-bus suite and
+  smoke-launches `trash://`, `recent://`, `computer://` and `network://` under a
+  temporary HOME/XDG tree. The GUI smoke step requires a display; the other
+  checks do not. It never installs, masks, signs or publishes anything.
+- `design/development/FEDORA-45-CINNAMON-CHECKLIST.md` records the live
+  workstation checks: Preferred Applications, desktop-icon boundary, cold and
+  running FileManager1, USB/MTP mounts, SMB/SFTP keyring, PolicyKit, desktop
+  notifications, X11 Shift/Ctrl drag negotiation, optional Wayland activation
+  and the IME gap. It distinguishes PASS from KNOWN GAP.
+- `scripts/test-desktop-integration.sh` now uses a supplied `MILLSCALE_BIN`
+  (for example the installed `/usr/bin/millscale`) instead of forcing a debug
+  rebuild. The private-bus suite now also covers normal CLI single-instance
+  forwarding and the `DoNotQueue` conflict when a mock process owns
+  `org.freedesktop.FileManager1`.
+- `docs/installation.md` and `docs/desktop-integration.md` document the
+  multi-workstation workflow: one reproducible RPM, direct install or
+  self-hosted signed DNF repository via `scripts/make-dnf-repo.sh`, per-user
+  Preferred Applications/FileManager1 choices and the repository/signing
+  boundary. Public COPR/PPA/Flathub publication remains maintainer-only.
+
+The manual checklist is a document, not a passed live qualification. The
+automated script was executed separately; see the evidence below.
+
+
+Observed on 2026-12-17 for Workstream 4:
+
+- Host: Fedora Linux 45 (Cinnamon), X11 session, extracted RPM payload
+  (the package was not installed system-wide) and the host-built
+  `target/release/millscale`. Command:
+  `MILLSCALE_VERIFY_ROOT=<extracted-rpm-root> MILLSCALE_BIN="$PWD/target/release/millscale" bash scripts/verify-fedora-cinnamon.sh`.
+  Result: `verify-fedora-cinnamon: PASS`; payload/metadata checks passed, 6
+  private-bus tests passed, and `trash://`, `recent://`, `computer://` and
+  `network://` smoke launches passed under isolated XDG roots.
+- Disposable `fedora:45` container with the RPM installed
+  (`millscale-2026.12.16-1.fc45.x86_64`) and `xvfb-run -a bash
+  scripts/verify-fedora-cinnamon.sh`. Result: `verify-fedora-cinnamon: PASS`;
+  payload/metadata checks passed, 6 private-bus tests passed, and the four
+  virtual-URI launches passed. The container image's `tsflags=nodocs` required
+  installing the RPM with `dnf --setopt=tsflags= install` so the man page was
+  present.
+- `design/development/FEDORA-45-CINNAMON-CHECKLIST.md` was created but the
+  live hardware/desktop rows were not executed in this session. They remain
+  IMPLEMENTED BUT UNVERIFIED in the acceptance matrix. IME remains the
+  documented, unimplemented MS-213 follow-up.
+
+Final Workstream 4 gate evidence on 2026-12-17:
+
+- `python3 scripts/do-precheck.py` → `PASS: Millscale pre-commit gate (11/11
+  gates)` with 971 tests passed.
+- `bash scripts/test-desktop-integration.sh` → 6 passed; 0 failed.
+- `bash scripts/check-packaging-rpm.sh` in a disposable `fedora:45` container
+  with the WS4 source tarball → `check-packaging-rpm: PASS`.
+- `bash scripts/verify-fedora-cinnamon.sh` → `verify-fedora-cinnamon: PASS` on
+  the Fedora 45 Cinnamon X11 host with an extracted RPM root, and in a
+  disposable `fedora:45` container with the RPM installed and `xvfb-run -a`.
+  Both runs exercised the 6 private-bus tests and the four virtual-URI smoke
+  launches. The manual checklist remains unexecuted.

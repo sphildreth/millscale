@@ -413,6 +413,148 @@ impl MockPrimary {
 
 #[test]
 #[ignore = "requires a built millscale binary and dbus-daemon; run under dbus-run-session"]
+fn cli_forwarding_delivers_to_a_primary_millscale() {
+    let root = temp_root("cli-forward");
+    let target = root.join("target");
+    std::fs::create_dir_all(&target).unwrap();
+    let bin = millscale_binary();
+    let (mut bus, address) = start_private_bus(&root, &quote_exec(&bin));
+
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mock_conn = zbus::block_on(async {
+        let conn = zbus::connection::Builder::address(address.as_str())
+            .serve_at(ipc::SERVICE_PATH, MockPrimary { tx })
+            .build()
+            .await
+            .expect("mock primary connection");
+        conn.request_name_with_flags(ipc::SERVICE_NAME, zbus::fdo::RequestNameFlags::DO_NOT_QUEUE)
+            .await
+            .expect("claim the primary name");
+        conn
+    });
+
+    let output = Command::new("timeout")
+        .arg("5")
+        .arg(&bin)
+        .arg("--no-session")
+        .arg(&target)
+        .env("DBUS_SESSION_BUS_ADDRESS", &address)
+        .env("HOME", &root)
+        .env("XDG_CONFIG_HOME", root.join("config"))
+        .env("XDG_CACHE_HOME", root.join("cache"))
+        .env("XDG_DATA_HOME", root.join("data"))
+        .env("MILLSCALE_NO_CONFIG", "1")
+        .env_remove("DISPLAY")
+        .env_remove("WAYLAND_DISPLAY")
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .output()
+        .expect("run a second millscale process");
+    assert!(
+        output.status.success(),
+        "the second process must forward and exit 0; stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let (uris, select, properties, trash, _startup) = rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the second process must deliver its launch to the primary");
+    assert_eq!(
+        uris,
+        vec![millscale_gui::x11::path_to_uri(&target)],
+        "the forwarded target must be the requested directory"
+    );
+    assert!(select.is_empty());
+    assert!(properties.is_empty());
+    assert!(!trash);
+
+    drop(mock_conn);
+    let _ = bus.kill();
+    let _ = bus.wait();
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+#[ignore = "requires a built millscale binary and dbus-daemon; run under dbus-run-session"]
+fn filemanager1_conflict_does_not_steal_the_name() {
+    let root = temp_root("fm1-conflict");
+    let bin = millscale_binary();
+    let (mut bus, address) = start_private_bus(&root, &quote_exec(&bin));
+
+    let mock_conn = zbus::block_on(async {
+        let conn = zbus::connection::Builder::address(address.as_str())
+            .build()
+            .await
+            .expect("mock FileManager1 connection");
+        conn.request_name_with_flags(
+            ipc::FILE_MANAGER1_NAME,
+            zbus::fdo::RequestNameFlags::DO_NOT_QUEUE,
+        )
+        .await
+        .expect("claim FileManager1");
+        conn
+    });
+    let mock_owner = mock_conn.unique_name().expect("unique name").to_string();
+
+    // Start a service process while the mock owns FileManager1. Millscale must
+    // keep its own name, report the conflict, and leave the mock in place.
+    let mut service = Command::new(&bin)
+        .arg("--service")
+        .env("DBUS_SESSION_BUS_ADDRESS", &address)
+        .env("HOME", &root)
+        .env("XDG_CONFIG_HOME", root.join("config"))
+        .env("XDG_CACHE_HOME", root.join("cache"))
+        .env("XDG_DATA_HOME", root.join("data"))
+        .env("MILLSCALE_NO_CONFIG", "1")
+        .env_remove("DISPLAY")
+        .env_remove("WAYLAND_DISPLAY")
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("start millscale --service");
+    let stderr = service.stderr.take().expect("service stderr");
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+            if line.contains("org.freedesktop.FileManager1 is owned by another service") {
+                let _ = tx.send(line);
+                return;
+            }
+        }
+    });
+    let conflict = rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the service must report the FileManager1 conflict");
+    assert!(
+        conflict.contains("DoNotQueue") || conflict.contains("Mask the other service file"),
+        "unexpected conflict report: {conflict}"
+    );
+
+    let conn = zbus::block_on(zbus::connection::Builder::address(address.as_str()).build())
+        .expect("test bus connection");
+    let owner = call_to(
+        &conn,
+        "org.freedesktop.DBus",
+        "/org/freedesktop/DBus",
+        "org.freedesktop.DBus",
+        "GetNameOwner",
+        &(ipc::FILE_MANAGER1_NAME,),
+    )
+    .body()
+    .deserialize::<String>()
+    .unwrap();
+    assert_eq!(owner, mock_owner, "the mock owner must not be replaced");
+
+    let _ = service.kill();
+    let _ = service.wait();
+    drop(mock_conn);
+    let _ = bus.kill();
+    let _ = bus.wait();
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+#[ignore = "requires a built millscale binary and dbus-daemon; run under dbus-run-session"]
 fn filemanager1_forwarder_does_not_replace_a_primary_millscale() {
     let root = temp_root("forwarder");
     let target = root.join("target");

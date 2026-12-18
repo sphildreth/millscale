@@ -230,6 +230,33 @@ compositor advertises `xdg-activation-v1`, Millscale submits that token for its
 window surface. Without the protocol or a token it degrades to a no-op and the
 compositor still decides focus; the launch still opens the requested tab.
 
+## Deploying across workstations
+
+Build one RPM with `scripts/repro-rpm.sh`, then install that artifact directly on
+each Fedora 45 workstation or serve it from a signed self-hosted DNF repository
+built with `scripts/make-dnf-repo.sh`. The build, signing, repository-file and
+verification commands are in
+[`installation.md`](installation.md#deploying-to-multiple-fedora-45-workstations).
+Public COPR/PPA/Flathub publication and public signed channels remain
+maintainer-only release actions; nothing in the package scripts publishes them.
+
+The package installs the desktop entry, icons and the own-name
+`org.millscale.Millscale.service` activation file. It does **not** change any
+user's Preferred Applications, FileManager1 ownership, Nemo service mask or
+Cinnamon desktop-icon setting. Those are per-user choices:
+
+1. Install the RPM and verify the payload with
+   `scripts/verify-fedora-cinnamon.sh` from a source checkout.
+2. As each user, select Millscale in **Preferred Applications** and optionally
+   run `millscale --install-filemanager1` (reversible with
+   `--uninstall-filemanager1`).
+3. Decide whether to keep Cinnamon desktop icons (`nemo-desktop`) or disable
+   them in **Cinnamon Settings → Desktop**.
+4. Run the manual checklist in
+   [`design/development/FEDORA-45-CINNAMON-CHECKLIST.md`](../design/development/FEDORA-45-CINNAMON-CHECKLIST.md)
+   on each image or representative workstation, including the live hardware,
+   keyring, `pkexec`, notification, drag and IME rows.
+
 ## Verification
 
 ```bash
@@ -243,14 +270,28 @@ millscale network://
 millscale trash://
 ```
 
-The desktop-integration script builds the headless binary and runs the
-private-bus tests, including cold activation of both names, `ShowItems` and
-`ShowItemProperties`, the idle-worker check, forwarding and the FileManager1
+The desktop-integration script builds the headless binary unless
+`MILLSCALE_BIN` is set, then runs the private-bus tests: the FileManager1
+methods, cold activation of both names, the idle-worker check, normal
+single-instance CLI forwarding, FileManager1 forwarding and the `DoNotQueue`
 conflict path:
 
 ```bash
 bash scripts/test-desktop-integration.sh
+MILLSCALE_BIN=/usr/bin/millscale bash scripts/test-desktop-integration.sh
 ```
+
+On a Fedora 45 workstation with the RPM installed, the broader non-destructive
+check validates the payload, metadata, private-bus contracts and virtual-URI
+launch smoke checks under isolated XDG roots:
+
+```bash
+bash scripts/verify-fedora-cinnamon.sh
+```
+
+That script needs a graphical session for the four virtual-URI launches. The
+live hardware, keyring, PolicyKit, notification, drag and IME checks are in
+[`FEDORA-45-CINNAMON-CHECKLIST.md`](../design/development/FEDORA-45-CINNAMON-CHECKLIST.md).
 
 ## Limits
 

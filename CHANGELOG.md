@@ -39,6 +39,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 - **Desktop scheme handlers.** The installed desktop entry registers the
   accepted file-manager schemes so `xdg-open` and desktop Places can route them
   to Millscale. A user can still override any scheme association.
+- **Fedora 45 qualification tooling.** `scripts/verify-fedora-cinnamon.sh`
+  checks the installed RPM payload, desktop/AppStream metadata, the isolated
+  D-Bus activation/forwarding/FileManager1/DoNotQueue contracts and
+  `trash://`/`recent://`/`computer://`/`network://` launches under isolated XDG
+  roots. The manual live-desktop/hardware checklist is in
+  `design/development/FEDORA-45-CINNAMON-CHECKLIST.md`; IME remains the
+  documented MS-213 gap.
+- **Multi-workstation deployment docs.** `docs/installation.md` now gives the
+  direct-RPM and self-hosted signed-DNF-repository workflow for deploying the
+  same Fedora 45 build across workstations, with the per-user Preferred
+  Applications and FileManager1 steps called out.
 - **Wayland activation tokens.** Forwarded desktop opens now submit the
   launcher's `startup_id`/`XDG_ACTIVATION_TOKEN` through `xdg-activation-v1`
   when the compositor advertises it. Without the protocol or a token the
@@ -62,6 +73,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
   the optional FileManager1 switch do not replace Cinnamon's `nemo-desktop` icon
   surface; desktop icons can still open Nemo. The desktop-integration guide now
   explains how to keep icons or turn them off in Cinnamon Settings → Desktop.
+- **Desktop integration tests can target the installed binary.**
+  `scripts/test-desktop-integration.sh` now honours a supplied `MILLSCALE_BIN`
+  instead of always rebuilding, and the private-bus suite adds normal
+  single-instance CLI forwarding and `DoNotQueue` FileManager1-conflict checks.
 
 ## [2026.12.16] - 2026-12-16
 
